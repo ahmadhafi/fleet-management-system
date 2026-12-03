@@ -134,6 +134,19 @@ describe('Car Photo Icons (Stargazer & Ioniq 5), Digital Report Approvals (Frida
       .set('Authorization', `Bearer ${hwsToken}`);
     expect(hwsFri.body.pendingPopup?.id).toBe(weeklyId);
 
+    // FM already approved -> attempting to reject or re-approve MUST be blocked (409)
+    const fmRejectAfterApprove = await request(app)
+      .post(`/api/reports/approvals/${weeklyId}/decision`)
+      .set('Authorization', `Bearer ${fmToken}`)
+      .send({ decision: 'REJECTED', notes: 'Should be locked' });
+    expect(fmRejectAfterApprove.status).toBe(409);
+
+    const fmReapprove = await request(app)
+      .post(`/api/reports/approvals/${weeklyId}/decision`)
+      .set('Authorization', `Bearer ${fmToken}`)
+      .send({ decision: 'APPROVED', notes: 'Duplicate approve blocked' });
+    expect(fmReapprove.status).toBe(409);
+
     // HWS signs digitally -> fully APPROVED
     const hwsSign = await request(app)
       .post(`/api/reports/approvals/${weeklyId}/decision`)
@@ -143,6 +156,13 @@ describe('Car Photo Icons (Stargazer & Ioniq 5), Digital Report Approvals (Frida
     expect(hwsSign.body.signatureHash).toMatch(/^GF-DIGI-[A-F0-9]{12}$/);
     expect(hwsSign.body.overall_status).toBe('APPROVED');
 
+    // HWS already approved -> cannot reject or re-approve (409)
+    const hwsRejectAfterApprove = await request(app)
+      .post(`/api/reports/approvals/${weeklyId}/decision`)
+      .set('Authorization', `Bearer ${hwsToken}`)
+      .send({ decision: 'REJECTED' });
+    expect(hwsRejectAfterApprove.status).toBe(409);
+
     // 2. End of Month (2026-11-30) -> Monthly Summary popup appears for FM & HWS
     const hwsMonthEnd = await request(app)
       .get('/api/reports/approvals?simulate_date=2026-11-30')
@@ -151,5 +171,30 @@ describe('Car Photo Icons (Stargazer & Ioniq 5), Digital Report Approvals (Frida
     expect(hwsMonthEnd.body.scheduleInfo.isEndOfMonth).toBe(true);
     expect(hwsMonthEnd.body.pendingPopup).toBeTruthy();
     expect(hwsMonthEnd.body.pendingPopup.period_type).toBe('MONTHLY');
+
+    // 3. Verify UI locks approved reports, streamlines navbar (Approval between Dispatch & Schedule, no standalone Audit nav), and provides expandable accessible Fleet Live Map
+    const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
+    const shellSrc = fs.readFileSync(path.resolve('src/components/AppShell.tsx'), 'utf8');
+    const mapSrc = fs.readFileSync(path.resolve('src/components/MapView.tsx'), 'utf8');
+
+    expect(appSrc).toContain('id="report-approval-locked-banner"');
+    expect(appSrc).toContain('id="admin-expenses-tab-report-signoff"');
+    expect(appSrc).toContain('id="admin-reports-subtab-audit"');
+    expect(appSrc).toContain('id="admin-map-expand-btn"');
+    expect(appSrc).not.toContain('SAMSUNG DESTINATION MONITOR');
+
+    expect(shellSrc).not.toContain('id="admin-nav-audit"');
+    const dispatchIdx = shellSrc.indexOf("id: 'ADMIN_DISPATCH'");
+    const approvalIdx = shellSrc.indexOf("id: 'EXPENSE_APPROVALS'");
+    const scheduleIdx = shellSrc.indexOf("id: 'DRIVER_SCHEDULE'");
+    expect(dispatchIdx).toBeGreaterThan(-1);
+    expect(approvalIdx).toBeGreaterThan(dispatchIdx);
+    expect(scheduleIdx).toBeGreaterThan(approvalIdx);
+
+    expect(mapSrc).toContain('zoomSnap: 0.25');
+    expect(mapSrc).toContain('id="map-zoom-in-btn"');
+    expect(mapSrc).toContain('id="map-zoom-out-btn"');
+    expect(mapSrc).toContain('id="map-fit-all-btn"');
+    expect(mapSrc).toContain('id="map-expand-toggle-btn"');
   });
 });

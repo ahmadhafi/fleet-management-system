@@ -1458,6 +1458,17 @@ export const TRANSLATION_ITEMS: TranslationItem[] = [
   { en: 'No Petty Cash claims.', id: 'Belum ada klaim Petty Cash.', ko: '소액현금 청구가 없습니다.' },
   { en: 'No Reimbursement claims.', id: 'Belum ada klaim Reimbursement.', ko: '개인 정산 청구가 없습니다.' },
   { en: 'Replenished', id: 'Saldo Dipulihkan', ko: '보충 완료' },
+  { en: 'Approval', id: 'Approval', ko: '승인' },
+  { en: 'Approved & Locked', id: 'Disetujui & Dikunci', ko: '승인 및 잠금 완료' },
+  { en: 'Report Sign-Off', id: 'TTD Laporan', ko: '보고서 서명' },
+  { en: 'Expand Map', id: 'Perbesar Peta', ko: '지도 확대' },
+  { en: 'Exit Fullscreen Map', id: 'Tutup Layar Penuh', ko: '전체 화면 닫기' },
+  { en: 'View All Fleet & Users', id: 'Lihat Semua Armada & User', ko: '전체 차량 및 사용자 보기' },
+  { en: 'Zoom in', id: 'Perbesar', ko: '확대' },
+  { en: 'Zoom out', id: 'Perkecil', ko: '축소' },
+  { en: 'Search driver, plate, or passenger...', id: 'Cari driver, plat nomor, atau penumpang...', ko: '기사, 차량번호, 탑승자 검색...' },
+  { en: 'Locate on Map', id: 'Lihat di Peta', ko: '지도에서 보기' },
+  { en: 'Map zoom and view controls', id: 'Kontrol zoom dan tampilan peta', ko: '지도 확대/축소 및 보기 컨트롤' },
 ];
 
 /**

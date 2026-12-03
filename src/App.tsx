@@ -52,6 +52,8 @@ import {
   KeyRound,
   Copy,
   Gauge,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
 import { apiRequest, getStoredToken, setStoredToken, urlBase64ToUint8Array } from './api';
 import { AppShell, AdminShell, type NavSection, type AdminModule } from './components/AppShell';
@@ -67,7 +69,6 @@ import {
   type FleetVehiclePosition,
   formatWhatsAppUrl,
   formatPhoneCallUrl,
-  haversineKm,
 } from './components/MapView';
 import { LanguageSwitcher } from './components/LanguageSwitcher';
 import { DisplayModeToggle } from './components/DisplayModeToggle';
@@ -846,8 +847,10 @@ export function App() {
   // Driver Expense Reimbursement & Petty Cash State
   const [showDriverExpenseModal, setShowDriverExpenseModal] = useState<boolean>(false);
   const [driverPettyCashBalance, setDriverPettyCashBalance] = useState<number>(500000);
-  const [adminExpenseViewTab, setAdminExpenseViewTab] = useState<'PETTY_CASH' | 'REIMBURSEMENT' | 'REPORT'>('PETTY_CASH');
+  const [adminExpenseViewTab, setAdminExpenseViewTab] = useState<'PETTY_CASH' | 'REIMBURSEMENT' | 'REPORT_SIGNOFF' | 'REPORT'>('PETTY_CASH');
   const [showAdminManualExpenseForm, setShowAdminManualExpenseForm] = useState<boolean>(false);
+  const [adminMapExpanded, setAdminMapExpanded] = useState<boolean>(false);
+  const [fleetFocusTrigger, setFleetFocusTrigger] = useState<number>(0);
   // Driver Smart Commute (Home <-> Samsung Factory SEIN-P) & Home Base State
   const [driverCommuteInfo, setDriverCommuteInfo] = useState<{
     driver: any;
@@ -7189,51 +7192,78 @@ export function App() {
                 </div>
               </div>
 
-              <div style={{ marginBottom: '14px' }}>
-                <label className="type-label" style={{ display: 'block', marginBottom: '5px' }}>
-                  {t('Digital Approval Notes (Optional)')}
-                </label>
-                <input
-                  type="text"
-                  className="gf-input"
-                  placeholder={t('e.g., Verified weekly mileage and operational receipts')}
-                  value={reportApprovalNotes}
-                  onChange={(e) => setReportApprovalNotes(e.target.value)}
-                />
-              </div>
+              {myRoleStatus === 'APPROVED' || reportApprovalPopup.overall_status === 'APPROVED' ? (
+                <div
+                  id="report-approval-locked-banner"
+                  style={{
+                    background: '#ebf5ff',
+                    border: '1px solid #93c5fd',
+                    borderRadius: '12px',
+                    padding: '12px',
+                    marginBottom: '10px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '4px',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '13px', fontWeight: 800, color: '#005bb5' }}>
+                    <Lock size={15} /> {t('Approved & Locked')}
+                  </div>
+                  {(user?.role === 'FM' ? reportApprovalPopup.fm_signature_hash : reportApprovalPopup.hws_signature_hash) && (
+                    <div className="mono" style={{ fontSize: '11px', color: '#475569' }}>
+                      {user?.role === 'FM' ? reportApprovalPopup.fm_signature_hash : reportApprovalPopup.hws_signature_hash}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <>
+                  <div style={{ marginBottom: '14px' }}>
+                    <label className="type-label" style={{ display: 'block', marginBottom: '5px' }}>
+                      {t('Digital Approval Notes (Optional)')}
+                    </label>
+                    <input
+                      type="text"
+                      className="gf-input"
+                      placeholder={t('e.g., Verified weekly mileage and operational receipts')}
+                      value={reportApprovalNotes}
+                      onChange={(e) => setReportApprovalNotes(e.target.value)}
+                    />
+                  </div>
 
-              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                <button
-                  id="approve-report-digitally-btn"
-                  type="button"
-                  className="gf-btn gf-btn-primary pressable"
-                  style={{ flex: 2 }}
-                  disabled={reportApprovalSubmitting}
-                  onClick={() => handleSubmitReportApproval(reportApprovalPopup.id, 'APPROVED')}
-                >
-                  <CheckCircle2 size={16} /> {myRoleStatus === 'APPROVED' ? t('Re-Sign Digitally') : t('Approve Report Digitally')}
-                </button>
-                <button
-                  id="reject-report-digitally-btn"
-                  type="button"
-                  className="gf-btn gf-btn-outline-danger pressable"
-                  style={{ flex: 1 }}
-                  disabled={reportApprovalSubmitting}
-                  onClick={() => handleSubmitReportApproval(reportApprovalPopup.id, 'REJECTED')}
-                >
-                  {t('Reject')}
-                </button>
-              </div>
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                    <button
+                      id="approve-report-digitally-btn"
+                      type="button"
+                      className="gf-btn gf-btn-primary pressable"
+                      style={{ flex: 2 }}
+                      disabled={reportApprovalSubmitting}
+                      onClick={() => handleSubmitReportApproval(reportApprovalPopup.id, 'APPROVED')}
+                    >
+                      <CheckCircle2 size={16} /> {t('Approve Report Digitally')}
+                    </button>
+                    <button
+                      id="reject-report-digitally-btn"
+                      type="button"
+                      className="gf-btn gf-btn-outline-danger pressable"
+                      style={{ flex: 1 }}
+                      disabled={reportApprovalSubmitting}
+                      onClick={() => handleSubmitReportApproval(reportApprovalPopup.id, 'REJECTED')}
+                    >
+                      {t('Reject')}
+                    </button>
+                  </div>
+                </>
+              )}
               <button
                 type="button"
-                className="gf-btn gf-btn-ghost"
-                style={{ width: '100%', marginTop: '8px', fontSize: '12.5px', color: '#64748b' }}
+                className={myRoleStatus === 'APPROVED' || reportApprovalPopup.overall_status === 'APPROVED' ? 'gf-btn gf-btn-secondary pressable' : 'gf-btn gf-btn-ghost'}
+                style={{ width: '100%', marginTop: '8px', fontSize: '12.5px', color: myRoleStatus === 'APPROVED' ? undefined : '#64748b' }}
                 onClick={() => {
                   reportApprovalSnoozedRef.current[String(reportApprovalPopup.period_key)] = true;
                   setReportApprovalPopup(null);
                 }}
               >
-                {t('Review Later')}
+                {myRoleStatus === 'APPROVED' || reportApprovalPopup.overall_status === 'APPROVED' ? t('Close') : t('Review Later')}
               </button>
             </div>
           </div>
@@ -9381,7 +9411,12 @@ export function App() {
     const actionReimbItems = reimbursementExpenses.filter((ex) => isPendingStatus(ex) || isUnpaidReimb(ex));
     const pendingPettyCashTotal = pendingPettyCashItems.reduce((s, ex) => s + Number(ex.amount || 0), 0);
     const pendingReimbTotal = actionReimbItems.reduce((s, ex) => s + Number(ex.amount || 0), 0);
-    const pendingExpenseCount = pendingPettyCashItems.length + actionReimbItems.length;
+    const pendingReportSignoffs = reportApprovals.filter((rep) => {
+      if (user.role === 'FM') return String(rep.fm_status || '').toUpperCase() === 'PENDING';
+      if (user.role === 'HWS') return String(rep.hws_status || '').toUpperCase() === 'PENDING';
+      return String(rep.overall_status || '').toUpperCase() !== 'APPROVED';
+    });
+    const pendingExpenseCount = pendingPettyCashItems.length + actionReimbItems.length + pendingReportSignoffs.length;
 
     const handleApproveExpense = async (ex: any) => {
       try {
@@ -9501,18 +9536,20 @@ export function App() {
         <section id="admin-expense-approval-center" className="gf-card-flat" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
           {/* Clean Header */}
           <div className="gf-no-print" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            <h2 className="type-section" style={{ margin: 0 }}>{t('Petty Cash & Reimburse')}</h2>
-            <button
-              type="button"
-              className="gf-btn gf-btn-secondary gf-btn-sm pressable"
-              style={{ minHeight: '32px', padding: '0 10px', fontSize: '12px', fontWeight: 700 }}
-              onClick={() => setShowAdminManualExpenseForm((v) => !v)}
-            >
-              <Plus size={14} /> {t('Add Entry')}
-            </button>
+            <h2 className="type-section" style={{ margin: 0 }}>{t('Approval')}</h2>
+            {(adminExpenseViewTab === 'PETTY_CASH' || adminExpenseViewTab === 'REIMBURSEMENT') && (
+              <button
+                type="button"
+                className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                style={{ minHeight: '32px', padding: '0 10px', fontSize: '12px', fontWeight: 700 }}
+                onClick={() => setShowAdminManualExpenseForm((v) => !v)}
+              >
+                <Plus size={14} /> {t('Add Entry')}
+              </button>
+            )}
           </div>
 
-          {/* 3-Column Quick Summary Strip (Click to jump straight to each queue) */}
+          {/* 3-Column Quick Summary Strip */}
           <div
             className="gf-no-print"
             style={{
@@ -9527,7 +9564,7 @@ export function App() {
               onClick={() => setAdminExpenseViewTab('PETTY_CASH')}
               style={{
                 textAlign: 'left',
-                padding: '10px 12px',
+                padding: '10px 10px',
                 borderRadius: '10px',
                 border: adminExpenseViewTab === 'PETTY_CASH' ? '1.5px solid #0072de' : '1px solid var(--color-border)',
                 background: adminExpenseViewTab === 'PETTY_CASH' ? '#ebf5ff' : 'var(--color-bg-surface)',
@@ -9536,7 +9573,7 @@ export function App() {
               }}
             >
               <div style={{ fontSize: '11px', fontWeight: 700, color: '#005bb5' }}>{t('Petty Cash')}</div>
-              <div className="mono" style={{ fontSize: '14px', fontWeight: 800, color: 'var(--color-text-primary)', marginTop: '2px', overflowWrap: 'break-word' }}>
+              <div className="mono" style={{ fontSize: '13.5px', fontWeight: 800, color: 'var(--color-text-primary)', marginTop: '2px', overflowWrap: 'break-word' }}>
                 {formatIdr(pendingPettyCashTotal)}
               </div>
               <div className="type-caption" style={{ fontSize: '10.5px', marginTop: '1px' }}>
@@ -9550,7 +9587,7 @@ export function App() {
               onClick={() => setAdminExpenseViewTab('REIMBURSEMENT')}
               style={{
                 textAlign: 'left',
-                padding: '10px 12px',
+                padding: '10px 10px',
                 borderRadius: '10px',
                 border: adminExpenseViewTab === 'REIMBURSEMENT' ? '1.5px solid #0072de' : '1px solid var(--color-border)',
                 background: adminExpenseViewTab === 'REIMBURSEMENT' ? '#ebf5ff' : 'var(--color-bg-surface)',
@@ -9558,8 +9595,8 @@ export function App() {
                 minWidth: 0,
               }}
             >
-              <div style={{ fontSize: '11px', fontWeight: 700, color: '#005bb5' }}>{t('Reimbursement')}</div>
-              <div className="mono" style={{ fontSize: '14px', fontWeight: 800, color: 'var(--color-text-primary)', marginTop: '2px', overflowWrap: 'break-word' }}>
+              <div style={{ fontSize: '11px', fontWeight: 700, color: '#005bb5' }}>{t('Reimburse')}</div>
+              <div className="mono" style={{ fontSize: '13.5px', fontWeight: 800, color: 'var(--color-text-primary)', marginTop: '2px', overflowWrap: 'break-word' }}>
                 {formatIdr(pendingReimbTotal)}
               </div>
               <div className="type-caption" style={{ fontSize: '10.5px', marginTop: '1px' }}>
@@ -9570,29 +9607,29 @@ export function App() {
             <button
               type="button"
               className="pressable"
-              onClick={() => setAdminExpenseViewTab('REPORT')}
+              onClick={() => setAdminExpenseViewTab('REPORT_SIGNOFF')}
               style={{
                 textAlign: 'left',
-                padding: '10px 12px',
+                padding: '10px 10px',
                 borderRadius: '10px',
-                border: adminExpenseViewTab === 'REPORT' ? '1.5px solid #0072de' : '1px solid var(--color-border)',
-                background: adminExpenseViewTab === 'REPORT' ? '#ebf5ff' : 'var(--color-bg-surface)',
+                border: adminExpenseViewTab === 'REPORT_SIGNOFF' ? '1.5px solid #0072de' : '1px solid var(--color-border)',
+                background: adminExpenseViewTab === 'REPORT_SIGNOFF' ? '#ebf5ff' : 'var(--color-bg-surface)',
                 cursor: 'pointer',
                 minWidth: 0,
               }}
             >
-              <div style={{ fontSize: '11px', fontWeight: 700, color: '#005bb5' }}>{t('Receipt Report')}</div>
-              <div className="mono" style={{ fontSize: '14px', fontWeight: 800, color: 'var(--color-text-primary)', marginTop: '2px' }}>
-                {expenses.length}
+              <div style={{ fontSize: '11px', fontWeight: 700, color: '#005bb5' }}>{t('Report Sign-Off')}</div>
+              <div className="mono" style={{ fontSize: '13.5px', fontWeight: 800, color: 'var(--color-text-primary)', marginTop: '2px' }}>
+                {reportApprovals.length}
               </div>
               <div className="type-caption" style={{ fontSize: '10.5px', marginTop: '1px' }}>
-                A4 / PDF
+                {pendingReportSignoffs.length} {t('Pending')}
               </div>
             </button>
           </div>
 
-          {/* Separated Approval Tabs: Petty Cash | Reimbursement | Receipt Report */}
-          <div className="gf-underline-tabs gf-no-print" role="tablist">
+          {/* Separated Approval Tabs: Petty Cash | Reimbursement | Report Sign-Off | Receipt Report */}
+          <div className="gf-underline-tabs gf-no-print" role="tablist" style={{ overflowX: 'auto' }}>
             <button
               id="admin-expenses-tab-petty-cash"
               type="button"
@@ -9603,7 +9640,7 @@ export function App() {
             >
               {t('Petty Cash')} ({pettyCashExpenses.length})
               {pendingPettyCashItems.length > 0 && (
-                <span className="gf-badge gf-badge-amber" style={{ marginLeft: '6px', fontSize: '10px', padding: '1px 6px' }}>
+                <span className="gf-badge gf-badge-amber" style={{ marginLeft: '5px', fontSize: '10px', padding: '1px 5px' }}>
                   {pendingPettyCashItems.length}
                 </span>
               )}
@@ -9618,8 +9655,23 @@ export function App() {
             >
               {t('Reimbursement')} ({reimbursementExpenses.length})
               {actionReimbItems.length > 0 && (
-                <span className="gf-badge gf-badge-amber" style={{ marginLeft: '6px', fontSize: '10px', padding: '1px 6px' }}>
+                <span className="gf-badge gf-badge-amber" style={{ marginLeft: '5px', fontSize: '10px', padding: '1px 5px' }}>
                   {actionReimbItems.length}
+                </span>
+              )}
+            </button>
+            <button
+              id="admin-expenses-tab-report-signoff"
+              type="button"
+              role="tab"
+              aria-selected={adminExpenseViewTab === 'REPORT_SIGNOFF'}
+              className={`gf-underline-tab ${adminExpenseViewTab === 'REPORT_SIGNOFF' ? 'is-active' : ''}`}
+              onClick={() => setAdminExpenseViewTab('REPORT_SIGNOFF')}
+            >
+              {t('Report Sign-Off')}
+              {pendingReportSignoffs.length > 0 && (
+                <span className="gf-badge gf-badge-amber" style={{ marginLeft: '5px', fontSize: '10px', padding: '1px 5px' }}>
+                  {pendingReportSignoffs.length}
                 </span>
               )}
             </button>
@@ -9631,13 +9683,13 @@ export function App() {
               className={`gf-underline-tab ${adminExpenseViewTab === 'REPORT' ? 'is-active' : ''}`}
               onClick={() => setAdminExpenseViewTab('REPORT')}
             >
-              <Printer size={14} style={{ verticalAlign: 'middle', marginRight: 5 }} />
+              <Printer size={14} style={{ verticalAlign: 'middle', marginRight: 4 }} />
               {t('Receipt Report')}
             </button>
           </div>
 
           {/* Collapsible Manual Entry Form */}
-          {showAdminManualExpenseForm && adminExpenseViewTab !== 'REPORT' && (
+          {showAdminManualExpenseForm && (adminExpenseViewTab === 'PETTY_CASH' || adminExpenseViewTab === 'REIMBURSEMENT') && (
             <form
               className="gf-no-print"
               onSubmit={async (e) => {
@@ -9713,6 +9765,84 @@ export function App() {
               vehicles={vehicles}
               onPreviewReceipt={(item) => setViewingReceiptModal(item)}
             />
+          ) : adminExpenseViewTab === 'REPORT_SIGNOFF' ? (
+            reportApprovals.length === 0 ? (
+              <EmptyState message={t('No periodic summary reports generated yet.')} />
+            ) : (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '10px' }}>
+                {reportApprovals.map((rep) => {
+                  const s = rep.summary || {};
+                  const canSign = user?.role === 'FM' || user?.role === 'HWS';
+                  const myStatus = user?.role === 'FM' ? rep.fm_status : rep.hws_status;
+                  const isLockedForMe = myStatus === 'APPROVED' || rep.overall_status === 'APPROVED';
+                  return (
+                    <div key={rep.id} className="gf-proto-card" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '6px' }}>
+                        <div>
+                          <span style={{ fontSize: '10.5px', fontWeight: 800, color: '#0072de', textTransform: 'uppercase' }}>
+                            {rep.period_type === 'WEEKLY' ? 'Weekly • Friday' : 'Monthly • End of Month'}
+                          </span>
+                          <div style={{ fontWeight: 800, fontSize: '13.5px', color: '#0f172a' }}>{rep.period_label}</div>
+                        </div>
+                        <StatusBadge
+                          label={rep.overall_status}
+                          tone={rep.overall_status === 'APPROVED' ? 'blue' : rep.overall_status === 'REJECTED' ? 'red' : 'amber'}
+                        />
+                      </div>
+
+                      <div className="type-caption" style={{ display: 'flex', justifyContent: 'space-between', gap: '6px', flexWrap: 'wrap' }}>
+                        <span>Trips: <b>{Number(s.completed_trips ?? 0)}/{Number(s.total_trips ?? 0)}</b></span>
+                        <span>Dist: <b>{Number(s.total_distance_km ?? 0)} km</b></span>
+                        <span>Cost: <b>{formatIdr(Number(s.total_operational_cost_idr ?? 0))}</b></span>
+                      </div>
+
+                      <div style={{ fontSize: '11.5px', display: 'flex', flexDirection: 'column', gap: '4px', background: '#f8fafc', padding: '8px', borderRadius: '8px' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                          <span><strong>FM:</strong> {rep.fm_approved_by_name || 'Pending'}</span>
+                          <span className="mono" style={{ fontSize: '10.5px', color: rep.fm_status === 'APPROVED' ? '#0072de' : '#64748b' }}>
+                            {rep.fm_signature_hash || rep.fm_status}
+                          </span>
+                        </div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                          <span><strong>HWS:</strong> {rep.hws_approved_by_name || 'Pending'}</span>
+                          <span className="mono" style={{ fontSize: '10.5px', color: rep.hws_status === 'APPROVED' ? '#0072de' : '#64748b' }}>
+                            {rep.hws_signature_hash || rep.hws_status}
+                          </span>
+                        </div>
+                      </div>
+
+                      {canSign && (
+                        isLockedForMe ? (
+                          <button
+                            type="button"
+                            className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                            style={{ width: '100%', minHeight: '34px', fontSize: '12px', color: '#005bb5' }}
+                            onClick={() => {
+                              setReportApprovalNotes('');
+                              setReportApprovalPopup(rep);
+                            }}
+                          >
+                            <Lock size={13} /> {t('Approved & Locked')} • {t('View Details')}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                            style={{ width: '100%', minHeight: '34px', fontSize: '12px' }}
+                            onClick={() => {
+                              setReportApprovalNotes('');
+                              setReportApprovalPopup(rep);
+                            }}
+                          >
+                            <CheckCircle2 size={14} /> {t('Approve Digitally')}
+                          </button>
+                        )
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )
           ) : (
             <>
               {/* Driver Petty Cash Balances Strip (only inside Petty Cash tab) */}
@@ -10083,38 +10213,26 @@ export function App() {
               return dName.includes(q) || plate.includes(q) || model.includes(q) || pax.includes(q) || req.includes(q);
             });
 
-            return (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
-                  <div>
-                    <h2 className="type-section" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <MapPin size={20} style={{ color: 'var(--color-samsung-blue)' }} /> Overall Fleet Live Map
-                    </h2>
-                    <p className="type-caption">Live GPS positions, model-specific vehicle avatars, and driver profiles for all {fleetPositions.length} operational company vehicles.</p>
-                  </div>
-                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-                    <span className="gf-badge" style={{ background: '#f1f5f9', color: '#0f172a', fontWeight: 700, padding: '4px 10px' }}>
-                      Gasoline: {fleetPositions.filter((p) => p.energy_type === 'Gasoline').length} Cars
-                    </span>
-                    <span className="gf-badge" style={{ background: '#ebf5ff', color: '#0072de', fontWeight: 700, padding: '4px 10px' }}>
-                      EV: {fleetPositions.filter((p) => p.energy_type === 'Electric').length} Cars
-                    </span>
-                    <span className="gf-badge" style={{ background: '#fef3c7', color: '#b45309', fontWeight: 700, padding: '4px 10px' }}>
-                      In Trip: {fleetPositions.filter((p) => p.status === 'IN_TRIP').length} Active
-                    </span>
-                  </div>
-                </div>
+            const focusVehicleOnMap = (vehicleId: number) => {
+              setFocusedVehicleId(vehicleId);
+              setFleetFocusTrigger((c) => c + 1);
+              if (!adminMapExpanded) {
+                document.getElementById('admin-fleet-map-canvas')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              }
+            };
 
-                {/* Driver Name Search Bar & Quick Category Filters */}
-                <div style={{ background: 'var(--color-bg-surface)', padding: '14px 16px', borderRadius: '14px', border: '1.5px solid var(--color-divider)', boxShadow: 'var(--shadow-card)', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                  <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
-                    <div style={{ position: 'relative', flex: 1 }}>
-                      <Search size={18} style={{ position: 'absolute', left: '14px', top: '50%', transform: 'translateY(-50%)', color: 'var(--color-text-secondary)', pointerEvents: 'none' }} />
+            return (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                {/* Compact Search, Filter & Expand Bar */}
+                <div className="gf-card-flat" style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                    <div style={{ position: 'relative', flex: 1, minWidth: 0 }}>
+                      <Search size={16} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: 'var(--color-text-secondary)', pointerEvents: 'none' }} />
                       <input
                         type="text"
                         className="gf-input"
-                        style={{ paddingLeft: '40px', paddingRight: driverSearchQuery ? '36px' : '14px', height: '44px', width: '100%', fontSize: '14px', borderRadius: '10px' }}
-                        placeholder="Search driver position by name (e.g. Budi, Citra) or license plate (e.g. B 1024)..."
+                        style={{ paddingLeft: '36px', paddingRight: driverSearchQuery ? '32px' : '12px', height: '38px', width: '100%', fontSize: '13px', borderRadius: '10px' }}
+                        placeholder={t('Search driver, plate, or passenger...')}
                         value={driverSearchQuery}
                         onChange={(e) => setDriverSearchQuery(e.target.value)}
                       />
@@ -10122,7 +10240,7 @@ export function App() {
                         <button
                           type="button"
                           onClick={() => setDriverSearchQuery('')}
-                          style={{ position: 'absolute', right: '12px', top: '50%', transform: 'translateY(-50%)', background: 'none', border: 'none', cursor: 'pointer', color: 'var(--color-text-secondary)', fontSize: '16px', padding: '4px' }}
+                          style={{ position: 'absolute', right: '8px', top: '50%', transform: 'translateY(-50%)', background: 'none', border: 'none', cursor: 'pointer', color: 'var(--color-text-secondary)', fontSize: '14px', padding: '4px' }}
                           title="Clear search"
                         >
                           ✕
@@ -10130,44 +10248,61 @@ export function App() {
                       )}
                     </div>
                     <button
+                      id="admin-map-expand-btn"
                       type="button"
-                      className="gf-btn gf-btn-secondary"
-                      style={{ height: '44px', padding: '0 14px', display: 'flex', alignItems: 'center', gap: '6px' }}
+                      className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                      style={{ height: '38px', padding: '0 12px', fontSize: '12px', fontWeight: 700, flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+                      onClick={() => setAdminMapExpanded((v) => !v)}
+                      title={adminMapExpanded ? t('Exit Fullscreen Map') : t('Expand Map')}
+                    >
+                      {adminMapExpanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+                      <span>{adminMapExpanded ? t('Close') : t('Expand Map')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                      style={{ height: '38px', width: '38px', padding: 0, flexShrink: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
                       onClick={async () => {
                         try {
-                          const res = await apiRequest('/api/admin/fleet-map-positions');
-                          setFleetPositions(res.fleetPositions || []);
-                          setStatusBanner({ type: 'success', text: `Refreshed ${res.fleetPositions?.length || 0} vehicle GPS positions.` });
+                          const [posRes, pinRes] = await Promise.all([
+                            apiRequest('/api/admin/fleet-map-positions'),
+                            apiRequest('/api/users/locations').catch(() => ({ locations: userPins })),
+                          ]);
+                          setFleetPositions(posRes.fleetPositions || []);
+                          if (pinRes?.locations) setUserPins(pinRes.locations);
+                          setStatusBanner({ type: 'success', text: `Updated ${posRes.fleetPositions?.length || 0} vehicles.` });
                         } catch (err: any) {
                           setStatusBanner({ type: 'danger', text: err.message || 'Failed to refresh GPS positions' });
                         }
                       }}
+                      aria-label="Refresh GPS positions"
                       title="Refresh GPS positions"
                     >
-                      <Clock size={16} /> Refresh
+                      <RefreshCw size={15} />
                     </button>
                   </div>
 
-                  {/* Filter Chips */}
-                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-                    <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--color-text-secondary)', marginRight: '4px' }}>Filter:</span>
+                  {/* Single-row scrollable Filter Chips */}
+                  <div style={{ display: 'flex', gap: '6px', overflowX: 'auto', paddingBottom: '2px', alignItems: 'center' }}>
                     {[
-                      { id: 'ALL', label: `All Vehicles (${fleetPositions.length})` },
-                      { id: 'DRIVING', label: `Driving / In Trip (${fleetPositions.filter((p) => p.status === 'IN_TRIP').length})` },
-                      { id: 'GASOLINE', label: `Gasoline (${fleetPositions.filter((p) => p.energy_type === 'Gasoline').length})` },
-                      { id: 'ELECTRIC', label: `Electric EV (${fleetPositions.filter((p) => p.energy_type === 'Electric').length})` },
+                      { id: 'ALL', label: `${t('All')} (${fleetPositions.length})` },
+                      { id: 'DRIVING', label: `${t('In Trip')} (${fleetPositions.filter((p) => p.status === 'IN_TRIP').length})` },
+                      { id: 'GASOLINE', label: `${t('Fuel')} (${fleetPositions.filter((p) => p.energy_type === 'Gasoline').length})` },
+                      { id: 'ELECTRIC', label: `EV (${fleetPositions.filter((p) => p.energy_type === 'Electric').length})` },
                     ].map((f) => (
                       <button
                         key={f.id}
                         type="button"
                         onClick={() => setFleetFilterMode(f.id as any)}
-                        className="gf-btn"
+                        className="gf-btn pressable"
                         style={{
-                          minHeight: '32px',
-                          padding: '0 12px',
+                          minHeight: '30px',
+                          padding: '0 11px',
                           fontSize: '12px',
                           borderRadius: '9999px',
                           fontWeight: 700,
+                          whiteSpace: 'nowrap',
+                          flexShrink: 0,
                           background: fleetFilterMode === f.id ? 'var(--color-samsung-blue)' : 'var(--color-bg-subtle)',
                           color: fleetFilterMode === f.id ? '#ffffff' : 'var(--color-text-primary)',
                           border: fleetFilterMode === f.id ? 'none' : '1px solid var(--color-divider)',
@@ -10179,346 +10314,76 @@ export function App() {
                   </div>
                 </div>
 
-                {/* Real-Time Fleet ETA to Samsung Jababeka Facility Monitor (FM, HWS, ADM) */}
+                {/* Live Fleet & Users Map Canvas (Expandable to Fullscreen on Mobile & Desktop) */}
                 <div
-                  className="gf-card-flat"
+                  id="admin-fleet-map-canvas"
+                  className={`gf-admin-map-canvas ${adminMapExpanded ? 'is-expanded' : ''}`}
                   style={{
-                    background: 'linear-gradient(135deg, #021a38 0%, #003873 100%)',
-                    color: '#ffffff',
-                    borderRadius: '16px',
-                    padding: '16px 18px',
-                    border: '1.5px solid rgba(255, 255, 255, 0.16)',
-                    boxShadow: '0 8px 24px rgba(0, 56, 115, 0.28)',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '12px',
+                    height: adminMapExpanded ? '100dvh' : '560px',
+                    width: '100%',
+                    borderRadius: adminMapExpanded ? 0 : '16px',
+                    overflow: 'hidden',
+                    position: adminMapExpanded ? 'fixed' : 'relative',
+                    border: adminMapExpanded ? 'none' : '1px solid var(--color-border)',
+                    boxShadow: adminMapExpanded ? 'none' : '0 4px 20px rgba(0,0,0,0.06)',
                   }}
                 >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '10px' }}>
-                    <div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <span style={{ background: '#258cfb', color: '#ffffff', padding: '2px 8px', borderRadius: '9999px', fontSize: '10px', fontWeight: 900, letterSpacing: '0.04em' }}>
-                          SAMSUNG DESTINATION MONITOR
-                        </span>
-                        <span style={{ fontSize: '11px', color: '#9ecaff', fontWeight: 700 }}>
-                          Live Fleet Tracking & Arrival ETA
-                        </span>
-                      </div>
-                      <h3 style={{ fontSize: '16px', fontWeight: 800, margin: '6px 0 2px', color: '#ffffff' }}>
-                        {SAMSUNG_JABABEKA_FACILITY.fullName}
-                      </h3>
-                      <p style={{ fontSize: '12px', color: '#cbd5e1', margin: 0 }}>
-                        {SAMSUNG_JABABEKA_FACILITY.address}
-                      </p>
-                    </div>
-                    <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-                      <a
-                        href={SAMSUNG_JABABEKA_FACILITY.mapsUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="gf-btn"
+                  {adminMapExpanded && (
+                    <div
+                      style={{
+                        position: 'absolute',
+                        left: '12px',
+                        bottom: '28px',
+                        zIndex: 540,
+                        display: 'flex',
+                        gap: '6px',
+                        flexWrap: 'wrap',
+                        maxWidth: 'calc(100% - 76px)',
+                      }}
+                    >
+                      <button
+                        id="admin-map-close-fullscreen-btn"
+                        type="button"
+                        className="gf-btn gf-btn-primary gf-btn-sm pressable"
                         style={{
-                          background: 'rgba(255, 255, 255, 0.18)',
-                          color: '#ffffff',
-                          fontSize: '11.5px',
-                          padding: '6px 12px',
+                          minHeight: '38px',
+                          padding: '0 14px',
+                          fontSize: '12.5px',
+                          fontWeight: 800,
                           borderRadius: '9999px',
-                          border: '1px solid rgba(255, 255, 255, 0.28)',
-                          textDecoration: 'none',
+                          boxShadow: '0 4px 16px rgba(0, 114, 222, 0.35)',
                           display: 'inline-flex',
                           alignItems: 'center',
-                          gap: '5px',
-                          fontWeight: 700,
+                          gap: '6px',
                         }}
+                        onClick={() => setAdminMapExpanded(false)}
                       >
-                        <span>Open in Google Maps ↗</span>
-                      </a>
-                      <span className="gf-badge" style={{ background: '#0072de', color: '#ffffff', fontWeight: 800, border: '1px solid rgba(255,255,255,0.3)' }}>
-                        Hub: -6.2875, 107.1356
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Vehicle Cards Grid with Real-Time Road Distance & ETA to Samsung */}
-                  <div
-                    style={{
-                      display: 'grid',
-                      gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))',
-                      gap: '10px',
-                    }}
-                  >
-                    {fleetPositions.map((pos) => {
-                      const distKm = Math.max(0.5, Number((haversineKm(pos.latitude, pos.longitude, SAMSUNG_JABABEKA_FACILITY.lat, SAMSUNG_JABABEKA_FACILITY.lon) * 1.28).toFixed(1)));
-                      const etaMin = Math.max(3, Math.round(distKm * 2.3 + 4));
-                      const arrivalTime = new Date(Date.now() + etaMin * 60_000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-                      const isInTrip = pos.status === 'IN_TRIP';
-                      const isFocused = focusedVehicleId === pos.id;
-
-                      return (
-                        <div
-                          key={pos.id}
-                          style={{
-                            background: isFocused ? 'rgba(37, 140, 251, 0.38)' : 'rgba(255, 255, 255, 0.08)',
-                            border: isFocused ? '1.5px solid #60a5fa' : '1px solid rgba(255, 255, 255, 0.12)',
-                            borderRadius: '12px',
-                            padding: '10px 12px',
-                            display: 'flex',
-                            flexDirection: 'column',
-                            gap: '6px',
-                            transition: 'all 120ms ease',
-                          }}
-                        >
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                            <span style={{ fontWeight: 800, fontSize: '13.5px', color: '#ffffff' }}>
-                              {pos.registration_plate}
-                            </span>
-                            <span
-                              style={{
-                                fontSize: '9.5px',
-                                fontWeight: 800,
-                                padding: '2px 7px',
-                                borderRadius: '9999px',
-                                background: isInTrip ? '#fef3c7' : 'rgba(255, 255, 255, 0.2)',
-                                color: isInTrip ? '#b45309' : '#ffffff',
-                              }}
-                            >
-                              {isInTrip ? 'In Trip' : 'Standby'}
-                            </span>
-                          </div>
-
-                          <div style={{ fontSize: '11.5px', color: '#9ecaff' }}>
-                            {pos.make} {pos.model} • Driver: <b>{pos.driver_name?.split(' ')[0] || 'Driver'}</b>
-                          </div>
-
-                          <div style={{ background: 'rgba(0, 0, 0, 0.35)', borderRadius: '8px', padding: '6px 8px', marginTop: '2px' }}>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
-                              <span style={{ fontSize: '10.5px', color: '#cbd5e1' }}>ETA to Samsung:</span>
-                              <span style={{ fontSize: '13px', fontWeight: 900, color: '#60a5fa' }}>
-                                ~{etaMin} min
-                              </span>
-                            </div>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10.5px', color: '#94a3b8', marginTop: '2px' }}>
-                              <span>Distance: <b>{distKm} km</b></span>
-                              <span>Arrival: <b>{arrivalTime}</b></span>
-                            </div>
-                          </div>
-
-                          <button
-                            type="button"
-                            className="gf-btn"
-                            style={{
-                              minHeight: '28px',
-                              padding: '0 8px',
-                              fontSize: '11px',
-                              fontWeight: 700,
-                              background: isFocused ? '#258cfb' : 'rgba(255, 255, 255, 0.16)',
-                              color: '#ffffff',
-                              border: 'none',
-                              borderRadius: '8px',
-                              cursor: 'pointer',
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              gap: '4px',
-                            }}
-                            onClick={() => {
-                              setFocusedVehicleId(pos.id);
-                              document.getElementById('admin-fleet-map-canvas')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                            }}
-                          >
-                            <Navigation size={12} /> {isFocused ? 'Tracking on Map' : 'Track on Map'}
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Driver Quick Position Cards - Display ONLY when search query is typed */}
-                {q.length > 0 && (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span className="type-caption" style={{ fontWeight: 700, color: 'var(--color-samsung-blue)' }}>
-                        Driver & Vehicle Search Results for &ldquo;{driverSearchQuery}&rdquo; ({filteredFleetPositions.length} found)
-                      </span>
-                      <button
-                        type="button"
-                        className="gf-btn gf-btn-ghost"
-                        style={{ minHeight: '26px', padding: '0 8px', fontSize: '11.5px' }}
-                        onClick={() => setDriverSearchQuery('')}
-                      >
-                        Clear search
+                        <Minimize2 size={15} /> {t('Exit Fullscreen Map')}
                       </button>
                     </div>
-                    {filteredFleetPositions.length === 0 ? (
-                      <div className="gf-card-flat" style={{ padding: '14px', textAlign: 'center', color: 'var(--color-text-secondary)', fontSize: '13px' }}>
-                        No driver or vehicle found matching &ldquo;{driverSearchQuery}&rdquo;. Try typing driver name or license plate.
-                      </div>
-                    ) : (
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: '12px' }}>
-                        {filteredFleetPositions.map((pos) => {
-                          const isEv = pos.energy_type === 'Electric';
-                          const isInTrip = pos.status === 'IN_TRIP';
-                          const driverPhoto = getDriverAvatarDataUri(pos.driver_name || 'Driver', pos.driver_photo_url);
-                          const isFocused = focusedVehicleId === pos.id;
-
-                          return (
-                            <div
-                              key={pos.id}
-                              className="gf-card-flat"
-                              style={{
-                                padding: '12px 14px',
-                                border: isFocused ? '2px solid var(--color-samsung-blue)' : '1px solid var(--color-divider)',
-                                background: isFocused ? '#f0f7ff' : 'var(--color-bg-surface)',
-                                borderRadius: '12px',
-                                boxShadow: isFocused ? '0 4px 14px rgba(0,114,222,0.18)' : 'var(--shadow-card)',
-                                display: 'flex',
-                                flexDirection: 'column',
-                                gap: '8px',
-                              }}
-                            >
-                              {/* Driver & Car Header */}
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                                <div style={{ position: 'relative', width: '46px', height: '46px', borderRadius: '50%', overflow: 'hidden', flexShrink: 0, border: '2px solid #ffffff', boxShadow: '0 2px 6px rgba(0,0,0,0.14)' }}>
-                                  <img src={driverPhoto} alt={pos.driver_name || 'Driver'} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                                  <span
-                                    style={{
-                                      position: 'absolute',
-                                      bottom: '1px',
-                                      right: '1px',
-                                      width: '10px',
-                                      height: '10px',
-                                      borderRadius: '50%',
-                                      background: isInTrip ? '#258cfb' : '#0072de',
-                                      border: '2px solid #ffffff',
-                                    }}
-                                  />
-                                </div>
-                                <div style={{ flex: 1, minWidth: 0 }}>
-                                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '6px' }}>
-                                    <span style={{ fontWeight: 800, fontSize: '13.5px', color: 'var(--color-text-primary)' }}>{pos.driver_name || 'Standby Driver'}</span>
-                                    <span
-                                      style={{
-                                        fontSize: '10px',
-                                        fontWeight: 800,
-                                        padding: '2px 6px',
-                                        borderRadius: '9999px',
-                                        background: isInTrip ? '#fef3c7' : '#ebf5ff',
-                                        color: isInTrip ? '#b45309' : '#005bb5',
-                                      }}
-                                    >
-                                      {isInTrip ? 'Driving' : 'Standby'}
-                                    </span>
-                                  </div>
-                                  <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--color-samsung-blue)' }}>
-                                    {pos.registration_plate} • {pos.make} {pos.model}
-                                  </div>
-                                  <div style={{ fontSize: '11px', color: 'var(--color-text-secondary)', display: 'flex', gap: '6px' }}>
-                                    <span>{isEv ? `EV ${pos.battery_percent ?? 100}%` : 'Gasoline'}</span>
-                                    {pos.driver_licence_number && (
-                                      <span>• SIM {pos.driver_licence_number}</span>
-                                    )}
-                                  </div>
-                                </div>
-                              </div>
-
-                              {/* Person Using This Car Section */}
-                              {pos.active_trip ? (
-                                <div style={{ background: '#e0edff', border: '1px solid #bfdbfe', borderRadius: '8px', padding: '8px 10px', fontSize: '11.5px', color: '#1e293b' }}>
-                                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2px' }}>
-                                    <span style={{ fontWeight: 800, color: '#005bb5', textTransform: 'uppercase', fontSize: '10px', letterSpacing: '0.04em' }}>
-                                      Person Using This Car
-                                    </span>
-                                    {pos.active_trip.ride_duration_formatted && (
-                                      <span style={{ fontSize: '10px', fontWeight: 700, background: '#dbeafe', color: '#1e40af', padding: '1px 6px', borderRadius: '9999px' }}>
-                                        {pos.active_trip.ride_duration_formatted}
-                                      </span>
-                                    )}
-                                  </div>
-                                  <div style={{ fontWeight: 800, color: '#0f172a' }}>
-                                    Pax: <span style={{ color: '#005bb5' }}>{pos.active_trip.passenger_nickname || 'Employee'}</span>
-                                  </div>
-                                  <div style={{ fontSize: '11px', color: '#475569' }}>
-                                    Booked By: <b>{pos.active_trip.requester_nickname || 'Requester'}</b>
-                                    {pos.active_trip.requester_department && (
-                                      <span className="notranslate" translate="no" style={{ color: '#64748b' }}> • {pos.active_trip.requester_department}</span>
-                                    )}
-                                  </div>
-                                  <div style={{ fontSize: '11px', marginTop: '2px', fontWeight: 600 }}>
-                                    {pos.active_trip.origin || 'HQ Pool'} → {pos.active_trip.destination}
-                                  </div>
-                                </div>
-                              ) : (
-                                <div style={{ background: 'var(--color-bg-subtle)', borderRadius: '8px', padding: '6px 10px', fontSize: '11px', color: 'var(--color-text-secondary)' }}>
-                                  Parked at: <b>{pos.location_label || 'Central Fleet Pool'}</b>
-                                </div>
-                              )}
-
-                              {/* Action Buttons: Locate on Map, WhatsApp, Call */}
-                              <div style={{ display: 'flex', gap: '6px', marginTop: '2px' }}>
-                                <button
-                                  type="button"
-                                  className="gf-btn gf-btn-primary"
-                                  style={{ flex: 1, minHeight: '32px', padding: '0 8px', fontSize: '12px', fontWeight: 700 }}
-                                  onClick={() => {
-                                    setFocusedVehicleId(pos.id);
-                                    document.getElementById('admin-fleet-map-canvas')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                                  }}
-                                >
-                                  <Navigation size={13} style={{ marginRight: '4px' }} /> Locate Position
-                                </button>
-                                {pos.driver_phone && (
-                                  <>
-                                    <a
-                                      href={formatWhatsAppUrl(pos.driver_phone)}
-                                      target="_blank"
-                                      rel="noreferrer"
-                                      className="gf-btn gf-btn-secondary"
-                                      style={{ minHeight: '32px', padding: '0 10px', fontSize: '12px', background: '#ebf5ff', color: '#005bb5', textDecoration: 'none', display: 'flex', alignItems: 'center' }}
-                                      title="WhatsApp Driver"
-                                    >
-                                      <MessageSquare size={13} />
-                                    </a>
-                                    <a
-                                      href={formatPhoneCallUrl(pos.driver_phone)}
-                                      className="gf-btn gf-btn-secondary"
-                                      style={{ minHeight: '32px', padding: '0 10px', fontSize: '12px', textDecoration: 'none', display: 'flex', alignItems: 'center' }}
-                                      title="Call Driver"
-                                    >
-                                      <Phone size={13} />
-                                    </a>
-                                  </>
-                                )}
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* Live Fleet Map Canvas */}
-                <div id="admin-fleet-map-canvas" className="gf-admin-map-canvas" style={{ height: '560px', width: '100%', borderRadius: '16px', overflow: 'hidden', position: 'relative', border: '1px solid var(--color-border)', boxShadow: '0 4px 20px rgba(0,0,0,0.06)' }}>
+                  )}
                   <MapView
                     origin=""
                     destination=""
                     showRoute={false}
                     pinMode={false}
-                    fleetPositions={fleetPositions}
+                    fleetPositions={filteredFleetPositions}
                     userPins={userPins}
                     currentUserId={user.id}
                     focusedVehicleId={focusedVehicleId}
+                    focusTrigger={fleetFocusTrigger}
+                    isExpanded={adminMapExpanded}
+                    onToggleExpand={() => setAdminMapExpanded((v) => !v)}
                     onSelectVehicle={(veh) => setFocusedVehicleId(veh.id)}
                     onLocateMe={() => detectAndReportUserLocation(false)}
                   />
                 </div>
 
-                {/* Quick Fleet Position Directory Table */}
+                {/* Quick Fleet Position Directory */}
                 <div className="gf-card-flat">
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', flexWrap: 'wrap', gap: '6px' }}>
-                    <h3 className="type-title" style={{ fontSize: '15px' }}>Live Vehicle Status Directory</h3>
-                    <span className="type-caption">Showing {filteredFleetPositions.length} of {fleetPositions.length} vehicles</span>
+                    <h3 className="type-title" style={{ fontSize: '15px', margin: 0 }}>{t('Live Vehicle Status Directory')}</h3>
+                    <span className="type-caption">{filteredFleetPositions.length} / {fleetPositions.length}</span>
                   </div>
                   <div className="gf-desktop-only-table">
                     <div className="gf-table-wrap">
@@ -10547,7 +10412,7 @@ export function App() {
                                       style={{ width: '40px', height: '40px', objectFit: 'contain', flexShrink: 0, borderRadius: '8px', background: '#f8fafc', padding: '2px', border: '1px solid #e2e8f0' }}
                                     />
                                     <div>
-                                      <div style={{ fontWeight: 800 }}>{pos.registration_plate}</div>
+                                      <div className="mono" style={{ fontWeight: 800, whiteSpace: 'nowrap' }}>{pos.registration_plate}</div>
                                       <div className="type-caption">{pos.make} {pos.model} ({pos.car_type})</div>
                                     </div>
                                   </div>
@@ -10589,10 +10454,7 @@ export function App() {
                                       type="button"
                                       className="gf-btn gf-btn-primary"
                                       style={{ minHeight: '32px', padding: '0 8px', fontSize: '12px' }}
-                                      onClick={() => {
-                                        setFocusedVehicleId(pos.id);
-                                        document.getElementById('admin-fleet-map-canvas')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                                      }}
+                                      onClick={() => focusVehicleOnMap(pos.id)}
                                       title="Locate Position on Map"
                                     >
                                       <Navigation size={12} style={{ marginRight: '4px' }} /> Locate
@@ -10628,47 +10490,45 @@ export function App() {
                       </table>
                     </div>
                   </div>
-                  <div className="gf-mobile-only-cards">
+                  <div className="gf-mobile-only-cards" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                     {filteredFleetPositions.map((pos) => (
                       <div key={pos.id} className="gf-proto-card" style={{ display: 'flex', flexDirection: 'column', gap: '8px', background: focusedVehicleId === pos.id ? '#f0f7ff' : undefined }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
-                            <img
-                              src={getVehiclePhotoIconUrl(`${pos.make} ${pos.model}`, pos.energy_type)}
-                              alt={`${pos.make} ${pos.model}`}
-                              style={{ width: '40px', height: '40px', objectFit: 'contain', flexShrink: 0, borderRadius: '8px', background: '#f8fafc', padding: '2px', border: '1px solid #e2e8f0' }}
-                            />
-                            <div style={{ minWidth: 0 }}>
-                              <span className="mono" style={{ fontWeight: 800, fontSize: '13.5px' }}>{pos.registration_plate}</span>
-                              <div className="type-caption">{pos.make} {pos.model} ({pos.car_type})</div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                          <img
+                            src={getVehiclePhotoIconUrl(`${pos.make} ${pos.model}`, pos.energy_type)}
+                            alt={`${pos.make} ${pos.model}`}
+                            style={{ width: '40px', height: '40px', objectFit: 'contain', flexShrink: 0, borderRadius: '8px', background: '#f8fafc', padding: '2px', border: '1px solid #e2e8f0' }}
+                          />
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+                              <span className="mono" style={{ fontWeight: 800, fontSize: '13.5px', whiteSpace: 'nowrap' }}>{pos.registration_plate}</span>
+                              <StatusBadge
+                                label={pos.status}
+                                tone={pos.status === 'IN_TRIP' ? 'blue' : pos.status === 'Active' ? 'green' : 'amber'}
+                              />
                             </div>
-                          </div>
-                          <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
-                            <StatusBadge
-                              label={pos.energy_type === 'Electric' ? `EV ${pos.battery_percent ?? 100}%` : 'Gas'}
-                              tone={pos.energy_type === 'Electric' ? 'green' : 'neutral'}
-                            />
-                            <StatusBadge
-                              label={pos.status}
-                              tone={pos.status === 'IN_TRIP' ? 'blue' : pos.status === 'Active' ? 'green' : 'amber'}
-                            />
+                            <div className="type-caption" style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', marginTop: '1px' }}>
+                              {pos.make} {pos.model} • {pos.energy_type === 'Electric' ? `EV ${pos.battery_percent ?? 100}%` : t('Fuel')}
+                            </div>
                           </div>
                         </div>
                         <div className="type-caption" style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
-                          <span>Driver: <b>{pos.driver_name || 'Pool'}</b></span>
+                          <span>{t('Driver')}: <b>{pos.driver_name || 'Pool'}</b></span>
                           <span>{pos.location_label}</span>
                         </div>
+                        {pos.active_trip && (
+                          <div className="type-caption" style={{ color: '#005bb5', fontWeight: 600 }}>
+                            Pax: {pos.active_trip.passenger_nickname || 'Employee'} → {pos.active_trip.destination}
+                          </div>
+                        )}
                         <div style={{ display: 'flex', gap: '6px', paddingTop: '6px', borderTop: '1px solid var(--color-divider)' }}>
                           <button
                             type="button"
                             className="gf-proto-btn gf-proto-btn-s pressable"
                             style={{ flex: 1 }}
-                            onClick={() => {
-                              setFocusedVehicleId(pos.id);
-                              document.getElementById('admin-fleet-map-canvas')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                            }}
+                            onClick={() => focusVehicleOnMap(pos.id)}
                           >
-                            Locate on Map
+                            {t('Locate on Map')}
                           </button>
                           {pos.driver_phone && (
                             <>
@@ -12700,6 +12560,33 @@ export function App() {
             </>
           )}
 
+          {(adminModule === 'ANALYTICS_REPORT' || adminModule === 'AUDIT') && (
+            <div className="gf-underline-tabs gf-no-print" role="tablist" style={{ marginBottom: '12px' }}>
+              <button
+                id="admin-reports-subtab-analytics"
+                type="button"
+                role="tab"
+                aria-selected={adminModule === 'ANALYTICS_REPORT'}
+                className={`gf-underline-tab ${adminModule === 'ANALYTICS_REPORT' ? 'is-active' : ''}`}
+                onClick={() => setAdminModule('ANALYTICS_REPORT')}
+              >
+                <BarChart3 size={14} style={{ verticalAlign: 'middle', marginRight: 5 }} />
+                {t('Reports')}
+              </button>
+              <button
+                id="admin-reports-subtab-audit"
+                type="button"
+                role="tab"
+                aria-selected={adminModule === 'AUDIT'}
+                className={`gf-underline-tab ${adminModule === 'AUDIT' ? 'is-active' : ''}`}
+                onClick={() => setAdminModule('AUDIT')}
+              >
+                <ScrollText size={14} style={{ verticalAlign: 'middle', marginRight: 5 }} />
+                {t('Audit Trail')}
+              </button>
+            </div>
+          )}
+
           {adminModule === 'ANALYTICS_REPORT' && usageAnalytics && (
             <>
               {/* Executive Reports Header Toolbar */}
@@ -12762,6 +12649,7 @@ export function App() {
                       const s = rep.summary || {};
                       const canSign = user?.role === 'FM' || user?.role === 'HWS';
                       const myStatus = user?.role === 'FM' ? rep.fm_status : rep.hws_status;
+                      const isLockedForMe = myStatus === 'APPROVED' || rep.overall_status === 'APPROVED';
                       return (
                         <div key={rep.id} className="gf-proto-card" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '6px' }}>
@@ -12799,17 +12687,31 @@ export function App() {
                           </div>
 
                           {canSign && (
-                            <button
-                              type="button"
-                              className="gf-btn gf-btn-primary gf-btn-sm pressable"
-                              style={{ width: '100%', minHeight: '34px', fontSize: '12px' }}
-                              onClick={() => {
-                                setReportApprovalNotes('');
-                                setReportApprovalPopup(rep);
-                              }}
-                            >
-                              <CheckCircle2 size={14} /> {myStatus === 'PENDING' ? t('Approve Digitally') : t('Review / Update Signature')}
-                            </button>
+                            isLockedForMe ? (
+                              <button
+                                type="button"
+                                className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                                style={{ width: '100%', minHeight: '34px', fontSize: '12px', color: '#005bb5' }}
+                                onClick={() => {
+                                  setReportApprovalNotes('');
+                                  setReportApprovalPopup(rep);
+                                }}
+                              >
+                                <Lock size={13} /> {t('Approved & Locked')} • {t('View Details')}
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                                style={{ width: '100%', minHeight: '34px', fontSize: '12px' }}
+                                onClick={() => {
+                                  setReportApprovalNotes('');
+                                  setReportApprovalPopup(rep);
+                                }}
+                              >
+                                <CheckCircle2 size={14} /> {t('Approve Digitally')}
+                              </button>
+                            )
                           )}
                         </div>
                       );

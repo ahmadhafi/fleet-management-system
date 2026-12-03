@@ -12,7 +12,6 @@ import {
   FileCheck,
   BarChart3,
   Map,
-  ScrollText,
   CalendarDays,
   Receipt,
 } from 'lucide-react';
@@ -457,7 +456,62 @@ export const AdminShell: React.FC<AdminShellProps> = ({
           <span style={{ flex: 1, textAlign: 'left', fontWeight: 700 }}>← {t('Back to Home App')}</span>
         </button>
       )}
-      {/* 1. Overall Live Fleet Map */}
+      {/* 1. Dispatch */}
+      <button
+        type="button"
+        id="admin-nav-dispatch"
+        className={`gf-btn pressable ${activeModule === 'ADMIN_DISPATCH' ? 'gf-btn-primary' : 'gf-btn-secondary'}`}
+        style={{ justifyContent: 'flex-start', gap: '10px', fontSize: '14px', padding: '12px 14px' }}
+        onClick={() => {
+          onSelectModule('ADMIN_DISPATCH');
+          setMobileMenuOpen(false);
+        }}
+      >
+        <FileCheck size={18} />
+        <span style={{ flex: 1, textAlign: 'left', fontWeight: 700 }}>{t('Dispatch')}</span>
+        {pendingCount > 0 && (
+          <span className="gf-badge gf-badge-amber" style={{ fontSize: '12px', padding: '2px 8px' }}>
+            {pendingCount}
+          </span>
+        )}
+      </button>
+
+      {/* 2. Unified Approval Center (between Dispatch & Schedule) */}
+      <button
+        type="button"
+        id="admin-nav-expense-approvals"
+        className={`gf-btn pressable ${activeModule === 'EXPENSE_APPROVALS' ? 'gf-btn-primary' : 'gf-btn-secondary'}`}
+        style={{ justifyContent: 'flex-start', gap: '10px', fontSize: '14px', padding: '12px 14px' }}
+        onClick={() => {
+          onSelectModule('EXPENSE_APPROVALS');
+          setMobileMenuOpen(false);
+        }}
+      >
+        <Receipt size={18} />
+        <span style={{ flex: 1, textAlign: 'left', fontWeight: 700 }}>{t('Approval')}</span>
+        {pendingExpenseCount > 0 && (
+          <span className="gf-badge gf-badge-amber" style={{ fontSize: '12px', padding: '2px 8px' }}>
+            {pendingExpenseCount}
+          </span>
+        )}
+      </button>
+
+      {/* 3. Schedule */}
+      <button
+        type="button"
+        id="admin-nav-driver-schedule"
+        className={`gf-btn pressable ${activeModule === 'DRIVER_SCHEDULE' ? 'gf-btn-primary' : 'gf-btn-secondary'}`}
+        style={{ justifyContent: 'flex-start', gap: '10px', fontSize: '14px', padding: '12px 14px' }}
+        onClick={() => {
+          onSelectModule('DRIVER_SCHEDULE');
+          setMobileMenuOpen(false);
+        }}
+      >
+        <CalendarDays size={18} />
+        <span style={{ flex: 1, textAlign: 'left', fontWeight: 700 }}>{t('Schedule')}</span>
+      </button>
+
+      {/* 4. Fleet Live Map */}
       <button
         type="button"
         id="admin-nav-fleet-map"
@@ -473,62 +527,7 @@ export const AdminShell: React.FC<AdminShellProps> = ({
         <span className="gf-dot-green" title="Live GPS & Pool tracking" />
       </button>
 
-      {/* 2. Approvals & Dispatch */}
-      <button
-        type="button"
-        id="admin-nav-dispatch"
-        className={`gf-btn pressable ${activeModule === 'ADMIN_DISPATCH' ? 'gf-btn-primary' : 'gf-btn-secondary'}`}
-        style={{ justifyContent: 'flex-start', gap: '10px', fontSize: '14px', padding: '12px 14px' }}
-        onClick={() => {
-          onSelectModule('ADMIN_DISPATCH');
-          setMobileMenuOpen(false);
-        }}
-      >
-        <FileCheck size={18} />
-        <span style={{ flex: 1, textAlign: 'left', fontWeight: 700 }}>{t('Approvals & Dispatch')}</span>
-        {pendingCount > 0 && (
-          <span className="gf-badge gf-badge-amber" style={{ fontSize: '12px', padding: '2px 8px' }}>
-            {pendingCount}
-          </span>
-        )}
-      </button>
-
-      {/* 2a. Dedicated Petty Cash & Reimbursement Approvals */}
-      <button
-        type="button"
-        id="admin-nav-expense-approvals"
-        className={`gf-btn pressable ${activeModule === 'EXPENSE_APPROVALS' ? 'gf-btn-primary' : 'gf-btn-secondary'}`}
-        style={{ justifyContent: 'flex-start', gap: '10px', fontSize: '14px', padding: '12px 14px' }}
-        onClick={() => {
-          onSelectModule('EXPENSE_APPROVALS');
-          setMobileMenuOpen(false);
-        }}
-      >
-        <Receipt size={18} />
-        <span style={{ flex: 1, textAlign: 'left', fontWeight: 700 }}>{t('Petty Cash & Reimburse')}</span>
-        {pendingExpenseCount > 0 && (
-          <span className="gf-badge gf-badge-amber" style={{ fontSize: '12px', padding: '2px 8px' }}>
-            {pendingExpenseCount}
-          </span>
-        )}
-      </button>
-
-      {/* 2b. Driver Schedule (Google Calendar day view) */}
-      <button
-        type="button"
-        id="admin-nav-driver-schedule"
-        className={`gf-btn pressable ${activeModule === 'DRIVER_SCHEDULE' ? 'gf-btn-primary' : 'gf-btn-secondary'}`}
-        style={{ justifyContent: 'flex-start', gap: '10px', fontSize: '14px', padding: '12px 14px' }}
-        onClick={() => {
-          onSelectModule('DRIVER_SCHEDULE');
-          setMobileMenuOpen(false);
-        }}
-      >
-        <CalendarDays size={18} />
-        <span style={{ flex: 1, textAlign: 'left', fontWeight: 700 }}>{t('Driver Schedule')}</span>
-      </button>
-
-      {/* 3. Fleet, Drivers & Energy */}
+      {/* 5. Fleet Operations */}
       <button
         type="button"
         id="admin-nav-fleet-ops"
@@ -540,14 +539,14 @@ export const AdminShell: React.FC<AdminShellProps> = ({
         }}
       >
         <Car size={18} />
-        <span style={{ flex: 1, textAlign: 'left', fontWeight: 700 }}>{t('Fleet, Drivers & Energy')}</span>
+        <span style={{ flex: 1, textAlign: 'left', fontWeight: 700 }}>{t('Fleet')}</span>
       </button>
 
-      {/* 4. Usage Analytics & Reports */}
+      {/* 6. Reports & Audit */}
       <button
         type="button"
         id="admin-nav-reports"
-        className={`gf-btn pressable ${activeModule === 'ANALYTICS_REPORT' ? 'gf-btn-primary' : 'gf-btn-secondary'}`}
+        className={`gf-btn pressable ${activeModule === 'ANALYTICS_REPORT' || activeModule === 'AUDIT' ? 'gf-btn-primary' : 'gf-btn-secondary'}`}
         style={{ justifyContent: 'flex-start', gap: '10px', fontSize: '14px', padding: '12px 14px' }}
         onClick={() => {
           onSelectModule('ANALYTICS_REPORT');
@@ -555,22 +554,7 @@ export const AdminShell: React.FC<AdminShellProps> = ({
         }}
       >
         <BarChart3 size={18} />
-        <span style={{ flex: 1, textAlign: 'left', fontWeight: 700 }}>{t('Analytics & Reports (IDR)')}</span>
-      </button>
-
-      {/* 5. Dedicated Audit Trail Module */}
-      <button
-        type="button"
-        id="admin-nav-audit"
-        className={`gf-btn pressable ${activeModule === 'AUDIT' ? 'gf-btn-primary' : 'gf-btn-secondary'}`}
-        style={{ justifyContent: 'flex-start', gap: '10px', fontSize: '14px', padding: '12px 14px' }}
-        onClick={() => {
-          onSelectModule('AUDIT');
-          setMobileMenuOpen(false);
-        }}
-      >
-        <ScrollText size={18} />
-        <span style={{ flex: 1, textAlign: 'left', fontWeight: 700 }}>{t('Audit Trail')}</span>
+        <span style={{ flex: 1, textAlign: 'left', fontWeight: 700 }}>{t('Reports')}</span>
       </button>
 
       <div style={{ borderTop: '1px solid var(--color-divider)', margin: '8px 0' }} />
@@ -697,22 +681,23 @@ export const AdminShell: React.FC<AdminShellProps> = ({
 
         <nav className="gf-admin-bottom-nav" aria-label="Admin mobile tabs">
           {[
-            { id: 'ADMIN_DISPATCH' as const, label: 'Dispatch', icon: <FileCheck size={17} />, badge: pendingCount },
-            { id: 'EXPENSE_APPROVALS' as const, label: 'Claims', icon: <Receipt size={17} />, badge: pendingExpenseCount },
-            { id: 'DRIVER_SCHEDULE' as const, label: 'Schedule', icon: <CalendarDays size={17} /> },
-            { id: 'FLEET_MAP' as const, label: 'Map', icon: <Map size={17} /> },
-            { id: 'FLEET_OPS' as const, label: 'Fleet', icon: <Car size={17} /> },
-            { id: 'ANALYTICS_REPORT' as const, label: 'Reports', icon: <BarChart3 size={17} /> },
-            { id: 'AUDIT' as const, label: 'Audit', icon: <ScrollText size={17} /> },
+            { id: 'ADMIN_DISPATCH' as const, label: 'Dispatch', icon: <FileCheck size={18} />, badge: pendingCount },
+            { id: 'EXPENSE_APPROVALS' as const, label: 'Approval', icon: <Receipt size={18} />, badge: pendingExpenseCount },
+            { id: 'DRIVER_SCHEDULE' as const, label: 'Schedule', icon: <CalendarDays size={18} /> },
+            { id: 'FLEET_MAP' as const, label: 'Map', icon: <Map size={18} /> },
+            { id: 'FLEET_OPS' as const, label: 'Fleet', icon: <Car size={18} /> },
+            { id: 'ANALYTICS_REPORT' as const, label: 'Reports', icon: <BarChart3 size={18} /> },
           ].map((tab) => {
-            const isActive = activeModule === tab.id;
+            const isActive =
+              activeModule === tab.id ||
+              (tab.id === 'ANALYTICS_REPORT' && activeModule === 'AUDIT');
             return (
               <button
                 key={tab.id}
                 id={`admin-mobile-tab-${tab.id.toLowerCase()}`}
                 type="button"
                 className={`gf-admin-bottom-btn pressable ${isActive ? 'is-active' : ''}`}
-                style={{ fontSize: '10px', minWidth: 0, padding: '2px 1px' }}
+                style={{ fontSize: '10.5px', minWidth: 0, padding: '2px 2px' }}
                 onClick={() => {
                   onSelectModule(tab.id);
                   setMobileMenuOpen(false);

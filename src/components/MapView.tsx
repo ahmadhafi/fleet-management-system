@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import { ArrowLeft, Crosshair, LocateFixed, Navigation2, Users, WifiOff, Layers, Map as MapIcon, Mountain } from 'lucide-react';
+import { ArrowLeft, Crosshair, LocateFixed, Navigation2, Users, WifiOff, Layers, Map as MapIcon, Mountain, Plus, Minus, Maximize2, Minimize2, Scan } from 'lucide-react';
 import { apiRequest } from '../api';
 import { computeMapBearingDegrees, getDriverAvatarDataUri, getTopDownMapCarSvg } from './CarAvatarArt';
 import { useAppLanguage } from '../utils/i18n';
@@ -259,6 +259,9 @@ interface MapViewProps {
   driverTripInProgress?: boolean;
   followDriver?: boolean;
   onOpenNavigationApps?: () => void;
+  isExpanded?: boolean;
+  onToggleExpand?: () => void;
+  focusTrigger?: number;
 }
 
 export const MapView: React.FC<MapViewProps> = ({
@@ -297,6 +300,9 @@ export const MapView: React.FC<MapViewProps> = ({
   driverTripInProgress = false,
   followDriver = false,
   onOpenNavigationApps,
+  isExpanded = false,
+  onToggleExpand,
+  focusTrigger = 0,
 }) => {
   const { t } = useAppLanguage();
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
@@ -486,6 +492,14 @@ export const MapView: React.FC<MapViewProps> = ({
     const map = L.map(mapContainerRef.current, {
       center: effOrigin,
       zoom: 12,
+      minZoom: 5,
+      maxZoom: 20,
+      zoomSnap: 0.25,
+      zoomDelta: 0.75,
+      wheelPxPerZoomLevel: 90,
+      touchZoom: true,
+      doubleClickZoom: true,
+      bounceAtZoomLimits: false,
       zoomControl: false,
       attributionControl: true,
       preferCanvas: false,
@@ -533,6 +547,18 @@ export const MapView: React.FC<MapViewProps> = ({
       routeLayerRef.current = null;
     };
   }, []);
+
+  // Recalculate tile viewport cleanly when toggling expanded fullscreen mode
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    if (!map) return;
+    const t1 = window.setTimeout(() => map.invalidateSize({ pan: false }), 60);
+    const t2 = window.setTimeout(() => map.invalidateSize({ pan: false }), 260);
+    return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+    };
+  }, [isExpanded]);
 
   // Handle active tile layer swapping (Streets, Satellite, Terrain)
   useEffect(() => {
@@ -908,146 +934,72 @@ export const MapView: React.FC<MapViewProps> = ({
       });
 
       const contactButtons = v.driver_phone ? `
-        <div style="display:flex;gap:8px;margin-top:8px;">
-          <a href="${formatWhatsAppUrl(v.driver_phone)}" target="_blank" rel="noreferrer" style="flex:1;background:#0a0a0a;color:#ffffff;text-decoration:none;padding:6px 10px;border-radius:8px;font-size:11.5px;font-weight:700;display:flex;align-items:center;justify-content:center;gap:5px;box-shadow:0 2px 5px rgba(10,10,10,0.25);">
-            <span>Chat Driver</span>
+        <div style="display:flex;gap:5px;margin-top:6px;">
+          <a href="${formatWhatsAppUrl(v.driver_phone)}" target="_blank" rel="noreferrer" style="flex:1;background:#0f172a;color:#ffffff;text-decoration:none;padding:4px 8px;border-radius:7px;font-size:11px;font-weight:700;text-align:center;">
+            WA
           </a>
-          <a href="${formatPhoneCallUrl(v.driver_phone)}" style="flex:1;background:#0072de;color:#ffffff;text-decoration:none;padding:6px 10px;border-radius:8px;font-size:11.5px;font-weight:700;display:flex;align-items:center;justify-content:center;gap:5px;box-shadow:0 2px 5px rgba(0,114,222,0.3);">
-            <span>Call Driver</span>
+          <a href="${formatPhoneCallUrl(v.driver_phone)}" style="flex:1;background:#0072de;color:#ffffff;text-decoration:none;padding:4px 8px;border-radius:7px;font-size:11px;font-weight:700;text-align:center;">
+            Call
           </a>
         </div>
       ` : '';
 
-      let paxHtml = `<span style="color:#005bb5;">${escapeHtml(v.active_trip?.passenger_nickname || 'Employee')}</span>`;
+      let paxSummary = escapeHtml(v.active_trip?.passenger_nickname || 'Employee');
       if (v.active_trip?.passengers_json) {
         try {
           const parsed = JSON.parse(v.active_trip.passengers_json);
           if (Array.isArray(parsed) && parsed.length > 0) {
-            paxHtml = `<div style="display:flex;flex-direction:column;gap:1px;margin-top:2px;">${parsed
-              .map((p: any, idx: number) => `<span style="color:#005bb5;font-weight:700;font-size:11.5px;">• Pax ${idx + 1}: ${escapeHtml(p.nickname || 'Guest')}</span>`)
-              .join('')}</div>`;
+            paxSummary = parsed.map((p: any) => escapeHtml(p.nickname || 'Guest')).join(', ');
           }
         } catch {}
       }
 
       const tripInfo = v.active_trip ? `
-        <div style="background:#e0edff;border:1px solid #bfdbfe;border-radius:10px;padding:9px 11px;margin-top:8px;">
-          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
-            <span style="font-size:10.5px;font-weight:800;color:#005bb5;text-transform:uppercase;letter-spacing:0.04em;">
-              Person Using This Car
-            </span>
-            ${v.active_trip.ride_duration_formatted ? `
-              <span style="font-size:10px;font-weight:700;background:#dbeafe;color:#1e40af;padding:1px 6px;border-radius:9999px;">
-                ${escapeHtml(v.active_trip.ride_duration_formatted)}
-              </span>
-            ` : ''}
-          </div>
-          
-          <div style="font-size:12px;font-weight:800;color:#0f172a;">
-            Passengers: ${paxHtml}
-          </div>
-
-          <div style="font-size:11.5px;color:#334155;margin-top:2px;">
-            Booked By: <b>${escapeHtml(v.active_trip.requester_nickname || 'Lead Requester')}</b>
-            ${v.active_trip.requester_department ? `<span class="notranslate" translate="no" style="color:#64748b;"> • ${escapeHtml(v.active_trip.requester_department)}</span>` : ''}
-          </div>
-
-          <div style="font-size:11.5px;color:#1e293b;margin-top:4px;font-weight:600;">
-            ${escapeHtml(v.active_trip.origin || 'HQ Tower')} → ${escapeHtml(v.active_trip.destination)}
-          </div>
-
-          <div style="font-size:11px;color:#64748b;margin-top:2px;">
-            Purpose: ${escapeHtml(v.active_trip.purpose)}
-          </div>
-
-          ${v.active_trip.start_odometer_photo_url ? `
-            <div style="margin-top:6px;padding:4px 6px;background:#ffffff;border-radius:6px;border:1px solid #bfdbfe;display:flex;align-items:center;gap:6px;">
-              <img src="${v.active_trip.start_odometer_photo_url}" alt="Start Odometer" style="width:26px;height:26px;border-radius:4px;object-fit:cover;border:1px solid #cbd5e1;flex-shrink:0;" />
-              <div style="font-size:10.5px;color:#1e293b;">
-                Verified Start Odometer: <b>${v.active_trip.start_odometer ?? '—'} km</b>
-              </div>
-            </div>
-          ` : ''}
+        <div style="background:#ebf5ff;border:1px solid #bfdbfe;border-radius:8px;padding:5px 7px;margin-top:6px;font-size:11px;color:#0f172a;">
+          <div style="font-weight:800;color:#005bb5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Pax: ${paxSummary}</div>
+          <div style="color:#334155;margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">→ ${escapeHtml(v.active_trip.destination)}</div>
         </div>
       ` : `
-        <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:8px 10px;margin-top:8px;font-size:11.5px;color:#475569;">
-          <div>Current Pool: <b>${escapeHtml(v.location_label || 'Central Fleet Pool')}</b></div>
-          <div style="font-size:10.5px;color:#94a3b8;margin-top:2px;">Ready for immediate reservation or scheduled dispatch.</div>
+        <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:4px 7px;margin-top:6px;font-size:11px;color:#475569;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+          Pool: <b>${escapeHtml(v.location_label || 'SEIN')}</b>
         </div>
       `;
 
+      const distToSamsungKm = Math.max(0.5, Number((haversineKm(v.latitude, v.longitude, -6.287549, 107.1356063) * 1.28).toFixed(1)));
+      const etaToSamsungMin = Math.max(3, Math.round(distToSamsungKm * 2.3 + 4));
+
       marker.bindPopup(`
-        <div style="font-family:inherit;font-size:12.5px;line-height:1.45;min-width:270px;max-width:310px;padding:4px;">
-          <!-- Vehicle Header -->
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;padding-bottom:6px;border-bottom:1px solid #e2e8f0;">
-            <div>
-              <div style="font-weight:800;font-size:15px;color:#0f172a;letter-spacing:-0.2px;">${escapeHtml(v.registration_plate)}</div>
-              <div style="font-size:12px;color:#64748b;font-weight:600;">${escapeHtml(v.make)} ${escapeHtml(v.model)}</div>
-              <div style="font-size:11px;color:#94a3b8;">${escapeHtml(v.car_type)}</div>
+        <div style="font-family:inherit;font-size:11.5px;line-height:1.35;min-width:195px;max-width:225px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding-bottom:5px;border-bottom:1px solid #e2e8f0;">
+            <div style="min-width:0;">
+              <div style="font-weight:800;font-size:13.5px;color:#0f172a;white-space:nowrap;">${escapeHtml(v.registration_plate)}</div>
+              <div style="font-size:10.5px;color:#64748b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(v.make)} ${escapeHtml(v.model)}</div>
             </div>
-            <div style="display:flex;flex-direction:column;align-items:flex-end;gap:3px;">
-              <span style="font-size:10.5px;font-weight:700;padding:2px 7px;border-radius:9999px;background:${isEv ? '#ebf5ff' : '#f1f5f9'};color:${isEv ? '#0072de' : '#0f172a'};">
-                ${isEv ? `EV ${v.battery_percent ?? 100}%` : 'Gasoline'}
-              </span>
-              <span style="font-size:10px;font-weight:700;padding:2px 6px;border-radius:9999px;background:${isInTrip ? '#fef3c7' : '#f1f5f9'};color:${isInTrip ? '#b45309' : '#475569'};">
-                ${isInTrip ? 'In Trip' : 'Standby'}
-              </span>
-            </div>
+            <span style="font-size:9.5px;font-weight:800;padding:2px 6px;border-radius:9999px;flex-shrink:0;background:${isInTrip ? '#fef3c7' : '#ebf5ff'};color:${isInTrip ? '#b45309' : '#005bb5'};">
+              ${isInTrip ? 'In Trip' : isEv ? `EV ${v.battery_percent ?? 100}%` : 'Standby'}
+            </span>
           </div>
 
-          <!-- Driver Profile Card (With Driver Photo) -->
-          <div style="display:flex;align-items:center;gap:10px;background:#f8fafc;padding:8px 10px;border-radius:10px;border:1px solid #e2e8f0;margin-bottom:8px;">
-            <div style="position:relative;width:44px;height:44px;border-radius:50%;overflow:hidden;flex-shrink:0;box-shadow:0 2px 6px rgba(0,0,0,0.15);border:2px solid #ffffff;">
-              <img src="${driverPhoto}" alt="${escapeHtml(v.driver_name || 'Driver')}" style="width:100%;height:100%;object-fit:cover;display:block;" />
-              <span style="position:absolute;bottom:0;right:0;width:10px;height:10px;background:${isInTrip ? '#258cfb' : '#0072de'};border-radius:50%;border:2px solid #ffffff;"></span>
-            </div>
-            <div style="flex:1;min-width:0;">
-              <div style="font-size:10px;text-transform:uppercase;font-weight:800;color:#64748b;letter-spacing:0.04em;">Assigned Driver</div>
-              <div style="font-weight:800;font-size:13px;color:#0f172a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
-                ${escapeHtml(v.driver_name || 'Standby Driver')}
+          <div style="display:flex;align-items:center;gap:7px;margin-top:6px;">
+            <img src="${driverPhoto}" alt="${escapeHtml(v.driver_name || 'Driver')}" style="width:28px;height:28px;border-radius:50%;object-fit:cover;flex-shrink:0;border:1.5px solid #cbd5e1;" />
+            <div style="min-width:0;flex:1;">
+              <div style="font-weight:800;font-size:12px;color:#0f172a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+                ${escapeHtml(v.driver_name || 'Driver')}
               </div>
-              ${v.driver_licence_number ? `
-                <div style="font-size:11px;color:#475569;font-family:monospace;">
-                  ${escapeHtml(v.driver_licence_number)} ${v.driver_licence_expiry ? `<span style="color:#94a3b8;">(Exp ${escapeHtml(v.driver_licence_expiry)})</span>` : ''}
-                </div>
-              ` : ''}
+              <div style="font-size:10.5px;color:#005bb5;font-weight:700;">
+                SEIN-P: ~${etaToSamsungMin}m (${distToSamsungKm} km)
+              </div>
             </div>
           </div>
 
-          <!-- Contact Driver Buttons -->
-          ${contactButtons}
-
-          <!-- Person Using This Car / Active Passenger Detail -->
           ${tripInfo}
-
-          <!-- Real-Time ETA to Samsung Jababeka Location -->
-          ${(() => {
-            const distToSamsungKm = Math.max(0.5, Number((haversineKm(v.latitude, v.longitude, -6.287549, 107.1356063) * 1.28).toFixed(1)));
-            const etaToSamsungMin = Math.max(3, Math.round(distToSamsungKm * 2.3 + 4));
-            const arrivalTime = new Date(Date.now() + etaToSamsungMin * 60_000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-            return `
-              <div style="background:#eff6ff;border:1.5px solid #0072de;border-radius:10px;padding:8px 10px;margin-top:8px;">
-                <div style="font-size:10px;font-weight:900;color:#0072de;text-transform:uppercase;letter-spacing:0.04em;display:flex;align-items:center;justify-content:space-between;">
-                  <span>Live ETA to Samsung Jababeka</span>
-                  <span style="background:#0072de;color:#ffffff;padding:1px 6px;border-radius:9999px;font-size:9px;font-weight:800;">LIVE</span>
-                </div>
-                <div style="font-size:12.5px;font-weight:800;color:#0f172a;margin-top:2px;">
-                  ~${etaToSamsungMin} min (${distToSamsungKm} km) • ETA ${arrivalTime}
-                </div>
-                <div style="font-size:10.5px;color:#475569;margin-top:1px;">
-                  PT Samsung Electronics Indonesia, Cikarang Utara
-                </div>
-              </div>
-            `;
-          })()}
-
-          <!-- Footer Stats -->
-          <div style="margin-top:8px;padding-top:6px;border-top:1px solid #e2e8f0;font-size:11px;color:#64748b;display:flex;justify-content:space-between;align-items:center;">
-            <span>Odo: <b>${Number(v.current_odometer || 0).toLocaleString()} km</b></span>
-            <span style="font-family:monospace;color:#94a3b8;">${Number(v.latitude).toFixed(4)}, ${Number(v.longitude).toFixed(4)}</span>
-          </div>
+          ${contactButtons}
         </div>
-      `);
+      `, {
+        maxWidth: 240,
+        autoPanPaddingTopLeft: L.point(14, 62),
+        autoPanPaddingBottomRight: L.point(56, 22),
+      });
     }
 
     // Add Samsung Jababeka Plant Facility Marker to Fleet Live Map
@@ -1073,41 +1025,73 @@ export const MapView: React.FC<MapViewProps> = ({
 
     const samsungMarker = L.marker([samsungLat, samsungLon], { icon: samsungIcon }).addTo(fleetLayer);
     samsungMarker.bindPopup(`
-      <div style="font-family:inherit;font-size:12.5px;line-height:1.45;padding:4px;max-width:280px;">
-        <div style="font-size:10px;text-transform:uppercase;font-weight:900;color:#0072de;letter-spacing:0.04em;">Samsung Corporate Facility</div>
-        <div style="font-weight:800;font-size:14px;color:#0f172a;margin-top:2px;">PT Samsung Electronics Indonesia</div>
-        <div style="font-size:11.5px;color:#475569;margin-top:3px;">
-          Jl. Jababeka Raya Blok F. 29 No.31, Harja Mekar, Cikarang Utara, Kabupaten Bekasi, Jawa Barat 17530
+      <div style="font-family:inherit;font-size:12px;line-height:1.4;max-width:230px;">
+        <div style="font-weight:800;font-size:13px;color:#0f172a;">PT Samsung Electronics Indonesia</div>
+        <div style="font-size:11px;color:#475569;margin-top:2px;">
+          Jababeka Raya Blok F.29 No.31, Cikarang Utara
         </div>
-        <div style="margin-top:8px;">
-          <a href="https://maps.app.goo.gl/3SNQBaMPZwVQCy857?g_st=ac" target="_blank" rel="noreferrer" style="font-size:11px;font-weight:700;color:#0072de;text-decoration:none;display:inline-flex;align-items:center;gap:4px;">
+        <div style="margin-top:6px;">
+          <a href="https://maps.app.goo.gl/3SNQBaMPZwVQCy857?g_st=ac" target="_blank" rel="noreferrer" style="font-size:11px;font-weight:700;color:#0072de;text-decoration:none;">
             Open in Google Maps ↗
           </a>
         </div>
       </div>
-    `);
+    `, { maxWidth: 240, autoPanPaddingTopLeft: L.point(14, 62), autoPanPaddingBottomRight: L.point(56, 22) });
 
     if (map && bounds.isValid() && !routeActiveRef.current && !hasFittedFleetRef.current) {
       hasFittedFleetRef.current = true;
-      map.fitBounds(bounds, { padding: [50, 50], maxZoom: 15 });
+      map.fitBounds(bounds, { padding: [44, 44], maxZoom: 14 });
     }
   }, [fleetPositions]);
 
-  // Fly to focused vehicle when focusedVehicleId changes
+  // Fly to focused vehicle ONLY when the user explicitly selects/focuses a vehicle (never hijack zoom on live GPS refresh)
+  const lastFlownFocusKeyRef = useRef<string>('');
   useEffect(() => {
-    if (!focusedVehicleId) return;
+    if (!focusedVehicleId) {
+      lastFlownFocusKeyRef.current = '';
+      return;
+    }
+    const focusKey = `${focusedVehicleId}:${focusTrigger}`;
+    if (lastFlownFocusKeyRef.current === focusKey) return;
     const map = mapInstanceRef.current;
     const target = fleetPositions?.find((p) => p.id === focusedVehicleId);
     const marker = markerMapRef.current.get(focusedVehicleId);
     if (map && target) {
-      map.flyTo([target.latitude, target.longitude], 16, { animate: true, duration: 1.2 });
+      lastFlownFocusKeyRef.current = focusKey;
+      const targetZoom = Math.max(map.getZoom(), 14.5);
+      map.flyTo([target.latitude, target.longitude], Math.min(targetZoom, 15.5), { animate: true, duration: 0.75 });
       if (marker) {
         window.setTimeout(() => {
           marker.openPopup();
-        }, 400);
+        }, 320);
       }
     }
-  }, [focusedVehicleId, fleetPositions]);
+  }, [focusedVehicleId, focusTrigger, fleetPositions]);
+
+  const handleFitAllMarkers = () => {
+    const map = mapInstanceRef.current;
+    if (!map) return;
+    const bounds = L.latLngBounds([]);
+    if (fleetPositions) {
+      for (const v of fleetPositions) {
+        if (Number.isFinite(v.latitude) && Number.isFinite(v.longitude)) {
+          bounds.extend([v.latitude, v.longitude]);
+        }
+      }
+    }
+    for (const pin of userPins) {
+      if (Number.isFinite(pin.latitude) && Number.isFinite(pin.longitude)) {
+        bounds.extend([pin.latitude, pin.longitude]);
+      }
+    }
+    if (fleetPositions && fleetPositions.length > 0) {
+      bounds.extend([-6.287549, 107.1356063]);
+    }
+    if (bounds.isValid()) {
+      map.closePopup();
+      map.fitBounds(bounds, { padding: [42, 42], maxZoom: 15, animate: true, duration: 0.55 });
+    }
+  };
 
   // Render Route Pickup, Destination & Polyline whenever route coordinates or mode change
   useEffect(() => {
@@ -1520,6 +1504,58 @@ export const MapView: React.FC<MapViewProps> = ({
                 <LocateFixed size={20} />
               </button>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Accessible Floating Zoom (+ / -), Fit All Fleet & Users, and Expand Fullscreen Controls */}
+      {!driverMapMode && (
+        <div className="gf-map-zoom-stack" role="group" aria-label={t('Map zoom and view controls')}>
+          {onToggleExpand && (
+            <button
+              id="map-expand-toggle-btn"
+              type="button"
+              className={`gf-map-action-fab pressable ${isExpanded ? 'is-active' : ''}`}
+              onClick={onToggleExpand}
+              aria-label={isExpanded ? t('Exit Fullscreen Map') : t('Expand Map')}
+              title={isExpanded ? t('Exit Fullscreen Map') : t('Expand Map')}
+            >
+              {isExpanded ? <Minimize2 size={18} /> : <Maximize2 size={18} />}
+            </button>
+          )}
+          {((fleetPositions && fleetPositions.length > 0) || userPins.length > 0) && !showRoute && (
+            <button
+              id="map-fit-all-btn"
+              type="button"
+              className="gf-map-action-fab pressable"
+              onClick={handleFitAllMarkers}
+              aria-label={t('View All Fleet & Users')}
+              title={t('View All Fleet & Users')}
+            >
+              <Scan size={18} />
+            </button>
+          )}
+          <div className="gf-map-zoom-group">
+            <button
+              id="map-zoom-in-btn"
+              type="button"
+              className="gf-map-zoom-btn pressable"
+              onClick={() => mapInstanceRef.current?.zoomIn(0.75, { animate: true })}
+              aria-label={t('Zoom in')}
+              title={t('Zoom in')}
+            >
+              <Plus size={18} />
+            </button>
+            <button
+              id="map-zoom-out-btn"
+              type="button"
+              className="gf-map-zoom-btn pressable"
+              onClick={() => mapInstanceRef.current?.zoomOut(0.75, { animate: true })}
+              aria-label={t('Zoom out')}
+              title={t('Zoom out')}
+            >
+              <Minus size={18} />
+            </button>
           </div>
         </div>
       )}

@@ -8475,6 +8475,16 @@ export function createApp() {
       return;
     }
 
+    const existingRoleStatus = user.role === 'FM'
+      ? String(existing.fm_status || '').toUpperCase()
+      : String(existing.hws_status || '').toUpperCase();
+    if (existingRoleStatus === 'APPROVED' || String(existing.overall_status || '').toUpperCase() === 'APPROVED') {
+      res.status(409).json({
+        error: 'Report has already been approved and locked for your role. Re-approval or rejection is not allowed.',
+      });
+      return;
+    }
+
     const nowIso = new Date().toISOString();
     const rawSig = `${reportId}|${existing.period_key}|${user.role}|${user.id}|${decision}|${nowIso}`;
     const signatureHash = `GF-DIGI-${crypto.createHash('sha256').update(rawSig).digest('hex').slice(0, 12).toUpperCase()}`;
