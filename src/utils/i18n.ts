@@ -1293,6 +1293,20 @@ export const TRANSLATION_ITEMS: TranslationItem[] = [
   { en: 'Pickup time drum wheel picker', id: 'Pemilih waktu penjemputan drum wheel', ko: '픽업 시간 휠 선택기' },
   { en: 'Select date', id: 'Pilih tanggal', ko: '날짜 선택' },
   { en: 'Select pickup time slot', id: 'Pilih slot waktu penjemputan', ko: '픽업 시간대 선택' },
+  // Quick Reimbursement Claim & 1-Step Approval
+  { en: 'Quick Claim', id: 'Klaim Cepat', ko: '빠른 청구' },
+  { en: 'Submit Parking, Toll, Fuel, or EV Charging receipts for weekly/monthly reimbursement', id: 'Unggah struk Parkir, Tol, BBM, atau EV Charging untuk penggantian mingguan/bulanan', ko: '주간/월간 정산을 위해 주차, 통행료, 주유 또는 EV 충전 영수증을 제출하세요' },
+  { en: 'Approved (Unpaid)', id: 'Disetujui (Belum Dibayar)', ko: '승인됨 (미지급)' },
+  { en: 'Paid This Month', id: 'Sudah Diganti Bulan Ini', ko: '이번 달 지급 완료' },
+  { en: 'Paid / Reimbursed', id: 'Sudah Diganti', ko: '지급 완료' },
+  { en: 'Unpaid', id: 'Belum Dibayar', ko: '미지급' },
+  { en: 'Mark Paid', id: 'Tandai Dibayar', ko: '지급 완료 표시' },
+  { en: 'Marked as paid!', id: 'Ditandai sudah dibayar!', ko: '지급 완료로 표시되었습니다!' },
+  { en: 'Claim approved! Ready for payout.', id: 'Klaim disetujui! Siap untuk dibayarkan.', ko: '청구가 승인되었습니다! 지급 대기 중입니다.' },
+  { en: 'Claim rejected.', id: 'Klaim ditolak.', ko: '청구가 거절되었습니다.' },
+  { en: 'Reimbursement claim submitted for FM / Admin approval!', id: 'Klaim reimbursement berhasil dikirim untuk persetujuan FM / Admin!', ko: '정산 청구가 FM / 관리자 승인을 위해 제출되었습니다!' },
+  { en: 'Quick Notes (Optional)', id: 'Catatan Singkat (Opsional)', ko: '간단 메모 (선택)' },
+  { en: 'e.g. Parkir Gedung, Tol Cikarang, Isi BBM', id: 'mis. Parkir Gedung, Tol Cikarang, Isi BBM', ko: '예: 빌딩 주차, 고속도로 통행료, 주유' },
 ];
 
 /**

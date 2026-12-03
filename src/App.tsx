@@ -5794,9 +5794,9 @@ export function App() {
                       body: JSON.stringify({
                         vehicle_id: Number(effectiveVehicleId),
                         category: driverExpenseForm.category,
-                        payment_source: driverExpenseForm.payment_source || 'PETTY_CASH',
+                        payment_source: 'DRIVER_ADVANCE',
                         amount: Number(driverExpenseForm.amount),
-                        description: (driverExpenseForm.description.trim() || `${driverExpenseForm.category} Receipt Claim`),
+                        description: (driverExpenseForm.description.trim() || `${driverExpenseForm.category} — ${new Date().toLocaleDateString()}`),
                         receipt_base64: driverExpenseForm.receipt_base64 || undefined,
                         receipt_data_url: driverExpenseForm.receipt_data_url || undefined,
                         receipt_filename: driverExpenseForm.receipt_name || undefined,
@@ -5808,7 +5808,7 @@ export function App() {
                     setDriverExpenseForm({
                       vehicle_id: effectiveVehicleId,
                       category: 'Parking',
-                      payment_source: 'PETTY_CASH',
+                      payment_source: 'DRIVER_ADVANCE',
                       amount: '',
                       description: '',
                       receipt_name: '',
@@ -5819,7 +5819,7 @@ export function App() {
                     });
                     setStatusBanner({
                       type: 'success',
-                      text: t('Expense receipt saved & Petty Cash claim submitted for reimbursement approval!'),
+                      text: t('Reimbursement claim submitted for FM / Admin approval!'),
                     });
                     await loadAllData(user);
                   } catch (err: any) {
@@ -5828,7 +5828,7 @@ export function App() {
                 }}
                 style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}
               >
-                {/* Requirement #7: Auto-filled & locked vehicle for logged-in driver so reimbursements never mix */}
+                {/* Auto-filled & locked vehicle for logged-in driver */}
                 <div>
                   <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
                     {user?.role === 'DRV' ? t('Assigned Driver & Operational Vehicle (Auto-Filled)') : t('Operational Vehicle')}
@@ -5837,25 +5837,25 @@ export function App() {
                     <div
                       id="driver-expense-locked-vehicle"
                       style={{
-                        padding: '10px 12px',
+                        padding: '9px 12px',
                         borderRadius: 'var(--radius-control)',
-                        background: 'var(--color-bg-subtle)',
-                        border: '1.5px solid #0072de',
+                        background: 'var(--color-samsung-blue-tint)',
+                        border: '1.5px solid var(--color-samsung-blue-ring)',
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'space-between',
                         gap: '8px',
                       }}
                     >
-                      <div>
-                        <div style={{ fontWeight: 800, fontSize: '13.5px', color: 'var(--color-text-primary)' }}>
-                          {assignedDriverVeh.registration_plate} — {assignedDriverVeh.make} {assignedDriverVeh.model} ({assignedDriverVeh.energy_type})
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontWeight: 800, fontSize: '13px', color: 'var(--color-text-primary)' }}>
+                          {assignedDriverVeh.registration_plate} — {assignedDriverVeh.make} {assignedDriverVeh.model}
                         </div>
-                        <div className="type-caption" style={{ color: '#005bb5', fontWeight: 700, marginTop: '2px' }}>
-                          {t('Driver')}: {user.nickname} • {t('Locked to your driver account to prevent mixed claims')}
+                        <div className="type-caption" style={{ color: 'var(--color-samsung-blue-text)', fontWeight: 700, marginTop: '1px' }}>
+                          {t('Driver')}: {user.nickname}
                         </div>
                       </div>
-                      <Lock size={16} style={{ color: '#0072de', flexShrink: 0 }} />
+                      <Lock size={15} style={{ color: 'var(--color-samsung-blue)', flexShrink: 0 }} />
                     </div>
                   ) : (
                     <select
@@ -5874,82 +5874,96 @@ export function App() {
                   )}
                 </div>
 
+                {/* 1. Category 1-Tap Grid */}
                 <div>
-                  <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
-                    {t('Expense Category')}
+                  <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '6px' }}>
+                    1. {t('Expense Category')}
                   </label>
-                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                    {(['Parking', 'Toll', 'Gas', 'Charging'] as const).map((cat) => (
-                      <Chip
-                        key={cat}
-                        active={driverExpenseForm.category === cat}
-                        onClick={() => setDriverExpenseForm({ ...driverExpenseForm, category: cat })}
-                      >
-                        {cat === 'Charging' ? t('Charging (EV)') : t(cat)}
-                      </Chip>
-                    ))}
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '6px' }}>
+                    {(['Parking', 'Toll', 'Gas', 'Charging', 'Cleaning', 'Other'] as const).map((cat) => {
+                      const active = driverExpenseForm.category === cat;
+                      return (
+                        <button
+                          key={cat}
+                          type="button"
+                          className="pressable"
+                          onClick={() => setDriverExpenseForm({ ...driverExpenseForm, category: cat })}
+                          style={{
+                            padding: '8px 6px',
+                            borderRadius: '10px',
+                            border: active ? '2px solid var(--color-samsung-blue)' : '1px solid var(--color-border)',
+                            background: active ? 'var(--color-samsung-blue-tint)' : 'var(--color-bg-surface)',
+                            color: active ? 'var(--color-samsung-blue-text)' : 'var(--color-text-primary)',
+                            fontWeight: 800,
+                            fontSize: '12px',
+                            cursor: 'pointer',
+                            textAlign: 'center',
+                          }}
+                        >
+                          {cat === 'Charging' ? t('Charging (EV)') : t(cat)}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
-                {/* Requirement #9: Petty Cash payment source */}
+                {/* 2. Fast Amount Entry + Quick-Add Chips */}
                 <div>
                   <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
-                    {t('Payment Source (Petty Cash Reimbursement)')}
-                  </label>
-                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                    <Chip
-                      active={driverExpenseForm.payment_source === 'PETTY_CASH'}
-                      onClick={() => setDriverExpenseForm({ ...driverExpenseForm, payment_source: 'PETTY_CASH' })}
-                    >
-                      {t('Petty Cash (Cash Parking / Operational)')}
-                    </Chip>
-                    <Chip
-                      active={driverExpenseForm.payment_source === 'DRIVER_ADVANCE'}
-                      onClick={() => setDriverExpenseForm({ ...driverExpenseForm, payment_source: 'DRIVER_ADVANCE' })}
-                    >
-                      {t('Personal Cash Advance')}
-                    </Chip>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
-                    {t('Amount (Rp)')}
+                    2. {t('Amount (Rp)')} *
                   </label>
                   <input
+                    id="driver-expense-amount-input"
                     type="number"
                     className="gf-input"
                     required
                     min={1}
-                    placeholder="e.g. 50000"
+                    placeholder="e.g. 25000"
+                    style={{ fontSize: '16px', fontWeight: 800 }}
                     value={driverExpenseForm.amount}
                     onChange={(e) => setDriverExpenseForm({ ...driverExpenseForm, amount: e.target.value })}
                   />
+                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '6px' }}>
+                    {[5000, 10000, 20000, 50000, 100000].map((inc) => (
+                      <button
+                        key={inc}
+                        type="button"
+                        className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                        style={{ minHeight: '28px', padding: '0 9px', fontSize: '11.5px', fontWeight: 700 }}
+                        onClick={() =>
+                          setDriverExpenseForm((prev) => ({
+                            ...prev,
+                            amount: String((Number(prev.amount) || 0) + inc),
+                          }))
+                        }
+                      >
+                        +{inc / 1000}rb
+                      </button>
+                    ))}
+                    {Number(driverExpenseForm.amount) > 0 && (
+                      <button
+                        type="button"
+                        className="gf-btn gf-btn-ghost gf-btn-sm pressable"
+                        style={{ minHeight: '28px', padding: '0 8px', fontSize: '11px', color: 'var(--color-text-secondary)' }}
+                        onClick={() => setDriverExpenseForm((prev) => ({ ...prev, amount: '' }))}
+                      >
+                        {t('Reset')}
+                      </button>
+                    )}
+                  </div>
                 </div>
 
+                {/* 3. Camera-First Receipt Photo */}
                 <div>
                   <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
-                    {t('Description / Location')}
-                  </label>
-                  <input
-                    type="text"
-                    className="gf-input"
-                    placeholder="e.g. Parkir Tunai Gedung SCBD, Gerbang Tol Cikarang Utama"
-                    value={driverExpenseForm.description}
-                    onChange={(e) => setDriverExpenseForm({ ...driverExpenseForm, description: e.target.value })}
-                  />
-                </div>
-
-                {/* Requirement #8: Complete removal of receipt photo when deleted or cancelled */}
-                <div>
-                  <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
-                    {t('Receipt Photo / Document')}
+                    3. {t('Receipt Photo / Document')}
                   </label>
                   <input
                     ref={driverReceiptInputRef}
                     id="driver-receipt-file-input"
                     type="file"
                     accept="image/png,image/jpeg,image/webp,application/pdf"
+                    capture="environment"
                     className="gf-input"
                     onChange={async (e) => {
                       const file = e.target.files?.[0];
@@ -6039,6 +6053,42 @@ export function App() {
                   <p className="type-caption" style={{ marginTop: '4px', color: 'var(--color-text-secondary)' }}>
                     {t('Take a photo of the receipt or attach PDF slip. Stored securely in database.')}
                   </p>
+                </div>
+
+                {/* Optional Quick Notes */}
+                <div>
+                  <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
+                    {t('Quick Notes (Optional)')}
+                  </label>
+                  <input
+                    type="text"
+                    className="gf-input"
+                    placeholder={t('e.g. Parkir Gedung, Tol Cikarang, Isi BBM')}
+                    value={driverExpenseForm.description}
+                    onChange={(e) => setDriverExpenseForm({ ...driverExpenseForm, description: e.target.value })}
+                  />
+                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '6px' }}>
+                    {(driverExpenseForm.category === 'Parking'
+                      ? ['Parkir Gedung', 'Parkir Mall', 'Parkir Bandara']
+                      : driverExpenseForm.category === 'Toll'
+                      ? ['Tol Cikarang', 'Tol Dalam Kota', 'Tol JORR']
+                      : driverExpenseForm.category === 'Gas'
+                      ? ['Pertamax', 'Pertalite', 'Dexlite / Solar']
+                      : driverExpenseForm.category === 'Charging'
+                      ? ['SPKLU Fast Charging', 'Charging Mall']
+                      : ['Cuci Mobil', 'Biaya Operasional']
+                    ).map((tag) => (
+                      <button
+                        key={tag}
+                        type="button"
+                        className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                        style={{ minHeight: '26px', padding: '0 8px', fontSize: '11px', fontWeight: 600 }}
+                        onClick={() => setDriverExpenseForm((prev) => ({ ...prev, description: tag }))}
+                      >
+                        {tag}
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
                 <div style={{ display: 'flex', gap: '8px', marginTop: '6px' }}>
@@ -11215,7 +11265,7 @@ export function App() {
                                   <button
                                     type="button"
                                     className="gf-btn gf-btn-secondary"
-                                    style={{ minHeight: '28px', padding: '0 8px', fontSize: '11px', gap: '4px' }}
+                                    style={{ minHeight: '30px', padding: '2px 8px 2px 3px', fontSize: '11px', gap: '6px', display: 'inline-flex', alignItems: 'center' }}
                                     onClick={() =>
                                       setViewingReceiptModal({
                                         url: ex.receipt_data_url,
@@ -11224,7 +11274,12 @@ export function App() {
                                       })
                                     }
                                   >
-                                    <FileText size={12} /> View Receipt
+                                    {String(ex.receipt_data_url).startsWith('data:image') ? (
+                                      <img src={ex.receipt_data_url} alt="Receipt" style={{ width: '24px', height: '24px', objectFit: 'cover', borderRadius: '4px' }} />
+                                    ) : (
+                                      <FileText size={12} />
+                                    )}
+                                    <span>{t('View Receipt')}</span>
                                   </button>
                                 ) : ex.receipt_document_id ? (
                                   <button
@@ -11246,32 +11301,34 @@ export function App() {
                                       }
                                     }}
                                   >
-                                    <FileText size={12} /> View Receipt
+                                    <FileText size={12} /> {t('View Receipt')}
                                   </button>
                                 ) : (
-                                  <span className="type-caption" style={{ color: 'var(--color-text-secondary)' }}>None</span>
+                                  <span className="type-caption" style={{ color: 'var(--color-text-secondary)' }}>{t('None')}</span>
                                 )}
                               </td>
                               <td>
                                 {(() => {
                                   const expStat = String(ex.approval_status || '').toUpperCase();
-                                  const isPending = expStat === 'PENDING' || expStat === 'SUBMITTED';
+                                  const isPaid = String(ex.reimbursement_status || '').toUpperCase() === 'REIMBURSED';
                                   return (
                                     <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-start' }}>
                                       <StatusBadge
                                         label={ex.approval_status}
-                                        tone={expStat === 'APPROVED' ? 'green' : expStat === 'REJECTED' ? 'red' : isPending ? 'blue' : 'blue'}
+                                        tone={expStat === 'APPROVED' ? 'green' : expStat === 'REJECTED' ? 'red' : 'blue'}
                                       />
-                                      {ex.reimbursement_status === 'REIMBURSED' && (
-                                        <span style={{ fontSize: '10px', fontWeight: 700, color: '#005bb5' }}>✓ {t('Replenished to Petty Cash')}</span>
-                                      )}
+                                      {isPaid ? (
+                                        <span style={{ fontSize: '10px', fontWeight: 700, color: '#005bb5' }}>✓ {t('Paid / Reimbursed')}</span>
+                                      ) : expStat === 'APPROVED' ? (
+                                        <span style={{ fontSize: '10px', fontWeight: 700, color: '#d97706' }}>{t('Unpaid')}</span>
+                                      ) : null}
                                     </div>
                                   );
                                 })()}
                               </td>
                               <td>
                                 {['PENDING', 'SUBMITTED'].includes(String(ex.approval_status || '').toUpperCase()) ? (
-                                  <div style={{ display: 'flex', gap: '6px' }}>
+                                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                                     <button
                                       type="button"
                                       className="gf-btn gf-btn-primary"
@@ -11280,9 +11337,9 @@ export function App() {
                                         try {
                                           await apiRequest(`/api/expenses/${ex.id}`, {
                                             method: 'PATCH',
-                                            body: JSON.stringify({ approval_status: 'APPROVED' }),
+                                            body: JSON.stringify({ approval_status: 'APPROVED', reimbursement_status: 'PENDING' }),
                                           });
-                                          setStatusBanner({ type: 'success', text: `Expense #${ex.id} approved & driver Petty Cash replenished.` });
+                                          setStatusBanner({ type: 'success', text: t('Claim approved! Ready for payout.') });
                                           await loadAllData(user);
                                         } catch (err: any) {
                                           setStatusBanner({ type: 'danger', text: err.message });
@@ -11301,18 +11358,38 @@ export function App() {
                                             method: 'PATCH',
                                             body: JSON.stringify({ approval_status: 'REJECTED' }),
                                           });
-                                          setStatusBanner({ type: 'info', text: `Expense #${ex.id} rejected.` });
+                                          setStatusBanner({ type: 'info', text: t('Claim rejected.') });
                                           await loadAllData(user);
                                         } catch (err: any) {
                                           setStatusBanner({ type: 'danger', text: err.message });
                                         }
                                       }}
                                     >
-                                      Reject
+                                      {t('Reject')}
                                     </button>
                                   </div>
+                                ) : String(ex.approval_status || '').toUpperCase() === 'APPROVED' && String(ex.reimbursement_status || '').toUpperCase() !== 'REIMBURSED' ? (
+                                  <button
+                                    type="button"
+                                    className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                                    style={{ minHeight: '30px', padding: '0 10px', fontSize: '11.5px', fontWeight: 700 }}
+                                    onClick={async () => {
+                                      try {
+                                        await apiRequest(`/api/expenses/${ex.id}`, {
+                                          method: 'PATCH',
+                                          body: JSON.stringify({ approval_status: 'APPROVED', reimbursement_status: 'REIMBURSED' }),
+                                        });
+                                        setStatusBanner({ type: 'success', text: t('Marked as paid!') });
+                                        await loadAllData(user);
+                                      } catch (err: any) {
+                                        setStatusBanner({ type: 'danger', text: err.message });
+                                      }
+                                    }}
+                                  >
+                                    ✓ {t('Mark Paid')}
+                                  </button>
                                 ) : (
-                                  <span className="type-caption" style={{ color: 'var(--color-text-secondary)' }}>Completed</span>
+                                  <span className="type-caption" style={{ color: 'var(--color-text-secondary)' }}>{t('Completed')}</span>
                                 )}
                               </td>
                             </tr>
@@ -13238,12 +13315,12 @@ export function App() {
             </div>
           )}
 
-          {/* Driver Reimbursements, Petty Cash Wallet & Expense Receipt Upload (Items 7, 8 & 9) */}
+          {/* Driver Reimbursements & Quick Claim Summary */}
           <div style={{ marginTop: '16px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
               <div>
                 <h2 className="type-section">{t('Reimbursements & Receipts')}</h2>
-                <p className="type-caption">{t('Upload Parking, Gas, Charging (EV), and Toll receipts for reimbursement approval')}</p>
+                <p className="type-caption">{t('Submit Parking, Toll, Fuel, or EV Charging receipts for weekly/monthly reimbursement')}</p>
               </div>
               <button
                 id="driver-upload-receipt-btn"
@@ -13251,46 +13328,60 @@ export function App() {
                 className="gf-btn gf-btn-primary"
                 onClick={() => setShowDriverExpenseModal(true)}
               >
-                <Upload size={16} /> {t('Upload Receipt')}
+                <Camera size={16} /> {t('Quick Claim')}
               </button>
             </div>
 
-            {/* Petty Cash Wallet Balance Card (Item 9) */}
-            <div
-              style={{
-                padding: '12px 14px',
-                borderRadius: 'var(--radius-card)',
-                background: 'linear-gradient(135deg, #0072de 0%, #005bb5 100%)',
-                color: '#ffffff',
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                gap: '12px',
-                flexWrap: 'wrap',
-              }}
-            >
-              <div>
-                <div style={{ fontSize: '11px', fontWeight: 700, opacity: 0.9, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                  {t('Petty Cash Wallet')} ({t('Parking & Operational Cash')})
+            {/* Reimbursement Summary Card (3-column mobile-safe grid) */}
+            {(() => {
+              const nowM = new Date().getMonth();
+              const nowY = new Date().getFullYear();
+              const pendingTotal = expenses
+                .filter((ex) => ['PENDING', 'SUBMITTED'].includes(String(ex.approval_status || ex.status || '').toUpperCase()))
+                .reduce((sum, ex) => sum + Number(ex.amount || 0), 0);
+              const approvedUnpaidTotal = expenses
+                .filter(
+                  (ex) =>
+                    String(ex.approval_status || ex.status || '').toUpperCase() === 'APPROVED' &&
+                    String(ex.reimbursement_status || '').toUpperCase() !== 'REIMBURSED'
+                )
+                .reduce((sum, ex) => sum + Number(ex.amount || 0), 0);
+              const paidThisMonthTotal = expenses
+                .filter((ex) => {
+                  if (String(ex.reimbursement_status || '').toUpperCase() !== 'REIMBURSED') return false;
+                  const dt = new Date(ex.date_time || ex.created_at || Date.now());
+                  return dt.getMonth() === nowM && dt.getFullYear() === nowY;
+                })
+                .reduce((sum, ex) => sum + Number(ex.amount || 0), 0);
+              return (
+                <div
+                  style={{
+                    padding: '12px',
+                    borderRadius: 'var(--radius-card)',
+                    background: 'linear-gradient(135deg, #0072de 0%, #005bb5 100%)',
+                    color: '#ffffff',
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+                    gap: '8px',
+                    width: '100%',
+                    boxSizing: 'border-box',
+                  }}
+                >
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: '10px', fontWeight: 700, opacity: 0.9, lineHeight: 1.25 }}>{t('Pending Approval')}</div>
+                    <div className="mono" style={{ fontSize: '13px', fontWeight: 800, marginTop: '3px', overflowWrap: 'break-word' }}>{formatIdr(pendingTotal)}</div>
+                  </div>
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: '10px', fontWeight: 700, opacity: 0.9, lineHeight: 1.25 }}>{t('Approved (Unpaid)')}</div>
+                    <div className="mono" style={{ fontSize: '13px', fontWeight: 800, marginTop: '3px', overflowWrap: 'break-word' }}>{formatIdr(approvedUnpaidTotal)}</div>
+                  </div>
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: '10px', fontWeight: 700, opacity: 0.9, lineHeight: 1.25 }}>{t('Paid This Month')}</div>
+                    <div className="mono" style={{ fontSize: '13px', fontWeight: 800, marginTop: '3px', overflowWrap: 'break-word' }}>{formatIdr(paidThisMonthTotal)}</div>
+                  </div>
                 </div>
-                <div className="mono" style={{ fontSize: '20px', fontWeight: 800, marginTop: '2px' }}>
-                  {formatIdr(driverPettyCashBalance)}
-                </div>
-                <div style={{ fontSize: '11px', opacity: 0.88, marginTop: '2px' }}>
-                  {t('Deducted on cash parking/expense claims & replenished when Admin approves')}
-                </div>
-              </div>
-              <div style={{ textAlign: 'right' }}>
-                <div style={{ fontSize: '11px', opacity: 0.9 }}>{t('Pending Petty Cash Claims')}</div>
-                <div className="mono" style={{ fontSize: '14px', fontWeight: 800 }}>
-                  {formatIdr(
-                    expenses
-                      .filter((ex) => ex.payment_source === 'PETTY_CASH' && ['PENDING', 'SUBMITTED'].includes(String(ex.approval_status || ex.status || '').toUpperCase()))
-                      .reduce((sum, ex) => sum + Number(ex.amount || 0), 0)
-                  )}
-                </div>
-              </div>
-            </div>
+              );
+            })()}
 
             {expenses.length === 0 ? (
               <EmptyState message={t('No reimbursement claims submitted yet.')} />
@@ -13603,7 +13694,7 @@ export function App() {
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
                   <div>
                     <h2 className="type-section" style={{ fontSize: '15px', margin: 0 }}>{t('Driver Reimbursements')}</h2>
-                    <p className="type-caption" style={{ margin: 0 }}>{t('Upload Parking, Gas, EV Charging, and Toll receipts')}</p>
+                    <p className="type-caption" style={{ margin: 0 }}>{t('Submit Parking, Toll, Fuel, or EV Charging receipts for weekly/monthly reimbursement')}</p>
                   </div>
                   <button
                     id="driver-upload-receipt-btn"
@@ -13611,43 +13702,60 @@ export function App() {
                     className="gf-btn gf-btn-primary"
                     onClick={() => setShowDriverExpenseModal(true)}
                   >
-                    <Upload size={16} /> {t('Upload Receipt')}
+                    <Camera size={16} /> {t('Quick Claim')}
                   </button>
                 </div>
 
-                {/* Petty Cash Wallet Banner */}
-                <div
-                  style={{
-                    padding: '12px 14px',
-                    borderRadius: 'var(--radius-card)',
-                    background: 'linear-gradient(135deg, #0072de 0%, #005bb5 100%)',
-                    color: '#ffffff',
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    gap: '12px',
-                    flexWrap: 'wrap',
-                  }}
-                >
-                  <div>
-                    <div style={{ fontSize: '11px', fontWeight: 700, opacity: 0.9, textTransform: 'uppercase' }}>
-                      {t('Petty Cash Wallet')}
+                {/* Reimbursement Summary Banner */}
+                {(() => {
+                  const nowM = new Date().getMonth();
+                  const nowY = new Date().getFullYear();
+                  const pendingTotal = expenses
+                    .filter((ex) => ['PENDING', 'SUBMITTED'].includes(String(ex.approval_status || ex.status || '').toUpperCase()))
+                    .reduce((sum, ex) => sum + Number(ex.amount || 0), 0);
+                  const approvedUnpaidTotal = expenses
+                    .filter(
+                      (ex) =>
+                        String(ex.approval_status || ex.status || '').toUpperCase() === 'APPROVED' &&
+                        String(ex.reimbursement_status || '').toUpperCase() !== 'REIMBURSED'
+                    )
+                    .reduce((sum, ex) => sum + Number(ex.amount || 0), 0);
+                  const paidThisMonthTotal = expenses
+                    .filter((ex) => {
+                      if (String(ex.reimbursement_status || '').toUpperCase() !== 'REIMBURSED') return false;
+                      const dt = new Date(ex.date_time || ex.created_at || Date.now());
+                      return dt.getMonth() === nowM && dt.getFullYear() === nowY;
+                    })
+                    .reduce((sum, ex) => sum + Number(ex.amount || 0), 0);
+                  return (
+                    <div
+                      style={{
+                        padding: '12px',
+                        borderRadius: 'var(--radius-card)',
+                        background: 'linear-gradient(135deg, #0072de 0%, #005bb5 100%)',
+                        color: '#ffffff',
+                        display: 'grid',
+                        gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+                        gap: '8px',
+                        width: '100%',
+                        boxSizing: 'border-box',
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: '10px', fontWeight: 700, opacity: 0.9, lineHeight: 1.25 }}>{t('Pending Approval')}</div>
+                        <div className="mono" style={{ fontSize: '13px', fontWeight: 800, marginTop: '3px', overflowWrap: 'break-word' }}>{formatIdr(pendingTotal)}</div>
+                      </div>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: '10px', fontWeight: 700, opacity: 0.9, lineHeight: 1.25 }}>{t('Approved (Unpaid)')}</div>
+                        <div className="mono" style={{ fontSize: '13px', fontWeight: 800, marginTop: '3px', overflowWrap: 'break-word' }}>{formatIdr(approvedUnpaidTotal)}</div>
+                      </div>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: '10px', fontWeight: 700, opacity: 0.9, lineHeight: 1.25 }}>{t('Paid This Month')}</div>
+                        <div className="mono" style={{ fontSize: '13px', fontWeight: 800, marginTop: '3px', overflowWrap: 'break-word' }}>{formatIdr(paidThisMonthTotal)}</div>
+                      </div>
                     </div>
-                    <div className="mono" style={{ fontSize: '19px', fontWeight: 800 }}>
-                      {formatIdr(driverPettyCashBalance)}
-                    </div>
-                  </div>
-                  <div style={{ textAlign: 'right' }}>
-                    <div style={{ fontSize: '11px', opacity: 0.9 }}>{t('Pending Petty Cash Claims')}</div>
-                    <div className="mono" style={{ fontSize: '14px', fontWeight: 800 }}>
-                      {formatIdr(
-                        expenses
-                          .filter((ex) => ex.payment_source === 'PETTY_CASH' && ['PENDING', 'SUBMITTED'].includes(String(ex.approval_status || ex.status || '').toUpperCase()))
-                          .reduce((sum, ex) => sum + Number(ex.amount || 0), 0)
-                      )}
-                    </div>
-                  </div>
-                </div>
+                  );
+                })()}
 
                 {expenses.length === 0 ? (
                   <EmptyState message={t('No reimbursement claims submitted yet.')} />
