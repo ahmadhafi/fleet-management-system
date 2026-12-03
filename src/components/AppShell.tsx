@@ -97,7 +97,7 @@ export const EmbeddedTopNav: React.FC<EmbeddedTopNavProps> = ({
       {/* Left: Brand Identity & Group */}
       <div className="gf-topbar-left">
         <div className="gf-topbar-logo" title="GalaxyFleet">
-          <SamsungBusLogo size={36} />
+          <SamsungBusLogo size={34} />
         </div>
         <div className="gf-topbar-brand-meta">
           <span className="gf-topbar-title">GalaxyFleet</span>
@@ -132,7 +132,7 @@ export const EmbeddedTopNav: React.FC<EmbeddedTopNavProps> = ({
         })}
       </nav>
 
-      {/* Right: Dedicated Language Switcher + User Role Badge + Sign Out (Ample room, no cut-off) */}
+      {/* Right: Dedicated Language Switcher + User Role Badge + Sign Out (Uniform 32px height) */}
       <div className="gf-topbar-right">
         <DisplayModeToggle variant="compact" id="topbar-display-mode-toggle" />
         <div className="gf-topbar-lang-wrap">
@@ -145,10 +145,10 @@ export const EmbeddedTopNav: React.FC<EmbeddedTopNavProps> = ({
             id="topbar-profile-btn"
             className="gf-btn gf-btn-secondary pressable"
             onClick={onOpenProfile}
-            style={{ fontSize: '13px', padding: '6px 12px', display: 'flex', alignItems: 'center', gap: '6px', height: '36px' }}
+            style={{ fontSize: '12.5px', padding: '0 10px', display: 'flex', alignItems: 'center', gap: '6px', height: '32px', minHeight: '32px' }}
             title={t('My Profile & Change Password')}
           >
-            <User size={15} color="#0072de" />
+            <User size={14} color="#0072de" />
             <span style={{ fontWeight: 700 }}>{userNickname || t('Profile')}</span>
           </button>
         )}
@@ -167,7 +167,7 @@ export const EmbeddedTopNav: React.FC<EmbeddedTopNavProps> = ({
           aria-label={t('Sign Out')}
           title={t('Sign Out')}
         >
-          <LogOut size={16} />
+          <LogOut size={15} />
           <span className="gf-topbar-btn-text">{t('Sign Out')}</span>
         </button>
       </div>
@@ -222,16 +222,16 @@ export const AppShell: React.FC<AppShellProps> = ({
 
   const navItems: NavItem[] = isDriverOnly
     ? [
-        { id: 'DRIVER', label: 'Home', icon: <Car size={22} />, badge: pendingDispatchCount },
-        { id: 'ACTIVITY', label: 'Trip Log', icon: <Clock size={22} /> },
-        { id: 'INBOX', label: 'Messages', icon: <Inbox size={22} />, badge: unreadInboxCount },
-        { id: 'PROFILE', label: 'Account', icon: <User size={22} /> },
+        { id: 'DRIVER', label: 'Home', icon: <Car size={20} />, badge: pendingDispatchCount },
+        { id: 'ACTIVITY', label: 'Trip Log', icon: <Clock size={20} /> },
+        { id: 'INBOX', label: 'Messages', icon: <Inbox size={20} />, badge: unreadInboxCount },
+        { id: 'PROFILE', label: 'Account', icon: <User size={20} /> },
       ]
     : [
-        { id: 'HOME', label: 'Home', icon: <Home size={22} />, },
-        { id: 'ACTIVITY', label: 'Activity', icon: <Clock size={22} /> },
-        { id: 'INBOX', label: 'Inbox', icon: <Inbox size={22} />, badge: unreadInboxCount },
-        { id: 'PROFILE', label: 'Profile', icon: <User size={22} /> },
+        { id: 'HOME', label: 'Home', icon: <Home size={20} /> },
+        { id: 'ACTIVITY', label: 'Activity', icon: <Clock size={20} /> },
+        { id: 'INBOX', label: 'Inbox', icon: <Inbox size={20} />, badge: unreadInboxCount },
+        { id: 'PROFILE', label: 'Profile', icon: <User size={20} /> },
       ];
 
   return (
@@ -439,20 +439,34 @@ export const AdminShell: React.FC<AdminShellProps> = ({
   const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
   const { t } = useAppLanguage();
 
+  const sidebarItemStyle = (active: boolean): React.CSSProperties => ({
+    justifyContent: 'flex-start',
+    gap: '10px',
+    fontSize: '13.5px',
+    minHeight: '40px',
+    height: '40px',
+    padding: '0 12px',
+    borderRadius: '10px',
+    border: active ? 'none' : '1px solid transparent',
+    background: active ? '#0072de' : 'transparent',
+    color: active ? '#ffffff' : 'var(--color-text-primary)',
+    boxShadow: active ? '0 2px 8px rgba(0, 114, 222, 0.22)' : 'none',
+  });
+
   const navButtons = (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
       {onBackToApp && (
         <button
           type="button"
           id="admin-back-to-app-btn"
           className="gf-btn gf-btn-secondary pressable"
-          style={{ justifyContent: 'flex-start', gap: '10px', fontSize: '14px', padding: '10px 14px', borderColor: '#0072de', color: '#0072de' }}
+          style={{ justifyContent: 'flex-start', gap: '10px', fontSize: '13px', minHeight: '38px', height: '38px', padding: '0 12px', borderRadius: '10px', borderColor: '#bfdbfe', background: '#ebf5ff', color: '#005bb5', marginBottom: '4px' }}
           onClick={() => {
             onBackToApp();
             setMobileMenuOpen(false);
           }}
         >
-          <Home size={18} />
+          <Home size={16} />
           <span style={{ flex: 1, textAlign: 'left', fontWeight: 700 }}>← {t('Back to Home App')}</span>
         </button>
       )}
@@ -460,17 +474,17 @@ export const AdminShell: React.FC<AdminShellProps> = ({
       <button
         type="button"
         id="admin-nav-dispatch"
-        className={`gf-btn pressable ${activeModule === 'ADMIN_DISPATCH' ? 'gf-btn-primary' : 'gf-btn-secondary'}`}
-        style={{ justifyContent: 'flex-start', gap: '10px', fontSize: '14px', padding: '12px 14px' }}
+        className={`gf-btn pressable gf-sidebar-nav-btn ${activeModule === 'ADMIN_DISPATCH' ? 'is-active' : ''}`}
+        style={sidebarItemStyle(activeModule === 'ADMIN_DISPATCH')}
         onClick={() => {
           onSelectModule('ADMIN_DISPATCH');
           setMobileMenuOpen(false);
         }}
       >
-        <FileCheck size={18} />
+        <FileCheck size={17} />
         <span style={{ flex: 1, textAlign: 'left', fontWeight: 700 }}>{t('Dispatch')}</span>
         {pendingCount > 0 && (
-          <span className="gf-badge gf-badge-amber" style={{ fontSize: '12px', padding: '2px 8px' }}>
+          <span className="gf-badge gf-badge-amber" style={{ fontSize: '11px', padding: '1px 7px' }}>
             {pendingCount}
           </span>
         )}
@@ -480,17 +494,17 @@ export const AdminShell: React.FC<AdminShellProps> = ({
       <button
         type="button"
         id="admin-nav-expense-approvals"
-        className={`gf-btn pressable ${activeModule === 'EXPENSE_APPROVALS' ? 'gf-btn-primary' : 'gf-btn-secondary'}`}
-        style={{ justifyContent: 'flex-start', gap: '10px', fontSize: '14px', padding: '12px 14px' }}
+        className={`gf-btn pressable gf-sidebar-nav-btn ${activeModule === 'EXPENSE_APPROVALS' ? 'is-active' : ''}`}
+        style={sidebarItemStyle(activeModule === 'EXPENSE_APPROVALS')}
         onClick={() => {
           onSelectModule('EXPENSE_APPROVALS');
           setMobileMenuOpen(false);
         }}
       >
-        <Receipt size={18} />
+        <Receipt size={17} />
         <span style={{ flex: 1, textAlign: 'left', fontWeight: 700 }}>{t('Approval')}</span>
         {pendingExpenseCount > 0 && (
-          <span className="gf-badge gf-badge-amber" style={{ fontSize: '12px', padding: '2px 8px' }}>
+          <span className="gf-badge gf-badge-amber" style={{ fontSize: '11px', padding: '1px 7px' }}>
             {pendingExpenseCount}
           </span>
         )}
@@ -500,14 +514,14 @@ export const AdminShell: React.FC<AdminShellProps> = ({
       <button
         type="button"
         id="admin-nav-driver-schedule"
-        className={`gf-btn pressable ${activeModule === 'DRIVER_SCHEDULE' ? 'gf-btn-primary' : 'gf-btn-secondary'}`}
-        style={{ justifyContent: 'flex-start', gap: '10px', fontSize: '14px', padding: '12px 14px' }}
+        className={`gf-btn pressable gf-sidebar-nav-btn ${activeModule === 'DRIVER_SCHEDULE' ? 'is-active' : ''}`}
+        style={sidebarItemStyle(activeModule === 'DRIVER_SCHEDULE')}
         onClick={() => {
           onSelectModule('DRIVER_SCHEDULE');
           setMobileMenuOpen(false);
         }}
       >
-        <CalendarDays size={18} />
+        <CalendarDays size={17} />
         <span style={{ flex: 1, textAlign: 'left', fontWeight: 700 }}>{t('Schedule')}</span>
       </button>
 
@@ -515,14 +529,14 @@ export const AdminShell: React.FC<AdminShellProps> = ({
       <button
         type="button"
         id="admin-nav-fleet-map"
-        className={`gf-btn pressable ${activeModule === 'FLEET_MAP' ? 'gf-btn-primary' : 'gf-btn-secondary'}`}
-        style={{ justifyContent: 'flex-start', gap: '10px', fontSize: '14px', padding: '12px 14px' }}
+        className={`gf-btn pressable gf-sidebar-nav-btn ${activeModule === 'FLEET_MAP' ? 'is-active' : ''}`}
+        style={sidebarItemStyle(activeModule === 'FLEET_MAP')}
         onClick={() => {
           onSelectModule('FLEET_MAP');
           setMobileMenuOpen(false);
         }}
       >
-        <Map size={18} />
+        <Map size={17} />
         <span style={{ flex: 1, textAlign: 'left', fontWeight: 700 }}>{t('Fleet Live Map')}</span>
         <span className="gf-dot-green" title="Live GPS & Pool tracking" />
       </button>
@@ -531,14 +545,14 @@ export const AdminShell: React.FC<AdminShellProps> = ({
       <button
         type="button"
         id="admin-nav-fleet-ops"
-        className={`gf-btn pressable ${activeModule === 'FLEET_OPS' ? 'gf-btn-primary' : 'gf-btn-secondary'}`}
-        style={{ justifyContent: 'flex-start', gap: '10px', fontSize: '14px', padding: '12px 14px' }}
+        className={`gf-btn pressable gf-sidebar-nav-btn ${activeModule === 'FLEET_OPS' ? 'is-active' : ''}`}
+        style={sidebarItemStyle(activeModule === 'FLEET_OPS')}
         onClick={() => {
           onSelectModule('FLEET_OPS');
           setMobileMenuOpen(false);
         }}
       >
-        <Car size={18} />
+        <Car size={17} />
         <span style={{ flex: 1, textAlign: 'left', fontWeight: 700 }}>{t('Fleet')}</span>
       </button>
 
@@ -546,21 +560,21 @@ export const AdminShell: React.FC<AdminShellProps> = ({
       <button
         type="button"
         id="admin-nav-reports"
-        className={`gf-btn pressable ${activeModule === 'ANALYTICS_REPORT' || activeModule === 'AUDIT' ? 'gf-btn-primary' : 'gf-btn-secondary'}`}
-        style={{ justifyContent: 'flex-start', gap: '10px', fontSize: '14px', padding: '12px 14px' }}
+        className={`gf-btn pressable gf-sidebar-nav-btn ${activeModule === 'ANALYTICS_REPORT' || activeModule === 'AUDIT' ? 'is-active' : ''}`}
+        style={sidebarItemStyle(activeModule === 'ANALYTICS_REPORT' || activeModule === 'AUDIT')}
         onClick={() => {
           onSelectModule('ANALYTICS_REPORT');
           setMobileMenuOpen(false);
         }}
       >
-        <BarChart3 size={18} />
+        <BarChart3 size={17} />
         <span style={{ flex: 1, textAlign: 'left', fontWeight: 700 }}>{t('Reports')}</span>
       </button>
 
       <div style={{ borderTop: '1px solid var(--color-divider)', margin: '8px 0' }} />
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-        <span className="type-caption" style={{ fontWeight: 700 }}>{t('Display Mode')}</span>
+        <span className="type-caption" style={{ fontWeight: 700, fontSize: '11px' }}>{t('Display Mode')}</span>
         <DisplayModeToggle variant="full" />
       </div>
 
@@ -568,10 +582,10 @@ export const AdminShell: React.FC<AdminShellProps> = ({
         id="admin-sidebar-signout-btn"
         type="button"
         className="gf-btn gf-btn-outline-danger pressable"
-        style={{ justifyContent: 'flex-start', gap: '10px', fontSize: '14px', padding: '10px 14px' }}
+        style={{ justifyContent: 'flex-start', gap: '10px', fontSize: '13.5px', minHeight: '38px', height: '38px', padding: '0 12px', borderRadius: '10px', marginTop: '4px' }}
         onClick={onSignOut}
       >
-        <LogOut size={18} /> <span>{t('Sign Out')}</span>
+        <LogOut size={16} /> <span>{t('Sign Out')}</span>
       </button>
     </div>
   );
@@ -579,21 +593,21 @@ export const AdminShell: React.FC<AdminShellProps> = ({
   return (
     <div className="gf-admin-shell">
       <aside className="gf-admin-sidebar" aria-label="Admin sidebar">
-        <div style={{ paddingBottom: '14px', borderBottom: '1px solid var(--color-divider)', marginBottom: '8px' }}>
+        <div style={{ paddingBottom: '12px', borderBottom: '1px solid var(--color-divider)', marginBottom: '6px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
-            <SamsungBusLogo size={32} />
-            <div className="type-title" style={{ fontSize: '18px', fontWeight: 800 }}>
+            <SamsungBusLogo size={30} />
+            <div className="type-title" style={{ fontSize: '16.5px', fontWeight: 800 }}>
               GalaxyFleet
             </div>
           </div>
           <div
             className="type-caption pressable"
             onClick={onOpenProfile}
-            style={{ fontSize: '12.5px', color: 'var(--color-text-secondary)', cursor: onOpenProfile ? 'pointer' : 'default', display: 'flex', alignItems: 'center', gap: '5px' }}
+            style={{ fontSize: '12px', color: 'var(--color-text-secondary)', cursor: onOpenProfile ? 'pointer' : 'default', display: 'flex', alignItems: 'center', gap: '5px' }}
             title={t('My Profile & Change Password')}
           >
-            <User size={14} color="#0072de" />
-            <span>Admin Console • {userNickname} ({userRole})</span>
+            <User size={13} color="#0072de" />
+            <span>{userNickname} ({userRole})</span>
           </div>
         </div>
         {navButtons}
@@ -605,20 +619,20 @@ export const AdminShell: React.FC<AdminShellProps> = ({
             <button
               type="button"
               className="gf-icon-btn-48 gf-tablet-only-menu-btn"
-              style={{ width: '34px', height: '34px', minWidth: '34px', minHeight: '34px' }}
+              style={{ width: '32px', height: '32px', minWidth: '32px', minHeight: '32px' }}
               onClick={() => setMobileMenuOpen((v) => !v)}
               aria-label="Toggle admin menu"
             >
-              <Menu size={18} />
+              <Menu size={17} />
             </button>
             <div className="gf-admin-mobile-logo" style={{ display: 'flex', alignItems: 'center', flexShrink: 0 }}>
-              <SamsungBusLogo size={26} />
+              <SamsungBusLogo size={30} />
             </div>
             <div style={{ minWidth: 0, flex: 1 }}>
               <div className="type-section gf-admin-topbar-title" style={{ fontSize: '15px', fontWeight: 800, lineHeight: 1.2 }}>
                 {t('Admin Console')}
               </div>
-              <div className="type-caption gf-admin-subtitle-desktop" style={{ fontSize: '12px', color: 'var(--color-text-secondary)' }}>
+              <div className="type-caption gf-admin-subtitle-desktop" style={{ fontSize: '11.5px', color: 'var(--color-text-secondary)' }}>
                 {vehicleCount} {t('Operational Vehicles')} • {groupCount} {t('Groups')} • {t('Currency: IDR (Rp)')}
               </div>
             </div>
@@ -631,11 +645,11 @@ export const AdminShell: React.FC<AdminShellProps> = ({
                 type="button"
                 className="gf-btn gf-btn-secondary gf-btn-sm pressable gf-admin-action-btn"
                 onClick={onBackToApp}
-                style={{ fontSize: '12.5px', padding: '4px 10px', minHeight: '32px', display: 'flex', alignItems: 'center', gap: '5px' }}
+                style={{ fontSize: '12.5px', padding: '0 10px', height: '32px', minHeight: '32px', display: 'flex', alignItems: 'center', gap: '5px' }}
                 title={t('Back to Home')}
                 aria-label={t('Back')}
               >
-                <Home size={14} />
+                <Home size={15} />
                 <span className="gf-topbar-btn-text">{t('Back')}</span>
               </button>
             )}
@@ -649,11 +663,11 @@ export const AdminShell: React.FC<AdminShellProps> = ({
                 type="button"
                 className="gf-btn gf-btn-secondary gf-btn-sm pressable gf-admin-action-btn"
                 onClick={onOpenProfile}
-                style={{ fontSize: '12.5px', padding: '4px 10px', minHeight: '32px', display: 'flex', alignItems: 'center', gap: '5px' }}
+                style={{ fontSize: '12.5px', padding: '0 10px', height: '32px', minHeight: '32px', display: 'flex', alignItems: 'center', gap: '5px' }}
                 title={t('My Account Profile & Change Password')}
                 aria-label={t('Profile')}
               >
-                <User size={14} />
+                <User size={15} />
                 <span className="gf-topbar-btn-text">{t('Profile')}</span>
               </button>
             )}
@@ -662,11 +676,11 @@ export const AdminShell: React.FC<AdminShellProps> = ({
               type="button"
               className="gf-btn gf-btn-outline-danger gf-btn-sm pressable gf-admin-action-btn"
               onClick={onSignOut}
-              style={{ fontSize: '12.5px', padding: '4px 10px', minHeight: '32px' }}
+              style={{ fontSize: '12.5px', padding: '0 10px', height: '32px', minHeight: '32px' }}
               title={t('Sign Out')}
               aria-label={t('Sign Out')}
             >
-              <LogOut size={14} /> <span className="gf-topbar-btn-text">{t('Sign Out')}</span>
+              <LogOut size={15} /> <span className="gf-topbar-btn-text">{t('Sign Out')}</span>
             </button>
           </div>
         </header>
@@ -681,12 +695,12 @@ export const AdminShell: React.FC<AdminShellProps> = ({
 
         <nav className="gf-admin-bottom-nav" aria-label="Admin mobile tabs">
           {[
-            { id: 'ADMIN_DISPATCH' as const, label: 'Dispatch', icon: <FileCheck size={18} />, badge: pendingCount },
-            { id: 'EXPENSE_APPROVALS' as const, label: 'Approval', icon: <Receipt size={18} />, badge: pendingExpenseCount },
-            { id: 'DRIVER_SCHEDULE' as const, label: 'Schedule', icon: <CalendarDays size={18} /> },
-            { id: 'FLEET_MAP' as const, label: 'Map', icon: <Map size={18} /> },
-            { id: 'FLEET_OPS' as const, label: 'Fleet', icon: <Car size={18} /> },
-            { id: 'ANALYTICS_REPORT' as const, label: 'Reports', icon: <BarChart3 size={18} /> },
+            { id: 'ADMIN_DISPATCH' as const, label: 'Dispatch', icon: <FileCheck size={19} />, badge: pendingCount },
+            { id: 'EXPENSE_APPROVALS' as const, label: 'Approval', icon: <Receipt size={19} />, badge: pendingExpenseCount },
+            { id: 'DRIVER_SCHEDULE' as const, label: 'Schedule', icon: <CalendarDays size={19} /> },
+            { id: 'FLEET_MAP' as const, label: 'Map', icon: <Map size={19} /> },
+            { id: 'FLEET_OPS' as const, label: 'Fleet', icon: <Car size={19} /> },
+            { id: 'ANALYTICS_REPORT' as const, label: 'Reports', icon: <BarChart3 size={19} /> },
           ].map((tab) => {
             const isActive =
               activeModule === tab.id ||
@@ -697,7 +711,6 @@ export const AdminShell: React.FC<AdminShellProps> = ({
                 id={`admin-mobile-tab-${tab.id.toLowerCase()}`}
                 type="button"
                 className={`gf-admin-bottom-btn pressable ${isActive ? 'is-active' : ''}`}
-                style={{ fontSize: '10.5px', minWidth: 0, padding: '2px 2px' }}
                 onClick={() => {
                   onSelectModule(tab.id);
                   setMobileMenuOpen(false);
