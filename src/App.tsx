@@ -6043,12 +6043,21 @@ export function App() {
         const isElectricVehicle = String(effectiveVehicleObj?.energy_type || selectedTripObj?.energy_type || '').toLowerCase() === 'electric';
 
         const visibleCategories = RECEIPT_REPORT_CATEGORIES.filter((cat) => {
-          // Rule: 4. Struk Charge EV ONLY available on Electric vehicles
           if (cat.id === 'Charging' && !isElectricVehicle) return false;
+          if (cat.id === 'Gas' && isElectricVehicle) return false;
           return true;
         });
+        const compactCategoryLabel = (id: string) => {
+          if (id === 'Parking') return t('Parking');
+          if (id === 'Toll') return t('Toll');
+          if (id === 'Gas') return t('Fuel');
+          if (id === 'Charging') return t('Charge EV');
+          if (id === 'Car Care') return t('Car Care');
+          return t('Service');
+        };
         const effectiveCategory =
-          !isElectricVehicle && driverExpenseForm.category === 'Charging'
+          (!isElectricVehicle && driverExpenseForm.category === 'Charging') ||
+          (isElectricVehicle && driverExpenseForm.category === 'Gas')
             ? 'Parking'
             : driverExpenseForm.category;
         const isNoReceiptParking = effectiveCategory === 'Parking' && driverExpenseForm.no_receipt;
@@ -6073,13 +6082,11 @@ export function App() {
           <div className="gf-modal-backdrop" role="dialog" aria-modal="true" aria-label="Upload Expense Receipt">
             <div className="gf-modal-card" style={{ maxHeight: '92vh', overflowY: 'auto' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-                <div>
-                  <h3 className="type-title">{t('Trip Expense & Receipt Scan')}</h3>
-                  <p className="type-caption">{t('Link every Petty Cash / extra trip cost directly to an app Trip Order')}</p>
-                </div>
+                <h3 className="type-title" style={{ margin: 0 }}>{t('Expense Claim')}</h3>
                 <button
                   type="button"
                   className="gf-btn gf-btn-ghost"
+                  style={{ minHeight: '32px', padding: '0 8px' }}
                   onClick={() => {
                     clearReceiptSelection();
                     setShowDriverExpenseModal(false);
@@ -6089,35 +6096,26 @@ export function App() {
                 </button>
               </div>
 
-              {/* Petty Cash Balance Card inside Modal */}
+              {/* Compact 1-Row Petty Cash Balance Strip */}
               <div
                 style={{
-                  padding: '10px 12px',
+                  padding: '9px 12px',
                   borderRadius: '10px',
                   background: '#ebf5ff',
-                  border: '1.5px solid #93c5fd',
+                  border: '1px solid #bfdbfe',
                   marginBottom: '12px',
                   display: 'flex',
                   justifyContent: 'space-between',
                   alignItems: 'center',
                   gap: '8px',
-                  flexWrap: 'wrap',
                 }}
               >
-                <div style={{ flex: '1 1 180px' }}>
-                  <div style={{ fontSize: '11px', fontWeight: 800, color: '#005bb5', textTransform: 'uppercase' }}>
-                    {t('Driver Petty Cash Wallet')}
-                  </div>
-                  <div style={{ fontSize: '11.5px', color: '#1e3a8a', marginTop: '2px' }}>
-                    {t('Anti-Fraud Control: Every transaction must be linked to an active or completed Trip Order.')}
-                  </div>
-                </div>
-                <div style={{ textAlign: 'right' }}>
-                  <div style={{ fontSize: '10.5px', color: '#005bb5', fontWeight: 700 }}>{t('Petty Cash Balance')}</div>
-                  <div className="mono" style={{ fontSize: '15px', fontWeight: 800, color: '#0072de' }}>
-                    {formatIdr(currentPettyCash)}
-                  </div>
-                </div>
+                <span style={{ fontSize: '12px', fontWeight: 700, color: '#005bb5' }}>
+                  {t('Petty Cash')}
+                </span>
+                <span className="mono" style={{ fontSize: '14.5px', fontWeight: 800, color: '#0072de' }}>
+                  {formatIdr(currentPettyCash)}
+                </span>
               </div>
 
               <form
@@ -6130,7 +6128,7 @@ export function App() {
                   if (user?.role === 'DRV' && !effectiveTripId) {
                     setStatusBanner({
                       type: 'danger',
-                      text: t('Every Petty Cash / trip expense must be linked to a Trip Order from the app.'),
+                      text: t('No active or completed trip available.'),
                     });
                     return;
                   }
@@ -6140,7 +6138,7 @@ export function App() {
                   }
                   try {
                     const defaultDesc = isNoReceiptParking
-                      ? `Parkir Liar (Tanpa Struk)${selectedTripObj?.destination ? ` — ${selectedTripObj.destination}` : ''}`
+                      ? `Parkir Tanpa Struk${selectedTripObj?.destination ? ` — ${selectedTripObj.destination}` : ''}`
                       : `${effectiveCategory} — ${new Date().toLocaleDateString()}`;
                     await apiRequest('/api/expenses', {
                       method: 'POST',
@@ -6179,22 +6177,19 @@ export function App() {
                     });
                     setStatusBanner({
                       type: 'success',
-                      text:
-                        driverExpenseForm.payment_source === 'PETTY_CASH'
-                          ? t('Trip Petty Cash expense recorded & linked to Trip Order!')
-                          : t('Reimbursement claim submitted for FM / Admin approval!'),
+                      text: t('Expense claim submitted.'),
                     });
                     await loadAllData(user);
                   } catch (err: any) {
                     setStatusBanner({ type: 'danger', text: err.message });
                   }
                 }}
-                style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}
+                style={{ display: 'flex', flexDirection: 'column', gap: '11px' }}
               >
-                {/* Mandatory Trip Order Selector (Anti-Fraud Petty Cash Link) */}
+                {/* Trip Order Selector */}
                 <div>
                   <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
-                    {t('Linked Trip Order (Required for Petty Cash Monitoring)')} {user?.role === 'DRV' ? '*' : ''}
+                    {t('Trip Order')} {user?.role === 'DRV' ? '*' : ''}
                   </label>
                   {driverLinkedTrips.length > 0 ? (
                     <select
@@ -6218,7 +6213,7 @@ export function App() {
                           : '';
                         return (
                           <option key={tr.id} value={tr.id}>
-                            Trip #{tr.id} [{tr.status}] • {tr.destination || tr.origin} {dtLabel ? `(${dtLabel})` : ''}
+                            #{tr.id} • {tr.destination || tr.origin} {dtLabel ? `(${dtLabel})` : ''}
                           </option>
                         );
                       })}
@@ -6226,33 +6221,33 @@ export function App() {
                   ) : (
                     <div
                       style={{
-                        padding: '10px 12px',
-                        borderRadius: '10px',
+                        padding: '8px 10px',
+                        borderRadius: '8px',
                         background: '#fef2f2',
                         border: '1px solid #fecaca',
                         color: '#b91c1c',
                         fontSize: '12px',
-                        fontWeight: 700,
+                        fontWeight: 600,
                       }}
                     >
-                      {t('No Trip Order available yet. Petty Cash / trip expenses can only be logged for an assigned or completed Trip Order.')}
+                      {t('No active or completed trip available.')}
                     </div>
                   )}
                 </div>
 
-                {/* Auto-filled & locked vehicle for logged-in driver */}
+                {/* Vehicle Info (Auto-Filled) */}
                 <div>
                   <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
-                    {user?.role === 'DRV' ? t('Assigned Driver & Operational Vehicle (Auto-Filled)') : t('Operational Vehicle')}
+                    {t('Vehicle')}
                   </label>
                   {user?.role === 'DRV' && effectiveVehicleObj ? (
                     <div
                       id="driver-expense-locked-vehicle"
                       style={{
-                        padding: '9px 12px',
+                        padding: '8px 12px',
                         borderRadius: 'var(--radius-control)',
-                        background: 'var(--color-samsung-blue-tint)',
-                        border: '1.5px solid var(--color-samsung-blue-ring)',
+                        background: 'var(--color-bg-subtle)',
+                        border: '1px solid var(--color-border)',
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'space-between',
@@ -6260,17 +6255,14 @@ export function App() {
                       }}
                     >
                       <div style={{ minWidth: 0 }}>
-                        <div style={{ fontWeight: 800, fontSize: '13px', color: 'var(--color-text-primary)' }}>
-                          {effectiveVehicleObj.registration_plate} — {effectiveVehicleObj.make} {effectiveVehicleObj.model}
-                          <span style={{ marginLeft: '6px', fontSize: '10.5px', fontWeight: 700, color: '#005bb5' }}>
-                            ({effectiveVehicleObj.energy_type})
-                          </span>
+                        <div style={{ fontWeight: 800, fontSize: '12.5px', color: 'var(--color-text-primary)', lineHeight: 1.3 }}>
+                          {effectiveVehicleObj.registration_plate} • {effectiveVehicleObj.make} {effectiveVehicleObj.model}
                         </div>
-                        <div className="type-caption" style={{ color: 'var(--color-samsung-blue-text)', fontWeight: 700, marginTop: '1px' }}>
-                          {t('Driver')}: {user.nickname}
+                        <div className="type-caption" style={{ fontSize: '11px', marginTop: '1px' }}>
+                          {user.nickname} • {effectiveVehicleObj.energy_type}
                         </div>
                       </div>
-                      <Lock size={15} style={{ color: 'var(--color-samsung-blue)', flexShrink: 0 }} />
+                      <Lock size={14} style={{ color: 'var(--color-text-secondary)', flexShrink: 0 }} />
                     </div>
                   ) : (
                     <select
@@ -6289,16 +6281,16 @@ export function App() {
                   )}
                 </div>
 
-                {/* Funding Source Selector: Petty Cash vs Personal Reimbursement */}
+                {/* Funding Source */}
                 <div>
-                  <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '6px' }}>
+                  <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '5px' }}>
                     {t('Funding Source')}
                   </label>
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '6px' }}>
                     {(
                       [
                         { id: 'PETTY_CASH', label: t('Petty Cash'), sub: formatIdr(currentPettyCash) },
-                        { id: 'DRIVER_ADVANCE', label: t('Personal Reimbursement'), sub: t('Driver Cash') },
+                        { id: 'DRIVER_ADVANCE', label: t('Reimburse'), sub: t('Personal') },
                       ] as const
                     ).map((src) => {
                       const active = driverExpenseForm.payment_source === src.id;
@@ -6311,7 +6303,7 @@ export function App() {
                           style={{
                             padding: '8px 10px',
                             borderRadius: '10px',
-                            border: active ? '2px solid var(--color-samsung-blue)' : '1px solid var(--color-border)',
+                            border: active ? '1.5px solid var(--color-samsung-blue)' : '1px solid var(--color-border)',
                             background: active ? 'var(--color-samsung-blue-tint)' : 'var(--color-bg-surface)',
                             color: active ? 'var(--color-samsung-blue-text)' : 'var(--color-text-primary)',
                             textAlign: 'left',
@@ -6319,24 +6311,19 @@ export function App() {
                           }}
                         >
                           <div style={{ fontWeight: 800, fontSize: '12px' }}>{src.label}</div>
-                          <div style={{ fontSize: '10.5px', opacity: 0.85, marginTop: '1px' }}>{src.sub}</div>
+                          <div style={{ fontSize: '10.5px', opacity: 0.78, marginTop: '1px' }}>{src.sub}</div>
                         </button>
                       );
                     })}
                   </div>
                 </div>
 
-                {/* 1. 6 Official Receipt Categories (EV-Aware: Charge EV only shown for Electric cars) */}
+                {/* Category Grid (Clean, Uniform-Height Chips; EV-Aware) */}
                 <div>
-                  <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '6px' }}>
-                    1. {t('Expense Category')}
-                    {!isElectricVehicle && (
-                      <span style={{ fontWeight: 500, marginLeft: '6px', opacity: 0.75 }}>
-                        ({t('Charge EV hidden for non-EV')})
-                      </span>
-                    )}
+                  <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '5px' }}>
+                    {t('Category')}
                   </label>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '6px' }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '6px' }}>
                     {visibleCategories.map((cat) => {
                       const active = effectiveCategory === cat.id;
                       return (
@@ -6352,94 +6339,77 @@ export function App() {
                             }))
                           }
                           style={{
-                            padding: '8px 8px',
+                            padding: '9px 6px',
                             borderRadius: '10px',
-                            border: active ? '2px solid var(--color-samsung-blue)' : '1px solid var(--color-border)',
+                            border: active ? '1.5px solid var(--color-samsung-blue)' : '1px solid var(--color-border)',
                             background: active ? 'var(--color-samsung-blue-tint)' : 'var(--color-bg-surface)',
                             color: active ? 'var(--color-samsung-blue-text)' : 'var(--color-text-primary)',
-                            fontWeight: 800,
-                            fontSize: '11.5px',
+                            fontWeight: 700,
+                            fontSize: '12px',
                             cursor: 'pointer',
-                            textAlign: 'left',
-                            lineHeight: 1.25,
+                            textAlign: 'center',
+                            lineHeight: 1.2,
                           }}
                         >
-                          <div>{cat.num}. {lang === 'id' ? cat.titleId : t(cat.titleEn)}</div>
+                          {compactCategoryLabel(cat.id)}
                         </button>
                       );
                     })}
                   </div>
                 </div>
 
-                {/* Indonesian Parkir Liar (Tanpa Struk) Toggle when Category === Parking */}
+                {/* Clean Parking Receipt Segmented Toggle */}
                 {effectiveCategory === 'Parking' && (
-                  <div
-                    style={{
-                      padding: '10px',
-                      borderRadius: '10px',
-                      background: isNoReceiptParking ? '#fffbeb' : 'var(--color-bg-subtle)',
-                      border: isNoReceiptParking ? '1.5px solid #f59e0b' : '1px solid var(--color-border)',
-                    }}
-                  >
-                    <div className="type-caption" style={{ fontWeight: 800, marginBottom: '6px', color: isNoReceiptParking ? '#92400e' : 'var(--color-text-primary)' }}>
-                      {t('Parking Receipt Type (Indonesia)')}
-                    </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '6px' }}>
-                      <button
-                        type="button"
-                        className="pressable"
-                        onClick={() => setDriverExpenseForm((prev) => ({ ...prev, no_receipt: false }))}
-                        style={{
-                          padding: '7px 8px',
-                          borderRadius: '8px',
-                          border: !isNoReceiptParking ? '2px solid var(--color-samsung-blue)' : '1px solid var(--color-border)',
-                          background: !isNoReceiptParking ? '#ebf5ff' : '#ffffff',
-                          color: !isNoReceiptParking ? '#005bb5' : '#334155',
-                          fontWeight: 800,
-                          fontSize: '11.5px',
-                          cursor: 'pointer',
-                        }}
-                      >
-                        {t('Official Parking (Scan)')}
-                      </button>
-                      <button
-                        id="btn-parkir-liar-toggle"
-                        type="button"
-                        className="pressable"
-                        onClick={() => {
-                          clearReceiptSelection();
-                          setDriverExpenseForm((prev) => ({
-                            ...prev,
-                            no_receipt: true,
-                            description: prev.description || 'Parkir Liar (Tanpa Struk)',
-                          }));
-                        }}
-                        style={{
-                          padding: '7px 8px',
-                          borderRadius: '8px',
-                          border: isNoReceiptParking ? '2px solid #d97706' : '1px solid var(--color-border)',
-                          background: isNoReceiptParking ? '#fef3c7' : '#ffffff',
-                          color: isNoReceiptParking ? '#92400e' : '#334155',
-                          fontWeight: 800,
-                          fontSize: '11.5px',
-                          cursor: 'pointer',
-                        }}
-                      >
-                        {t('Parkir Liar (No Receipt)')}
-                      </button>
-                    </div>
-                    {isNoReceiptParking && (
-                      <div style={{ fontSize: '11px', color: '#92400e', marginTop: '6px', lineHeight: 1.4 }}>
-                        {t('No paper receipt needed. Recorded as a verified digital voucher linked to this Trip Order so drivers never have to absorb unofficial parking costs out of pocket.')}
-                      </div>
-                    )}
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '6px' }}>
+                    <button
+                      type="button"
+                      className="pressable"
+                      onClick={() => setDriverExpenseForm((prev) => ({ ...prev, no_receipt: false }))}
+                      style={{
+                        padding: '8px 10px',
+                        borderRadius: '10px',
+                        border: !isNoReceiptParking ? '1.5px solid var(--color-samsung-blue)' : '1px solid var(--color-border)',
+                        background: !isNoReceiptParking ? 'var(--color-samsung-blue-tint)' : 'var(--color-bg-surface)',
+                        color: !isNoReceiptParking ? 'var(--color-samsung-blue-text)' : 'var(--color-text-secondary)',
+                        fontWeight: 700,
+                        fontSize: '12px',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {t('With Receipt')}
+                    </button>
+                    <button
+                      id="btn-parkir-liar-toggle"
+                      type="button"
+                      className="pressable"
+                      onClick={() => {
+                        clearReceiptSelection();
+                        setDriverExpenseForm((prev) => ({
+                          ...prev,
+                          no_receipt: true,
+                          description: prev.description || 'Parkir Tanpa Struk',
+                        }));
+                      }}
+                      style={{
+                        padding: '8px 10px',
+                        borderRadius: '10px',
+                        border: isNoReceiptParking ? '1.5px solid var(--color-samsung-blue)' : '1px solid var(--color-border)',
+                        background: isNoReceiptParking ? 'var(--color-samsung-blue-tint)' : 'var(--color-bg-surface)',
+                        color: isNoReceiptParking ? 'var(--color-samsung-blue-text)' : 'var(--color-text-secondary)',
+                        fontWeight: 700,
+                        fontSize: '12px',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {t('No Receipt')}
+                    </button>
                   </div>
                 )}
 
-                {/* 2. Fast Amount Entry + Quick-Add Chips */}
+                {/* Amount Entry + Quick Chips */}
                 <div>
                   <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
-                    2. {t('Amount (Rp)')} *
+                    {t('Amount (Rp)')} *
                   </label>
                   <input
                     id="driver-expense-amount-input"
@@ -6447,7 +6417,7 @@ export function App() {
                     className="gf-input"
                     required
                     min={1}
-                    placeholder={isNoReceiptParking ? 'e.g. 5000' : 'e.g. 25000'}
+                    placeholder="0"
                     style={{ fontSize: '16px', fontWeight: 800 }}
                     value={driverExpenseForm.amount}
                     onChange={(e) => setDriverExpenseForm({ ...driverExpenseForm, amount: e.target.value })}
@@ -6482,29 +6452,29 @@ export function App() {
                   </div>
                 </div>
 
-                {/* 3. Document-Scan Camera Receipt Upload (skipped cleanly for Parkir Liar) */}
+                {/* Receipt Upload (Auto Scan Mode) */}
                 {!isNoReceiptParking && (
                   <div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '6px', flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '5px' }}>
                       <label className="type-caption" style={{ fontWeight: 700, margin: 0 }}>
-                        3. {t('Scan Receipt Photo / Document')}
+                        {t('Receipt Photo')}
                       </label>
                       <button
                         type="button"
                         className="pressable"
                         onClick={() => setDriverExpenseForm((prev) => ({ ...prev, scan_mode: !prev.scan_mode }))}
                         style={{
-                          padding: '3px 8px',
+                          padding: '2px 8px',
                           borderRadius: '999px',
                           fontSize: '10.5px',
-                          fontWeight: 800,
-                          border: driverExpenseForm.scan_mode ? '1.5px solid #0072de' : '1px solid var(--color-border)',
+                          fontWeight: 700,
+                          border: driverExpenseForm.scan_mode ? '1px solid #0072de' : '1px solid var(--color-border)',
                           background: driverExpenseForm.scan_mode ? '#ebf5ff' : 'var(--color-bg-subtle)',
                           color: driverExpenseForm.scan_mode ? '#005bb5' : 'var(--color-text-secondary)',
                           cursor: 'pointer',
                         }}
                       >
-                        {driverExpenseForm.scan_mode ? `✓ ${t('Scan Format (B&W Crisp)')}` : t('Original Color Photo')}
+                        {driverExpenseForm.scan_mode ? `✓ ${t('Scan Format')}` : t('Original')}
                       </button>
                     </div>
                     <input
@@ -6560,10 +6530,10 @@ export function App() {
                         id="driver-receipt-preview-box"
                         style={{
                           marginTop: '8px',
-                          padding: '8px 12px',
+                          padding: '8px 10px',
                           borderRadius: 'var(--radius-control)',
-                          background: 'rgba(0, 114, 222, 0.08)',
-                          border: '1px solid rgba(0, 114, 222, 0.25)',
+                          background: 'var(--color-bg-subtle)',
+                          border: '1px solid var(--color-border)',
                           display: 'flex',
                           alignItems: 'center',
                           justifyContent: 'space-between',
@@ -6575,18 +6545,17 @@ export function App() {
                             <img
                               src={driverExpenseForm.receipt_data_url}
                               alt="Receipt Preview"
-                              style={{ width: '44px', height: '44px', objectFit: 'contain', background: '#ffffff', borderRadius: '4px', border: '1px solid #cbd5e1' }}
+                              style={{ width: '40px', height: '40px', objectFit: 'contain', background: '#ffffff', borderRadius: '4px', border: '1px solid #cbd5e1' }}
                             />
                           ) : (
-                            <FileText size={24} style={{ color: 'var(--color-primary)' }} />
+                            <FileText size={22} style={{ color: 'var(--color-primary)' }} />
                           )}
                           <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                             <div className="type-caption" style={{ fontWeight: 700, color: 'var(--color-text-primary)' }}>
                               {driverExpenseForm.receipt_name}
                             </div>
                             <div className="type-caption" style={{ fontSize: '11px', color: 'var(--color-text-secondary)' }}>
-                              {(driverExpenseForm.receipt_size_bytes / 1024).toFixed(1)} KB •{' '}
-                              {driverExpenseForm.scan_mode ? t('Scan Format Ready') : t('Verified & Ready')}
+                              {(driverExpenseForm.receipt_size_bytes / 1024).toFixed(1)} KB
                             </div>
                           </div>
                         </div>
@@ -6601,39 +6570,35 @@ export function App() {
                         </button>
                       </div>
                     )}
-
-                    <p className="type-caption" style={{ marginTop: '4px', color: 'var(--color-text-secondary)' }}>
-                      {t('Auto-converts receipt photos to crisp black & white Document Scan format for monthly A4 category reports.')}
-                    </p>
                   </div>
                 )}
 
-                {/* Optional Quick Notes */}
+                {/* Notes */}
                 <div>
                   <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
-                    {t('Quick Notes (Optional)')}
+                    {t('Notes (Optional)')}
                   </label>
                   <input
                     type="text"
                     className="gf-input"
-                    placeholder={isNoReceiptParking ? 'e.g. Parkir Liar Depan Ruko Cikarang' : t('e.g. Parkir Gedung, Tol Cikarang, Isi BBM')}
+                    placeholder={isNoReceiptParking ? 'Parkir Tanpa Struk' : t('Location or note')}
                     value={driverExpenseForm.description}
                     onChange={(e) => setDriverExpenseForm({ ...driverExpenseForm, description: e.target.value })}
                   />
                   <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '6px' }}>
                     {(isNoReceiptParking
-                      ? ['Parkir Liar Pinggir Jalan', 'Parkir Liar Depan Ruko', 'Parkir Area Proyek', 'Uang Putar Balik / Pak Ogah']
+                      ? ['Parkir Pinggir Jalan', 'Parkir Area Ruko', 'Parkir Area Proyek']
                       : effectiveCategory === 'Parking'
                       ? ['Parkir Gedung', 'Parkir Mall', 'Parkir Bandara']
                       : effectiveCategory === 'Toll'
                       ? ['Tol Cikarang', 'Tol Dalam Kota', 'Tol JORR']
                       : effectiveCategory === 'Gas'
-                      ? ['Pertamax', 'Pertalite', 'Dexlite / Solar']
+                      ? ['Pertamax', 'Pertalite', 'Solar / Dex']
                       : effectiveCategory === 'Charging'
                       ? ['SPKLU Fast Charging', 'Charging Mall']
                       : effectiveCategory === 'Car Care'
-                      ? ['Cuci Mobil', 'Tambah Angin', 'Tambal Ban', 'Wiper / Cairan']
-                      : ['Service Berkala', 'Ganti Oli', 'Ganti Ban / Kampas Rem']
+                      ? ['Cuci Mobil', 'Tambah Angin', 'Tambal Ban']
+                      : ['Service Berkala', 'Ganti Oli', 'Ganti Ban']
                     ).map((tag) => (
                       <button
                         key={tag}
@@ -12215,7 +12180,7 @@ export function App() {
                                       )}
                                       {Number(ex.no_receipt) === 1 && (
                                         <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', background: '#fef3c7', color: '#92400e', border: '1px solid #fcd34d' }}>
-                                          {t('Parkir Liar (No Receipt)')}
+                                          {t('No Receipt')}
                                         </span>
                                       )}
                                       {Number(ex.is_scanned) === 1 && (
@@ -13898,24 +13863,18 @@ export function App() {
                         <div style={{ minWidth: 0 }}>
                           <div className="type-body" style={{ fontWeight: 800, fontSize: '13.5px' }}>
                             {isCommutingToFactory
-                              ? t('On the Way to Samsung Factory (SEIN-P)')
+                              ? t('Heading to SEIN-P')
                               : isCommutingToHome
-                              ? t('Returning Home (Go Home)')
+                              ? t('Heading Home')
                               : driverCheckedInReady
-                              ? t('Online & Ready at Samsung Factory')
-                              : t('Offline / At Home')}
+                              ? t('Online • Ready')
+                              : t('Offline')}
                           </div>
-                          <div className="type-caption" style={{ color: 'var(--color-text-secondary)', fontSize: '11.5px' }}>
-                            {isCommutingToFactory
-                              ? t('Confirm arrival at SEIN-P once you arrive to record arrival time & log toll.')
-                              : isCommutingToHome
-                              ? t('Confirm arrival at Home to go Offline & log return toll.')
-                              : driverCheckedInReady
-                              ? todayIn?.actual_end_time
-                                ? `${t('Arrived at SEIN-P')}: ${new Date(todayIn.actual_end_time).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}`
-                                : t('Ready to receive passenger dispatches')
-                              : t('Turn Online at Home to start navigation to Samsung Factory (SEIN-P)')}
-                          </div>
+                          {driverCheckedInReady && todayIn?.actual_end_time && !activeCommute && (
+                            <div className="type-caption" style={{ color: 'var(--color-text-secondary)', fontSize: '11px' }}>
+                              {t('Arrived at SEIN-P')}: {new Date(todayIn.actual_end_time).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}
+                            </div>
+                          )}
                         </div>
                       </div>
                       <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
@@ -13972,28 +13931,25 @@ export function App() {
                         justifyContent: 'space-between',
                         alignItems: 'center',
                         gap: '8px',
-                        flexWrap: 'wrap',
                       }}
                     >
-                      <div style={{ minWidth: 0, flex: '1 1 180px' }}>
-                        <div style={{ fontSize: '11px', fontWeight: 800, color: 'var(--color-text-secondary)', display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap' }}>
-                          <MapPin size={12} style={{ color: '#0072de' }} />
-                          <span>{t('Registered Driver Home')}</span>
-                          {hasHomePin && (
-                            <span style={{ fontSize: '10px', fontWeight: 800, color: Number(commuteDrv?.home_verified) === 1 ? '#005bb5' : '#b45309' }}>
-                              ({Number(commuteDrv?.home_verified) === 1 ? t('Verified') : t('Pending Verification')})
-                            </span>
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ fontSize: '10.5px', fontWeight: 700, color: 'var(--color-text-secondary)', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                          <MapPin size={11} style={{ color: '#0072de', flexShrink: 0 }} />
+                          <span>{t('Home Location')}</span>
+                          {hasHomePin && Number(commuteDrv?.home_verified) === 1 && (
+                            <span style={{ fontSize: '10px', fontWeight: 700, color: '#005bb5' }}>• {t('Verified')}</span>
                           )}
                         </div>
-                        <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--color-text-primary)', marginTop: '2px', overflowWrap: 'break-word' }}>
-                          {hasHomePin ? commuteDrv.home_address : t('Not registered yet — pin your Home for Commute & Toll verification')}
+                        <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--color-text-primary)', marginTop: '1px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {hasHomePin ? commuteDrv.home_address : t('Not set')}
                         </div>
                       </div>
                       <button
                         id="btn-driver-set-home"
                         type="button"
                         className="gf-btn gf-btn-secondary gf-btn-sm pressable"
-                        style={{ minHeight: '30px', padding: '0 10px', fontSize: '11.5px', fontWeight: 700 }}
+                        style={{ minHeight: '30px', padding: '0 10px', fontSize: '11.5px', fontWeight: 700, flexShrink: 0 }}
                         onClick={() =>
                           setHomeModalTarget({
                             driverId: commuteDrv?.id,
@@ -14546,8 +14502,8 @@ export function App() {
                               return (
                                 <div
                                   style={{
-                                    border: '1.5px solid #fcd34d',
-                                    background: '#fffbeb',
+                                    border: '1px solid var(--color-border)',
+                                    background: 'var(--color-bg-subtle)',
                                     borderRadius: '12px',
                                     padding: '10px 12px',
                                     display: 'flex',
@@ -14555,16 +14511,11 @@ export function App() {
                                     gap: '8px',
                                   }}
                                 >
-                                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                                    <div>
-                                      <div style={{ fontWeight: 800, fontSize: '12.5px', color: '#92400e' }}>
-                                        {t('Trip Extra Costs (Gojek-Style)')}
-                                      </div>
-                                      <div style={{ fontSize: '11px', color: '#78350f' }}>
-                                        {t('Record Parkir Liar, Official Parking, Toll, or Fuel directly on Trip')} #{tripId}
-                                      </div>
-                                    </div>
-                                    <span className="mono" style={{ fontWeight: 900, fontSize: '12.5px', color: '#92400e' }}>
+                                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                                    <span style={{ fontWeight: 800, fontSize: '12.5px', color: 'var(--color-text-primary)' }}>
+                                      {t('Trip Extra Costs')}
+                                    </span>
+                                    <span className="mono" style={{ fontWeight: 800, fontSize: '12.5px', color: '#0072de' }}>
                                       {formatIdr(tripExtraTotal)}
                                     </span>
                                   </div>
@@ -14580,15 +14531,15 @@ export function App() {
                                             alignItems: 'center',
                                             gap: '6px',
                                             fontSize: '11.5px',
-                                            padding: '4px 8px',
+                                            padding: '5px 8px',
                                             borderRadius: '6px',
                                             background: '#ffffff',
-                                            border: '1px solid #fde68a',
+                                            border: '1px solid var(--color-divider)',
                                             color: '#1e293b',
                                           }}
                                         >
                                           <span style={{ fontWeight: 700 }}>
-                                            {Number(tex.no_receipt) === 1 ? t('Parkir Liar (No Receipt)') : t(tex.category)}
+                                            {Number(tex.no_receipt) === 1 ? t('No Receipt') : t(tex.category)}
                                             {tex.description ? ` — ${tex.description}` : ''}
                                           </span>
                                           <span className="mono" style={{ fontWeight: 800, whiteSpace: 'nowrap' }}>
@@ -14602,12 +14553,9 @@ export function App() {
                                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '6px' }}>
                                     <button
                                       type="button"
-                                      className="gf-btn gf-btn-sm pressable"
+                                      className="gf-btn gf-btn-secondary gf-btn-sm pressable"
                                       style={{
-                                        background: '#fef3c7',
-                                        color: '#92400e',
-                                        border: '1.5px solid #f59e0b',
-                                        fontWeight: 800,
+                                        fontWeight: 700,
                                         fontSize: '11.5px',
                                         minHeight: '34px',
                                         padding: '4px 8px',
@@ -14621,7 +14569,7 @@ export function App() {
                                           no_receipt: true,
                                           scan_mode: true,
                                           amount: '',
-                                          description: 'Parkir Liar (Tanpa Struk)',
+                                          description: 'Parkir Tanpa Struk',
                                           receipt_name: '',
                                           receipt_base64: '',
                                           receipt_data_url: '',
@@ -14631,13 +14579,13 @@ export function App() {
                                         setShowDriverExpenseModal(true);
                                       }}
                                     >
-                                      + {t('Parkir Liar (No Receipt)')}
+                                      + {t('Parking (No Receipt)')}
                                     </button>
                                     <button
                                       type="button"
                                       className="gf-btn gf-btn-secondary gf-btn-sm pressable"
                                       style={{
-                                        fontWeight: 800,
+                                        fontWeight: 700,
                                         fontSize: '11.5px',
                                         minHeight: '34px',
                                         padding: '4px 8px',
@@ -14722,20 +14670,18 @@ export function App() {
             );
           })()}
 
-          {/* Driver Reimbursements & Quick Claim Summary */}
-          <div style={{ marginTop: '16px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-              <div>
-                <h2 className="type-section">{t('Petty Cash & Trip Costs')}</h2>
-                <p className="type-caption">{t('Every Petty Cash expense is linked to an app Trip Order with automatic receipt scan')}</p>
-              </div>
+          {/* Driver Expense Claims & Petty Cash Summary */}
+          <div style={{ marginTop: '16px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+              <h2 className="type-section" style={{ margin: 0 }}>{t('Expense Claims')}</h2>
               <button
                 id="driver-upload-receipt-btn"
                 type="button"
-                className="gf-btn gf-btn-primary"
+                className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                style={{ minHeight: '34px', padding: '0 12px', fontSize: '12px', fontWeight: 700 }}
                 onClick={() => setShowDriverExpenseModal(true)}
               >
-                <Camera size={16} /> {t('Quick Claim')}
+                <Camera size={14} /> {t('Quick Claim')}
               </button>
             </div>
 
@@ -14756,7 +14702,7 @@ export function App() {
               return (
                 <div
                   style={{
-                    padding: '12px',
+                    padding: '12px 14px',
                     borderRadius: 'var(--radius-card)',
                     background: 'linear-gradient(135deg, #0072de 0%, #005bb5 100%)',
                     color: '#ffffff',
@@ -14768,16 +14714,16 @@ export function App() {
                   }}
                 >
                   <div style={{ minWidth: 0 }}>
-                    <div style={{ fontSize: '10px', fontWeight: 700, opacity: 0.9, lineHeight: 1.25 }}>{t('Petty Cash Balance')}</div>
-                    <div className="mono" style={{ fontSize: '13px', fontWeight: 800, marginTop: '3px', overflowWrap: 'break-word' }}>{formatIdr(driverPettyCashBalance)}</div>
+                    <div style={{ fontSize: '10.5px', fontWeight: 600, opacity: 0.88, whiteSpace: 'nowrap' }}>{t('Petty Cash')}</div>
+                    <div className="mono" style={{ fontSize: '13.5px', fontWeight: 800, marginTop: '3px', overflowWrap: 'break-word' }}>{formatIdr(driverPettyCashBalance)}</div>
                   </div>
                   <div style={{ minWidth: 0 }}>
-                    <div style={{ fontSize: '10px', fontWeight: 700, opacity: 0.9, lineHeight: 1.25 }}>{t('Pending Approval')}</div>
-                    <div className="mono" style={{ fontSize: '13px', fontWeight: 800, marginTop: '3px', overflowWrap: 'break-word' }}>{formatIdr(pendingTotal)}</div>
+                    <div style={{ fontSize: '10.5px', fontWeight: 600, opacity: 0.88, whiteSpace: 'nowrap' }}>{t('Pending')}</div>
+                    <div className="mono" style={{ fontSize: '13.5px', fontWeight: 800, marginTop: '3px', overflowWrap: 'break-word' }}>{formatIdr(pendingTotal)}</div>
                   </div>
                   <div style={{ minWidth: 0 }}>
-                    <div style={{ fontSize: '10px', fontWeight: 700, opacity: 0.9, lineHeight: 1.25 }}>{t('Paid This Month')}</div>
-                    <div className="mono" style={{ fontSize: '13px', fontWeight: 800, marginTop: '3px', overflowWrap: 'break-word' }}>{formatIdr(paidThisMonthTotal)}</div>
+                    <div style={{ fontSize: '10.5px', fontWeight: 600, opacity: 0.88, whiteSpace: 'nowrap' }}>{t('Reimbursed')}</div>
+                    <div className="mono" style={{ fontSize: '13.5px', fontWeight: 800, marginTop: '3px', overflowWrap: 'break-word' }}>{formatIdr(paidThisMonthTotal)}</div>
                   </div>
                 </div>
               );
@@ -14820,7 +14766,7 @@ export function App() {
                         )}
                         {Number(ex.no_receipt) === 1 && (
                           <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', background: '#fef3c7', color: '#92400e', border: '1px solid #fcd34d' }}>
-                            {t('Parkir Liar (No Receipt)')}
+                            {t('No Receipt')}
                           </span>
                         )}
                         {Number(ex.is_scanned) === 1 && (
@@ -14966,35 +14912,34 @@ export function App() {
                   <ArrowLeft size={18} />
                 </button>
                 <div>
-                  <h1 className="type-title">{t('Trip Log')}</h1>
-                  <p className="type-caption">
-                    {user.department_name || 'Driver G'} • {t('Total Driving Time')}
+                  <h1 className="type-title" style={{ margin: 0 }}>{t('Trip Log')}</h1>
+                  <p className="type-caption" style={{ margin: 0 }}>
+                    {user.department_name || 'Driver G'}
                   </p>
                 </div>
               </div>
-              <StatusBadge label={`${driverCompletedTrips.length} ${t('Trips Completed')}`} tone="blue" />
             </div>
 
-            {/* Metrics: Trips Completed, Total In-Service Driving Time, Total Distance */}
+            {/* Metrics: Trips, Drive Time, Distance (clean short labels, zero mid-word wrap) */}
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '8px', width: '100%' }}>
               <div className="gf-driver-triplog-stat-card">
-                <div style={{ display: 'flex', alignItems: 'flex-start', gap: '5px', color: '#0072de', minWidth: 0 }}>
-                  <Car size={14} style={{ flexShrink: 0, marginTop: '1px' }} />
-                  <span style={{ fontSize: '10.5px', lineHeight: 1.25, fontWeight: 700, color: 'var(--color-text-secondary)', minWidth: 0, overflowWrap: 'break-word' }}>{t('Trips Completed')}</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '5px', color: '#0072de', minWidth: 0 }}>
+                  <Car size={13} style={{ flexShrink: 0 }} />
+                  <span style={{ fontSize: '10.5px', lineHeight: 1.2, fontWeight: 700, color: 'var(--color-text-secondary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{t('Total Trips')}</span>
                 </div>
                 <div style={{ fontSize: '17px', fontWeight: 800, lineHeight: 1.2 }}>{driverCompletedTrips.length}</div>
               </div>
               <div className="gf-driver-triplog-stat-card">
-                <div style={{ display: 'flex', alignItems: 'flex-start', gap: '5px', color: '#0072de', minWidth: 0 }}>
-                  <Clock size={14} style={{ flexShrink: 0, marginTop: '1px' }} />
-                  <span style={{ fontSize: '10.5px', lineHeight: 1.25, fontWeight: 700, color: 'var(--color-text-secondary)', minWidth: 0, overflowWrap: 'break-word' }}>{t('Total Driving Time')}</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '5px', color: '#0072de', minWidth: 0 }}>
+                  <Clock size={13} style={{ flexShrink: 0 }} />
+                  <span style={{ fontSize: '10.5px', lineHeight: 1.2, fontWeight: 700, color: 'var(--color-text-secondary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{t('Drive Time')}</span>
                 </div>
                 <div style={{ fontSize: '15px', fontWeight: 800, lineHeight: 1.2 }}>{formattedTotalTime}</div>
               </div>
               <div className="gf-driver-triplog-stat-card">
-                <div style={{ display: 'flex', alignItems: 'flex-start', gap: '5px', color: '#0072de', minWidth: 0 }}>
-                  <Navigation size={14} style={{ flexShrink: 0, marginTop: '1px' }} />
-                  <span style={{ fontSize: '10.5px', lineHeight: 1.25, fontWeight: 700, color: 'var(--color-text-secondary)', minWidth: 0, overflowWrap: 'break-word' }}>{t('Total Distance')}</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '5px', color: '#0072de', minWidth: 0 }}>
+                  <Navigation size={13} style={{ flexShrink: 0 }} />
+                  <span style={{ fontSize: '10.5px', lineHeight: 1.2, fontWeight: 700, color: 'var(--color-text-secondary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{t('Total Distance')}</span>
                 </div>
                 <div style={{ fontSize: '16px', fontWeight: 800, lineHeight: 1.2 }}>{totalDistanceKm} km</div>
               </div>
@@ -15154,19 +15099,17 @@ export function App() {
                 </div>
               )
             ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-                  <div>
-                    <h2 className="type-section" style={{ fontSize: '15px', margin: 0 }}>{t('Petty Cash & Trip Costs')}</h2>
-                    <p className="type-caption" style={{ margin: 0 }}>{t('Every Petty Cash expense is linked to an app Trip Order with automatic receipt scan')}</p>
-                  </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                  <h2 className="type-section" style={{ fontSize: '15px', margin: 0 }}>{t('Expense Claims')}</h2>
                   <button
                     id="driver-upload-receipt-btn"
                     type="button"
-                    className="gf-btn gf-btn-primary"
+                    className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                    style={{ minHeight: '34px', padding: '0 12px', fontSize: '12px', fontWeight: 700 }}
                     onClick={() => setShowDriverExpenseModal(true)}
                   >
-                    <Camera size={16} /> {t('Quick Claim')}
+                    <Camera size={14} /> {t('Quick Claim')}
                   </button>
                 </div>
 
@@ -15187,7 +15130,7 @@ export function App() {
                   return (
                     <div
                       style={{
-                        padding: '12px',
+                        padding: '12px 14px',
                         borderRadius: 'var(--radius-card)',
                         background: 'linear-gradient(135deg, #0072de 0%, #005bb5 100%)',
                         color: '#ffffff',
@@ -15199,16 +15142,16 @@ export function App() {
                       }}
                     >
                       <div style={{ minWidth: 0 }}>
-                        <div style={{ fontSize: '10px', fontWeight: 700, opacity: 0.9, lineHeight: 1.25 }}>{t('Petty Cash Balance')}</div>
-                        <div className="mono" style={{ fontSize: '13px', fontWeight: 800, marginTop: '3px', overflowWrap: 'break-word' }}>{formatIdr(driverPettyCashBalance)}</div>
+                        <div style={{ fontSize: '10.5px', fontWeight: 600, opacity: 0.88, whiteSpace: 'nowrap' }}>{t('Petty Cash')}</div>
+                        <div className="mono" style={{ fontSize: '13.5px', fontWeight: 800, marginTop: '3px', overflowWrap: 'break-word' }}>{formatIdr(driverPettyCashBalance)}</div>
                       </div>
                       <div style={{ minWidth: 0 }}>
-                        <div style={{ fontSize: '10px', fontWeight: 700, opacity: 0.9, lineHeight: 1.25 }}>{t('Pending Approval')}</div>
-                        <div className="mono" style={{ fontSize: '13px', fontWeight: 800, marginTop: '3px', overflowWrap: 'break-word' }}>{formatIdr(pendingTotal)}</div>
+                        <div style={{ fontSize: '10.5px', fontWeight: 600, opacity: 0.88, whiteSpace: 'nowrap' }}>{t('Pending')}</div>
+                        <div className="mono" style={{ fontSize: '13.5px', fontWeight: 800, marginTop: '3px', overflowWrap: 'break-word' }}>{formatIdr(pendingTotal)}</div>
                       </div>
                       <div style={{ minWidth: 0 }}>
-                        <div style={{ fontSize: '10px', fontWeight: 700, opacity: 0.9, lineHeight: 1.25 }}>{t('Paid This Month')}</div>
-                        <div className="mono" style={{ fontSize: '13px', fontWeight: 800, marginTop: '3px', overflowWrap: 'break-word' }}>{formatIdr(paidThisMonthTotal)}</div>
+                        <div style={{ fontSize: '10.5px', fontWeight: 600, opacity: 0.88, whiteSpace: 'nowrap' }}>{t('Reimbursed')}</div>
+                        <div className="mono" style={{ fontSize: '13.5px', fontWeight: 800, marginTop: '3px', overflowWrap: 'break-word' }}>{formatIdr(paidThisMonthTotal)}</div>
                       </div>
                     </div>
                   );
@@ -15251,7 +15194,7 @@ export function App() {
                             )}
                             {Number(exp.no_receipt) === 1 && (
                               <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', background: '#fef3c7', color: '#92400e', border: '1px solid #fcd34d' }}>
-                                {t('Parkir Liar (No Receipt)')}
+                                {t('No Receipt')}
                               </span>
                             )}
                             {Number(exp.is_scanned) === 1 && (

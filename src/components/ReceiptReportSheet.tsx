@@ -446,7 +446,7 @@ export const ReceiptReportSheet: React.FC<ReceiptReportSheetProps> = ({
                         }}
                       >
                         <div style={{ textAlign: 'center', fontWeight: 900, borderBottom: '1px dashed #94a3b8', paddingBottom: '4px', marginBottom: '5px' }}>
-                          PARKIR LIAR / TANPA STRUK
+                          PARKIR TANPA STRUK
                         </div>
                         <div><strong>Order:</strong> {ex.trip_request_id ? `Trip #${ex.trip_request_id}` : '—'}</div>
                         {ex.trip_destination && <div><strong>Tujuan:</strong> {ex.trip_destination}</div>}
