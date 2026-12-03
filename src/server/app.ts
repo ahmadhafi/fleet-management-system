@@ -312,8 +312,8 @@ export function createApp() {
     res.json({
       status: 'ok',
       service: 'GalaxyFleet Corporate Fleet Management',
-      api_build: '2026-11-28-live-sync-v10',
-      features: ['negotiation_hydration', 'notification_respond_fallback', 'negotiate_route_aliases', 'different_location_transfer', 'multi_worker_sqljs_sync', 'gojek_topdown_cars', 'i18n_notifications', 'editable_vehicle_seats', 'odometer_photos_admin', 'eta_prefill_schedule', 'calendar_full_audit_history', 'driver_exact_route_coords', 'proximity_geocode_sort'],
+      api_build: '2026-11-28-live-sync-v11',
+      features: ['negotiation_hydration', 'notification_respond_fallback', 'negotiate_route_aliases', 'different_location_transfer', 'multi_worker_sqljs_sync', 'gojek_topdown_cars', 'i18n_notifications', 'editable_vehicle_seats', 'odometer_photos_admin', 'eta_prefill_schedule', 'calendar_full_audit_history', 'driver_exact_route_coords', 'proximity_geocode_sort', 'trip_linked_petty_cash_scan_receipts'],
       uptime_sec: Math.floor(process.uptime()),
       timestamp: new Date().toISOString(),
     });
@@ -336,7 +336,7 @@ export function createApp() {
       const mem = process.memoryUsage();
       res.json({
         status: dbCheck?.alive === 1 ? 'ready' : 'degraded',
-        api_build: '2026-11-28-live-sync-v10',
+        api_build: '2026-11-28-live-sync-v11',
         database: 'connected',
         sqlite_wal: true,
         memory: {
@@ -6057,21 +6057,27 @@ export function createApp() {
     const user = req.user!;
     const isPrivileged = isPrivilegedRole(user);
     const sql = isPrivileged
-      ? `SELECT e.*, v.registration_plate, v.make, v.model, u.nickname as submitted_by_name,
-                dp.full_name as driver_name, dp.petty_cash_balance as driver_petty_cash_balance
+      ? `SELECT e.*, v.registration_plate, v.make, v.model, v.energy_type, u.nickname as submitted_by_name,
+                dp.full_name as driver_name, dp.petty_cash_balance as driver_petty_cash_balance,
+                tr.purpose as trip_purpose, tr.origin as trip_origin, tr.destination as trip_destination,
+                tr.start_time as trip_start_time, tr.status as trip_status
          FROM expenses e
          JOIN vehicles v ON v.id = e.vehicle_id
          JOIN users u ON u.id = e.submitted_by
          LEFT JOIN driver_profiles dp ON dp.id = COALESCE(e.driver_profile_id, (SELECT id FROM driver_profiles WHERE user_id = e.submitted_by LIMIT 1))
-         ORDER BY e.date_time DESC`
-      : `SELECT e.*, v.registration_plate, v.make, v.model, u.nickname as submitted_by_name,
-                dp.full_name as driver_name, dp.petty_cash_balance as driver_petty_cash_balance
+         LEFT JOIN trip_requests tr ON tr.id = e.trip_request_id
+         ORDER BY e.date_time DESC, e.id DESC`
+      : `SELECT e.*, v.registration_plate, v.make, v.model, v.energy_type, u.nickname as submitted_by_name,
+                dp.full_name as driver_name, dp.petty_cash_balance as driver_petty_cash_balance,
+                tr.purpose as trip_purpose, tr.origin as trip_origin, tr.destination as trip_destination,
+                tr.start_time as trip_start_time, tr.status as trip_status
          FROM expenses e
          JOIN vehicles v ON v.id = e.vehicle_id
          JOIN users u ON u.id = e.submitted_by
          LEFT JOIN driver_profiles dp ON dp.id = COALESCE(e.driver_profile_id, (SELECT id FROM driver_profiles WHERE user_id = e.submitted_by LIMIT 1))
+         LEFT JOIN trip_requests tr ON tr.id = e.trip_request_id
          WHERE e.submitted_by = ?
-         ORDER BY e.date_time DESC`;
+         ORDER BY e.date_time DESC, e.id DESC`;
     const expenses = isPrivileged ? db.prepare(sql).all() : db.prepare(sql).all(user.id);
 
     let pettyCashBalance: number | null = null;
@@ -6096,6 +6102,9 @@ export function createApp() {
       amount,
       description,
       payment_source,
+      no_receipt,
+      is_scanned,
+      require_trip_order,
       receipt_document_id,
       receipt_base64,
       receipt_data_url,
@@ -6111,8 +6120,26 @@ export function createApp() {
       resolvedDriverProfileId = dp?.id ?? null;
     }
 
-    let resolvedVehicleId: number | null = vehicle_id ? Number(vehicle_id) : null;
-    if (user.role === 'DRV' && resolvedDriverProfileId) {
+    let resolvedTripId: number | null = trip_request_id ? Number(trip_request_id) : null;
+    let tripVehicleId: number | null = null;
+    if (resolvedTripId) {
+      const linkedTrip = db
+        .prepare('SELECT id, vehicle_id, status FROM trip_requests WHERE id = ?')
+        .get(resolvedTripId) as { id: number; vehicle_id: number; status: string } | undefined;
+      if (!linkedTrip) {
+        res.status(400).json({ error: 'Linked trip order not found. Every trip/petty cash expense must reference a valid order.' });
+        return;
+      }
+      tripVehicleId = linkedTrip.vehicle_id;
+    } else if (require_trip_order === true) {
+      res.status(400).json({
+        error: 'Setiap transaksi Petty Cash / biaya perjalanan harus terhubung dengan pesanan (Trip Order) di aplikasi.',
+      });
+      return;
+    }
+
+    let resolvedVehicleId: number | null = tripVehicleId || (vehicle_id ? Number(vehicle_id) : null);
+    if (user.role === 'DRV' && resolvedDriverProfileId && !tripVehicleId) {
       // Find vehicles assigned or dedicated to this logged-in driver
       const activeAsnVeh = db
         .prepare('SELECT vehicle_id FROM assignments WHERE driver_profile_id = ? AND is_current = 1 ORDER BY id DESC LIMIT 1')
@@ -6144,9 +6171,44 @@ export function createApp() {
       return;
     }
 
-    const normalizedCategory = category === 'Gasoline' ? 'Gas' : category === 'EV Charging' ? 'Charging' : category;
-    if (!['Parking', 'Toll', 'Gas', 'Charging', 'Cleaning', 'Accessories', 'Other'].includes(normalizedCategory)) {
-      res.status(400).json({ error: 'Invalid expense category. Supported categories: Parking, Toll, Gas, Charging, Cleaning, Other' });
+    const normalizedCategory =
+      category === 'Gasoline'
+        ? 'Gas'
+        : category === 'EV Charging'
+        ? 'Charging'
+        : category === 'Service'
+        ? 'Maintenance'
+        : category;
+    if (
+      ![
+        'Parking',
+        'Toll',
+        'Gas',
+        'Charging',
+        'Car Care',
+        'Maintenance',
+        'Cleaning',
+        'Accessories',
+        'Other',
+      ].includes(normalizedCategory)
+    ) {
+      res.status(400).json({
+        error: 'Invalid expense category. Supported categories: Parking, Toll, Gas, Charging, Car Care, Maintenance, Cleaning, Accessories, Other',
+      });
+      return;
+    }
+
+    const vehRow = db
+      .prepare('SELECT id, energy_type, registration_plate FROM vehicles WHERE id = ?')
+      .get(resolvedVehicleId) as { id: number; energy_type: string; registration_plate: string } | undefined;
+    if (!vehRow) {
+      res.status(404).json({ error: 'Selected vehicle not found' });
+      return;
+    }
+    if (normalizedCategory === 'Charging' && vehRow.energy_type !== 'Electric') {
+      res.status(400).json({
+        error: `Struk Charge EV hanya tersedia untuk mobil listrik (EV). Kendaraan ${vehRow.registration_plate} bertipe ${vehRow.energy_type}.`,
+      });
       return;
     }
 
@@ -6157,15 +6219,17 @@ export function createApp() {
     }
 
     const normalizedPaymentSource =
-      payment_source && ['PETTY_CASH', 'PERSONAL_CASH', 'E_TOLL'].includes(String(payment_source).toUpperCase())
+      payment_source && ['PETTY_CASH', 'DRIVER_ADVANCE', 'PERSONAL_CASH', 'E_TOLL'].includes(String(payment_source).toUpperCase())
         ? String(payment_source).toUpperCase()
         : 'PETTY_CASH';
+    const isNoReceiptFlag = no_receipt === true || no_receipt === 1 || no_receipt === '1' ? 1 : 0;
+    const isScannedFlag = is_scanned === true || is_scanned === 1 || is_scanned === '1' ? 1 : 0;
 
     let finalDocId: number | null = receipt_document_id ? Number(receipt_document_id) : null;
     let finalDataUrl: string | null = null;
     let finalFilename: string | null = receipt_filename ? String(receipt_filename).trim() : null;
 
-    const rawDataUrlOrBase64 = receipt_base64 || receipt_data_url;
+    const rawDataUrlOrBase64 = isNoReceiptFlag ? null : receipt_base64 || receipt_data_url;
     if (rawDataUrlOrBase64 && typeof rawDataUrlOrBase64 === 'string') {
       let inferredMime = receipt_mime_type || 'image/jpeg';
       let rawBase64 = rawDataUrlOrBase64;
@@ -6235,7 +6299,7 @@ export function createApp() {
         .run(finalFilename, inferredMime, buffer.length, rawBase64, req.user!.id);
 
       finalDocId = Number(docRes.lastInsertRowid);
-    } else if (finalDocId) {
+    } else if (finalDocId && !isNoReceiptFlag) {
       const existingDoc = db.prepare('SELECT file_name, mime_type, content_base64 FROM documents WHERE id = ?').get(finalDocId) as
         | { file_name: string; mime_type: string; content_base64: string }
         | undefined;
@@ -6249,19 +6313,21 @@ export function createApp() {
       .prepare(
         `INSERT INTO expenses (
           vehicle_id, trip_request_id, submitted_by, driver_profile_id, date_time, category, amount, description,
-          payment_source, receipt_document_id, receipt_data_url, receipt_filename
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          payment_source, no_receipt, is_scanned, receipt_document_id, receipt_data_url, receipt_filename
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         resolvedVehicleId,
-        trip_request_id ? Number(trip_request_id) : null,
+        resolvedTripId,
         user.id,
         resolvedDriverProfileId,
         date_time || new Date().toISOString(),
-        category,
+        normalizedCategory,
         numAmount,
         String(description).trim(),
         normalizedPaymentSource,
+        isNoReceiptFlag,
+        isScannedFlag,
         finalDocId,
         finalDataUrl,
         finalFilename

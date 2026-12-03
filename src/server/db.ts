@@ -444,10 +444,12 @@ function initializeSchema(db: AppDatabase) {
       submitted_by INTEGER NOT NULL REFERENCES users(id),
       driver_profile_id INTEGER REFERENCES driver_profiles(id),
       date_time TEXT NOT NULL,
-      category TEXT NOT NULL CHECK (category IN ('Parking', 'Toll', 'Gas', 'Charging', 'Gasoline', 'EV Charging', 'Cleaning', 'Accessories', 'Other')),
+      category TEXT NOT NULL CHECK (category IN ('Parking', 'Toll', 'Gas', 'Charging', 'Gasoline', 'EV Charging', 'Car Care', 'Maintenance', 'Service', 'Cleaning', 'Accessories', 'Other')),
       amount REAL NOT NULL CHECK (amount > 0),
       description TEXT NOT NULL,
       payment_source TEXT NOT NULL DEFAULT 'PETTY_CASH',
+      no_receipt INTEGER NOT NULL DEFAULT 0,
+      is_scanned INTEGER NOT NULL DEFAULT 0,
       receipt_document_id INTEGER,
       receipt_data_url TEXT,
       receipt_filename TEXT,
@@ -709,6 +711,61 @@ function initializeSchema(db: AppDatabase) {
   try {
     db.exec('ALTER TABLE expenses ADD COLUMN driver_profile_id INTEGER REFERENCES driver_profiles(id);');
   } catch {}
+  try {
+    db.exec('ALTER TABLE expenses ADD COLUMN no_receipt INTEGER NOT NULL DEFAULT 0;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE expenses ADD COLUMN is_scanned INTEGER NOT NULL DEFAULT 0;');
+  } catch {}
+  // Safely widen expenses.category CHECK constraint on existing databases to support Car Care & Maintenance
+  try {
+    const expTableDef = db
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'expenses'")
+      .get() as { sql?: string } | undefined;
+    if (expTableDef?.sql && (!expTableDef.sql.includes("'Maintenance'") || !expTableDef.sql.includes("'Car Care'"))) {
+      db.exec('PRAGMA foreign_keys = OFF;');
+      db.exec(`
+        CREATE TABLE expenses_migrated (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          vehicle_id INTEGER NOT NULL REFERENCES vehicles(id),
+          trip_request_id INTEGER REFERENCES trip_requests(id),
+          submitted_by INTEGER NOT NULL REFERENCES users(id),
+          driver_profile_id INTEGER REFERENCES driver_profiles(id),
+          date_time TEXT NOT NULL,
+          category TEXT NOT NULL CHECK (category IN ('Parking', 'Toll', 'Gas', 'Charging', 'Gasoline', 'EV Charging', 'Car Care', 'Maintenance', 'Service', 'Cleaning', 'Accessories', 'Other')),
+          amount REAL NOT NULL CHECK (amount > 0),
+          description TEXT NOT NULL,
+          payment_source TEXT NOT NULL DEFAULT 'PETTY_CASH',
+          no_receipt INTEGER NOT NULL DEFAULT 0,
+          is_scanned INTEGER NOT NULL DEFAULT 0,
+          receipt_document_id INTEGER,
+          receipt_data_url TEXT,
+          receipt_filename TEXT,
+          approval_status TEXT NOT NULL DEFAULT 'PENDING' CHECK (approval_status IN ('PENDING', 'APPROVED', 'REJECTED')),
+          reimbursement_status TEXT NOT NULL DEFAULT 'PENDING' CHECK (reimbursement_status IN ('NOT_APPLICABLE', 'PENDING', 'REIMBURSED')),
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        INSERT INTO expenses_migrated (
+          id, vehicle_id, trip_request_id, submitted_by, driver_profile_id, date_time, category, amount, description,
+          payment_source, no_receipt, is_scanned, receipt_document_id, receipt_data_url, receipt_filename,
+          approval_status, reimbursement_status, created_at, updated_at
+        )
+        SELECT id, vehicle_id, trip_request_id, submitted_by, driver_profile_id, date_time, category, amount, description,
+               COALESCE(payment_source, 'PETTY_CASH'), COALESCE(no_receipt, 0), COALESCE(is_scanned, 0),
+               receipt_document_id, receipt_data_url, receipt_filename,
+               approval_status, reimbursement_status, created_at, updated_at
+        FROM expenses;
+        DROP TABLE expenses;
+        ALTER TABLE expenses_migrated RENAME TO expenses;
+      `);
+      db.exec('PRAGMA foreign_keys = ON;');
+    }
+  } catch {
+    try {
+      db.exec('PRAGMA foreign_keys = ON;');
+    } catch {}
+  }
   try {
     db.exec(`
       CREATE INDEX IF NOT EXISTS idx_bookings_vehicle_status_time ON bookings (vehicle_id, status, start_time, end_time);

@@ -4306,6 +4306,193 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
           expect(t(phrase, 'ko')).not.toBe(phrase);
         }
       });
+
+      it('enforces trip-linked Petty Cash anti-fraud control, supports Indonesian Parkir Liar (no receipt), validates EV-only Charge EV, persists Document Scan format, and groups all 6 receipt report categories', async () => {
+        const fs = await import('node:fs');
+        const path = await import('node:path');
+        const { mapExpenseToReportCategory, RECEIPT_REPORT_CATEGORIES } = await import('../src/components/ReceiptReportSheet.tsx');
+
+        resetDbForTesting(':memory:');
+        const testApp = createApp();
+        const db = getDb();
+
+        const admRes = await request(testApp).post('/api/auth/login').send({ group_username: 'admin', password: 'Admin@123' });
+        const empRes = await request(testApp).post('/api/auth/login').send({ group_username: 'emp_alex', password: 'Emp@123' });
+        const drvRes = await request(testApp).post('/api/auth/login').send({ group_username: 'drv_budi', password: 'Driver@123' });
+        expect(admRes.status).toBe(200);
+        expect(empRes.status).toBe(200);
+        expect(drvRes.status).toBe(200);
+
+        const localAdmToken = admRes.body.token;
+        const localEmpToken = empRes.body.token;
+        const localDrvToken = drvRes.body.token;
+        const drvProfileId = Number(drvRes.body.user.driver_profile_id || 1);
+
+        // Identify a Gasoline vehicle and an Electric vehicle
+        const gasVeh = db.prepare("SELECT id, energy_type FROM vehicles WHERE energy_type = 'Gasoline' LIMIT 1").get() as any;
+        const evVeh = db.prepare("SELECT id, energy_type FROM vehicles WHERE energy_type = 'Electric' LIMIT 1").get() as any;
+        expect(gasVeh).toBeTruthy();
+        expect(evVeh).toBeTruthy();
+
+        // Assign drv_budi to gasVeh for initial non-EV test
+        db.prepare('UPDATE vehicles SET default_driver_id = NULL WHERE default_driver_id = ?').run(drvProfileId);
+        db.prepare('UPDATE vehicles SET default_driver_id = ? WHERE id = ?').run(drvProfileId, gasVeh.id);
+
+        // Create a real Trip Order for anti-fraud Petty Cash linking
+        const startMs = Date.now() + 24 * 3600_000;
+        const tripRes = await request(testApp)
+          .post('/api/trips')
+          .set('Authorization', `Bearer ${localEmpToken}`)
+          .send({
+            vehicle_id: gasVeh.id,
+            purpose: 'Visit PT ShinHeung Indonesia I',
+            origin: 'PT Samsung Electronics Indonesia - Jababeka Plant',
+            destination: 'PT ShinHeung Indonesia I (Lippo)',
+            start_time: new Date(startMs).toISOString(),
+            end_time: new Date(startMs + 2 * 3600_000).toISOString(),
+            reservation_type: 'STANDARD_TRIP',
+            passengers: [{ id: 1, nickname: 'Alex' }],
+            passenger_nickname: '1. Alex',
+          });
+        expect(tripRes.status).toBe(201);
+        const tripId = tripRes.body.tripId;
+
+        // 1. Anti-fraud check: require_trip_order=true without trip_request_id MUST be rejected (400)
+        const noTripReject = await request(testApp)
+          .post('/api/expenses')
+          .set('Authorization', `Bearer ${localDrvToken}`)
+          .send({
+            vehicle_id: gasVeh.id,
+            require_trip_order: true,
+            category: 'Parking',
+            payment_source: 'PETTY_CASH',
+            amount: 5000,
+            no_receipt: 1,
+            description: 'Parkir Liar tanpa order',
+          });
+        expect(noTripReject.status).toBe(400);
+        expect(String(noTripReject.body.error || '').toLowerCase()).toContain('trip order');
+
+        // 2. EV-only check: Charge EV ('Charging') on a Gasoline vehicle MUST be rejected (400)
+        const nonEvChargeReject = await request(testApp)
+          .post('/api/expenses')
+          .set('Authorization', `Bearer ${localAdmToken}`)
+          .send({
+            vehicle_id: gasVeh.id,
+            trip_request_id: tripId,
+            category: 'Charging',
+            payment_source: 'PETTY_CASH',
+            amount: 45000,
+            description: 'Invalid EV charge on gasoline car',
+          });
+        expect(nonEvChargeReject.status).toBe(400);
+        expect(String(nonEvChargeReject.body.error || '').toLowerCase()).toContain('ev');
+
+        // 3. Indonesian Parkir Liar (no_receipt=1) linked to valid Trip Order succeeds without photo!
+        const parkirLiarRes = await request(testApp)
+          .post('/api/expenses')
+          .set('Authorization', `Bearer ${localDrvToken}`)
+          .send({
+            vehicle_id: gasVeh.id,
+            trip_request_id: tripId,
+            require_trip_order: true,
+            category: 'Parking',
+            payment_source: 'PETTY_CASH',
+            no_receipt: 1,
+            is_scanned: 0,
+            amount: 5000,
+            description: 'Parkir Liar Depan Ruko Cikarang',
+          });
+        expect(parkirLiarRes.status).toBe(201);
+        expect(Number(parkirLiarRes.body.expense.no_receipt)).toBe(1);
+        expect(Number(parkirLiarRes.body.expense.trip_request_id)).toBe(tripId);
+        expect(parkirLiarRes.body.expense.receipt_data_url).toBeNull();
+
+        // 4. Create a second Trip Order on the EV vehicle for testing Struk Charge EV
+        const evTripRes = await request(testApp)
+          .post('/api/trips')
+          .set('Authorization', `Bearer ${localEmpToken}`)
+          .send({
+            vehicle_id: evVeh.id,
+            purpose: 'EV Trip to PT Samsung Research Indonesia (SRIN)',
+            origin: 'PT Samsung Electronics Indonesia - Jababeka Plant',
+            destination: 'PT Samsung Research Indonesia (SRIN)',
+            start_time: new Date(startMs + 4 * 3600_000).toISOString(),
+            end_time: new Date(startMs + 6 * 3600_000).toISOString(),
+            reservation_type: 'STANDARD_TRIP',
+            passengers: [{ id: 1, nickname: 'Alex' }],
+            passenger_nickname: '1. Alex',
+          });
+        expect(evTripRes.status).toBe(201);
+        const evTripId = evTripRes.body.tripId;
+
+        // 5. Scanned receipt (is_scanned=1) across Toll, Gas, Car Care, Maintenance (Gas trip) + EV Charging (EV trip)
+        const validScanJpg = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
+        for (const entry of [
+          { vehicle_id: gasVeh.id, trip_id: tripId, category: 'Toll', amount: 24000, desc: 'Tol Cikarang Barat' },
+          { vehicle_id: gasVeh.id, trip_id: tripId, category: 'Gas', amount: 150000, desc: 'Pertamax Shell Lippo' },
+          { vehicle_id: evVeh.id, trip_id: evTripId, category: 'Charging', amount: 65000, desc: 'SPKLU Fast Charging' },
+          { vehicle_id: gasVeh.id, trip_id: tripId, category: 'Car Care', amount: 55000, desc: 'Cuci Mobil & Tambah Angin' },
+          { vehicle_id: gasVeh.id, trip_id: tripId, category: 'Maintenance', amount: 850000, desc: 'Service Berkala 40.000 km' },
+        ]) {
+          const res = await request(testApp)
+            .post('/api/expenses')
+            .set('Authorization', `Bearer ${localAdmToken}`)
+            .send({
+              vehicle_id: entry.vehicle_id,
+              trip_request_id: entry.trip_id,
+              category: entry.category,
+              payment_source: 'PETTY_CASH',
+              no_receipt: 0,
+              is_scanned: 1,
+              amount: entry.amount,
+              description: entry.desc,
+              receipt_data_url: validScanJpg,
+              receipt_filename: `SCAN_${entry.category.replace(/\s+/g, '_')}.jpg`,
+            });
+          expect(res.status).toBe(201);
+          expect(Number(res.body.expense.is_scanned)).toBe(1);
+        }
+
+        // 6. GET /api/expenses returns joined Trip Order destination & all 6 categories cleanly
+        const listRes = await request(testApp)
+          .get('/api/expenses')
+          .set('Authorization', `Bearer ${localAdmToken}`);
+        expect(listRes.status).toBe(200);
+        const linkedItems = listRes.body.expenses.filter(
+          (e: any) => Number(e.trip_request_id) === tripId || Number(e.trip_request_id) === evTripId
+        );
+        expect(linkedItems.length).toBe(6);
+        expect(linkedItems.some((e: any) => Number(e.no_receipt) === 1 && e.trip_destination?.includes('ShinHeung'))).toBe(true);
+        expect(linkedItems.some((e: any) => e.category === 'Charging' && e.energy_type === 'Electric')).toBe(true);
+
+        // 6. Verify 6-category report ordering & category mapper
+        expect(RECEIPT_REPORT_CATEGORIES.map((c) => c.id)).toEqual([
+          'Parking',
+          'Toll',
+          'Gas',
+          'Charging',
+          'Car Care',
+          'Maintenance',
+        ]);
+        expect(mapExpenseToReportCategory('Parking')).toBe('Parking');
+        expect(mapExpenseToReportCategory('Toll')).toBe('Toll');
+        expect(mapExpenseToReportCategory('Gasoline')).toBe('Gas');
+        expect(mapExpenseToReportCategory('EV Charging')).toBe('Charging');
+        expect(mapExpenseToReportCategory('Cleaning')).toBe('Car Care');
+        expect(mapExpenseToReportCategory('Car Care')).toBe('Car Care');
+        expect(mapExpenseToReportCategory('Service')).toBe('Maintenance');
+        expect(mapExpenseToReportCategory('Maintenance')).toBe('Maintenance');
+
+        // 7. Verify frontend includes Document Scan processor, Gojek-style in-trip buttons, and Grouped Receipt Report tab
+        const appTsx = fs.readFileSync(path.resolve(__dirname, '../src/App.tsx'), 'utf-8');
+        expect(appTsx).toContain('scanReceiptImageToDataUrl');
+        expect(appTsx).toContain('id="btn-parkir-liar-toggle"');
+        expect(appTsx).toContain('id="driver-expense-trip-select"');
+        expect(appTsx).toContain('id="admin-expenses-tab-report"');
+        expect(appTsx).toContain('<ReceiptReportSheet');
+      }, 30000);
     });
   });
 });
+
