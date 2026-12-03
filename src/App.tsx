@@ -846,7 +846,8 @@ export function App() {
   // Driver Expense Reimbursement & Petty Cash State
   const [showDriverExpenseModal, setShowDriverExpenseModal] = useState<boolean>(false);
   const [driverPettyCashBalance, setDriverPettyCashBalance] = useState<number>(500000);
-  const [adminExpenseViewTab, setAdminExpenseViewTab] = useState<'LIST' | 'REPORT'>('LIST');
+  const [adminExpenseViewTab, setAdminExpenseViewTab] = useState<'PETTY_CASH' | 'REIMBURSEMENT' | 'REPORT'>('PETTY_CASH');
+  const [showAdminManualExpenseForm, setShowAdminManualExpenseForm] = useState<boolean>(false);
   // Driver Smart Commute (Home <-> Samsung Factory SEIN-P) & Home Base State
   const [driverCommuteInfo, setDriverCommuteInfo] = useState<{
     driver: any;
@@ -9358,6 +9359,614 @@ export function App() {
   // ============================================================================
   if (navSection === 'ADMIN' && isPrivileged) {
     const pendingPasswordResetRequests = passwordResetRequests.filter((r) => r.status === 'PENDING');
+    const isPendingStatus = (ex: any) => ['PENDING', 'SUBMITTED'].includes(String(ex.approval_status || '').toUpperCase());
+    const isPettyCashExpense = (ex: any) => String(ex.payment_source || 'PETTY_CASH').toUpperCase() === 'PETTY_CASH';
+    const isUnpaidReimb = (ex: any) =>
+      !isPettyCashExpense(ex) &&
+      String(ex.approval_status || '').toUpperCase() === 'APPROVED' &&
+      String(ex.reimbursement_status || '').toUpperCase() !== 'REIMBURSED';
+
+    const pettyCashExpenses = expenses
+      .filter(isPettyCashExpense)
+      .sort((a, b) => Number(isPendingStatus(b)) - Number(isPendingStatus(a)) || Number(b.id) - Number(a.id));
+    const reimbursementExpenses = expenses
+      .filter((ex) => !isPettyCashExpense(ex))
+      .sort(
+        (a, b) =>
+          Number(isPendingStatus(b) || isUnpaidReimb(b)) - Number(isPendingStatus(a) || isUnpaidReimb(a)) ||
+          Number(b.id) - Number(a.id)
+      );
+
+    const pendingPettyCashItems = pettyCashExpenses.filter(isPendingStatus);
+    const actionReimbItems = reimbursementExpenses.filter((ex) => isPendingStatus(ex) || isUnpaidReimb(ex));
+    const pendingPettyCashTotal = pendingPettyCashItems.reduce((s, ex) => s + Number(ex.amount || 0), 0);
+    const pendingReimbTotal = actionReimbItems.reduce((s, ex) => s + Number(ex.amount || 0), 0);
+    const pendingExpenseCount = pendingPettyCashItems.length + actionReimbItems.length;
+
+    const handleApproveExpense = async (ex: any) => {
+      try {
+        const isPetty = isPettyCashExpense(ex);
+        await apiRequest(`/api/expenses/${ex.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            approval_status: 'APPROVED',
+            reimbursement_status: isPetty ? 'REIMBURSED' : 'PENDING',
+          }),
+        });
+        setStatusBanner({
+          type: 'success',
+          text: isPetty ? t('Petty Cash verified & replenished!') : t('Claim approved! Ready for payout.'),
+        });
+        await loadAllData(user);
+      } catch (err: any) {
+        setStatusBanner({ type: 'danger', text: err.message });
+      }
+    };
+
+    const handleRejectExpense = async (ex: any) => {
+      try {
+        await apiRequest(`/api/expenses/${ex.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ approval_status: 'REJECTED' }),
+        });
+        setStatusBanner({ type: 'info', text: t('Claim rejected.') });
+        await loadAllData(user);
+      } catch (err: any) {
+        setStatusBanner({ type: 'danger', text: err.message });
+      }
+    };
+
+    const handleMarkExpensePaid = async (ex: any) => {
+      try {
+        await apiRequest(`/api/expenses/${ex.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ approval_status: 'APPROVED', reimbursement_status: 'REIMBURSED' }),
+        });
+        setStatusBanner({ type: 'success', text: t('Marked as paid!') });
+        await loadAllData(user);
+      } catch (err: any) {
+        setStatusBanner({ type: 'danger', text: err.message });
+      }
+    };
+
+    const handleOpenExpenseReceipt = async (ex: any) => {
+      if (ex.receipt_data_url) {
+        setViewingReceiptModal({
+          url: ex.receipt_data_url,
+          title: `${ex.category} (${ex.registration_plate || 'Vehicle'})`,
+          filename: ex.receipt_filename || 'receipt.jpg',
+        });
+      } else if (ex.receipt_document_id) {
+        try {
+          const doc = await apiRequest(`/api/documents/${ex.receipt_document_id}`);
+          if (doc?.document?.content_base64) {
+            setViewingReceiptModal({
+              url: `data:${doc.document.mime_type};base64,${doc.document.content_base64}`,
+              title: `${ex.category} (${ex.registration_plate || 'Vehicle'})`,
+              filename: doc.document.file_name,
+            });
+          }
+        } catch (err: any) {
+          setStatusBanner({ type: 'danger', text: err.message });
+        }
+      }
+    };
+
+    const renderExpenseApprovalCenter = () => {
+      const activeList = adminExpenseViewTab === 'PETTY_CASH' ? pettyCashExpenses : reimbursementExpenses;
+      const selectedAdminVeh = vehicles.find((v) => v.id === Number(expForm.vehicle_id));
+      const adminVehIsEv = !selectedAdminVeh || String(selectedAdminVeh.energy_type || '').toLowerCase() === 'electric';
+
+      const renderActionButtons = (ex: any, fullWidthMobile = false) => {
+        const expStat = String(ex.approval_status || '').toUpperCase();
+        const isPaid = String(ex.reimbursement_status || '').toUpperCase() === 'REIMBURSED';
+        if (['PENDING', 'SUBMITTED'].includes(expStat)) {
+          return (
+            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', width: fullWidthMobile ? '100%' : 'auto' }}>
+              <button
+                type="button"
+                className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                style={{ minHeight: '32px', padding: '0 10px', fontSize: '12px', flex: fullWidthMobile ? 1 : undefined }}
+                onClick={() => handleApproveExpense(ex)}
+              >
+                {t('Approve')}
+              </button>
+              <button
+                type="button"
+                className="gf-btn gf-btn-outline-danger gf-btn-sm pressable"
+                style={{ minHeight: '32px', padding: '0 10px', fontSize: '12px', flex: fullWidthMobile ? 1 : undefined }}
+                onClick={() => handleRejectExpense(ex)}
+              >
+                {t('Reject')}
+              </button>
+            </div>
+          );
+        }
+        if (expStat === 'APPROVED' && !isPaid) {
+          return (
+            <button
+              type="button"
+              className="gf-btn gf-btn-primary gf-btn-sm pressable"
+              style={{ minHeight: '32px', padding: '0 10px', fontSize: '12px', width: fullWidthMobile ? '100%' : 'auto' }}
+              onClick={() => handleMarkExpensePaid(ex)}
+            >
+              ✓ {t('Mark Paid')}
+            </button>
+          );
+        }
+        return <span className="type-caption" style={{ color: 'var(--color-text-secondary)' }}>{t('Completed')}</span>;
+      };
+
+      return (
+        <section id="admin-expense-approval-center" className="gf-card-flat" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+          {/* Clean Header */}
+          <div className="gf-no-print" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <h2 className="type-section" style={{ margin: 0 }}>{t('Petty Cash & Reimburse')}</h2>
+            <button
+              type="button"
+              className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+              style={{ minHeight: '32px', padding: '0 10px', fontSize: '12px', fontWeight: 700 }}
+              onClick={() => setShowAdminManualExpenseForm((v) => !v)}
+            >
+              <Plus size={14} /> {t('Add Entry')}
+            </button>
+          </div>
+
+          {/* 3-Column Quick Summary Strip (Click to jump straight to each queue) */}
+          <div
+            className="gf-no-print"
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+              gap: '8px',
+            }}
+          >
+            <button
+              type="button"
+              className="pressable"
+              onClick={() => setAdminExpenseViewTab('PETTY_CASH')}
+              style={{
+                textAlign: 'left',
+                padding: '10px 12px',
+                borderRadius: '10px',
+                border: adminExpenseViewTab === 'PETTY_CASH' ? '1.5px solid #0072de' : '1px solid var(--color-border)',
+                background: adminExpenseViewTab === 'PETTY_CASH' ? '#ebf5ff' : 'var(--color-bg-surface)',
+                cursor: 'pointer',
+                minWidth: 0,
+              }}
+            >
+              <div style={{ fontSize: '11px', fontWeight: 700, color: '#005bb5' }}>{t('Petty Cash')}</div>
+              <div className="mono" style={{ fontSize: '14px', fontWeight: 800, color: 'var(--color-text-primary)', marginTop: '2px', overflowWrap: 'break-word' }}>
+                {formatIdr(pendingPettyCashTotal)}
+              </div>
+              <div className="type-caption" style={{ fontSize: '10.5px', marginTop: '1px' }}>
+                {pendingPettyCashItems.length} {t('Pending')}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              className="pressable"
+              onClick={() => setAdminExpenseViewTab('REIMBURSEMENT')}
+              style={{
+                textAlign: 'left',
+                padding: '10px 12px',
+                borderRadius: '10px',
+                border: adminExpenseViewTab === 'REIMBURSEMENT' ? '1.5px solid #0072de' : '1px solid var(--color-border)',
+                background: adminExpenseViewTab === 'REIMBURSEMENT' ? '#ebf5ff' : 'var(--color-bg-surface)',
+                cursor: 'pointer',
+                minWidth: 0,
+              }}
+            >
+              <div style={{ fontSize: '11px', fontWeight: 700, color: '#005bb5' }}>{t('Reimbursement')}</div>
+              <div className="mono" style={{ fontSize: '14px', fontWeight: 800, color: 'var(--color-text-primary)', marginTop: '2px', overflowWrap: 'break-word' }}>
+                {formatIdr(pendingReimbTotal)}
+              </div>
+              <div className="type-caption" style={{ fontSize: '10.5px', marginTop: '1px' }}>
+                {actionReimbItems.length} {t('Pending')}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              className="pressable"
+              onClick={() => setAdminExpenseViewTab('REPORT')}
+              style={{
+                textAlign: 'left',
+                padding: '10px 12px',
+                borderRadius: '10px',
+                border: adminExpenseViewTab === 'REPORT' ? '1.5px solid #0072de' : '1px solid var(--color-border)',
+                background: adminExpenseViewTab === 'REPORT' ? '#ebf5ff' : 'var(--color-bg-surface)',
+                cursor: 'pointer',
+                minWidth: 0,
+              }}
+            >
+              <div style={{ fontSize: '11px', fontWeight: 700, color: '#005bb5' }}>{t('Receipt Report')}</div>
+              <div className="mono" style={{ fontSize: '14px', fontWeight: 800, color: 'var(--color-text-primary)', marginTop: '2px' }}>
+                {expenses.length}
+              </div>
+              <div className="type-caption" style={{ fontSize: '10.5px', marginTop: '1px' }}>
+                A4 / PDF
+              </div>
+            </button>
+          </div>
+
+          {/* Separated Approval Tabs: Petty Cash | Reimbursement | Receipt Report */}
+          <div className="gf-underline-tabs gf-no-print" role="tablist">
+            <button
+              id="admin-expenses-tab-petty-cash"
+              type="button"
+              role="tab"
+              aria-selected={adminExpenseViewTab === 'PETTY_CASH'}
+              className={`gf-underline-tab ${adminExpenseViewTab === 'PETTY_CASH' ? 'is-active' : ''}`}
+              onClick={() => setAdminExpenseViewTab('PETTY_CASH')}
+            >
+              {t('Petty Cash')} ({pettyCashExpenses.length})
+              {pendingPettyCashItems.length > 0 && (
+                <span className="gf-badge gf-badge-amber" style={{ marginLeft: '6px', fontSize: '10px', padding: '1px 6px' }}>
+                  {pendingPettyCashItems.length}
+                </span>
+              )}
+            </button>
+            <button
+              id="admin-expenses-tab-reimbursement"
+              type="button"
+              role="tab"
+              aria-selected={adminExpenseViewTab === 'REIMBURSEMENT'}
+              className={`gf-underline-tab ${adminExpenseViewTab === 'REIMBURSEMENT' ? 'is-active' : ''}`}
+              onClick={() => setAdminExpenseViewTab('REIMBURSEMENT')}
+            >
+              {t('Reimbursement')} ({reimbursementExpenses.length})
+              {actionReimbItems.length > 0 && (
+                <span className="gf-badge gf-badge-amber" style={{ marginLeft: '6px', fontSize: '10px', padding: '1px 6px' }}>
+                  {actionReimbItems.length}
+                </span>
+              )}
+            </button>
+            <button
+              id="admin-expenses-tab-report"
+              type="button"
+              role="tab"
+              aria-selected={adminExpenseViewTab === 'REPORT'}
+              className={`gf-underline-tab ${adminExpenseViewTab === 'REPORT' ? 'is-active' : ''}`}
+              onClick={() => setAdminExpenseViewTab('REPORT')}
+            >
+              <Printer size={14} style={{ verticalAlign: 'middle', marginRight: 5 }} />
+              {t('Receipt Report')}
+            </button>
+          </div>
+
+          {/* Collapsible Manual Entry Form */}
+          {showAdminManualExpenseForm && adminExpenseViewTab !== 'REPORT' && (
+            <form
+              className="gf-no-print"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                try {
+                  await apiRequest('/api/expenses', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                      vehicle_id: Number(expForm.vehicle_id),
+                      category: expForm.category,
+                      payment_source: adminExpenseViewTab === 'REIMBURSEMENT' ? 'DRIVER_ADVANCE' : 'PETTY_CASH',
+                      amount: Number(expForm.amount),
+                      description: expForm.description,
+                    }),
+                  });
+                  setShowAdminManualExpenseForm(false);
+                  setExpForm((prev) => ({ ...prev, amount: '', description: '' }));
+                  setStatusBanner({ type: 'success', text: t('Expense claim submitted.') });
+                  await loadAllData(user);
+                } catch (err: any) {
+                  setStatusBanner({ type: 'danger', text: err.message });
+                }
+              }}
+              style={{
+                display: 'flex',
+                gap: '8px',
+                flexWrap: 'wrap',
+                padding: '10px',
+                borderRadius: '10px',
+                background: 'var(--color-bg-subtle)',
+                border: '1px solid var(--color-border)',
+              }}
+            >
+              <select
+                className="gf-select"
+                style={{ flex: '1 1 150px' }}
+                value={expForm.vehicle_id}
+                onChange={(e) => {
+                  const nextVid = Number(e.target.value);
+                  const nextVeh = vehicles.find((v) => v.id === nextVid);
+                  const nextIsEv = !nextVeh || String(nextVeh.energy_type || '').toLowerCase() === 'electric';
+                  setExpForm({
+                    ...expForm,
+                    vehicle_id: nextVid,
+                    category: !nextIsEv && expForm.category === 'Charging' ? 'Parking' : expForm.category,
+                  });
+                }}
+              >
+                <option value={0}>Select Vehicle</option>
+                {vehicles.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.registration_plate} ({v.energy_type})
+                  </option>
+                ))}
+              </select>
+              <select className="gf-select" style={{ flex: '1 1 160px' }} value={expForm.category} onChange={(e) => setExpForm({ ...expForm, category: e.target.value })}>
+                <option value="Parking">1. {t('Parking Receipts')}</option>
+                <option value="Toll">2. {t('Toll Receipts')}</option>
+                <option value="Gas">3. {t('Fuel / Gasoline Receipts')}</option>
+                {adminVehIsEv && <option value="Charging">4. {t('EV Charging Receipts')}</option>}
+                <option value="Car Care">5. {t('Car Care Receipts')}</option>
+                <option value="Maintenance">6. {t('Vehicle Service & Maintenance Receipts')}</option>
+              </select>
+              <input type="number" step="0.01" className="gf-input" required placeholder="Amount (Rp)" style={{ flex: '1 1 120px' }} value={expForm.amount} onChange={(e) => setExpForm({ ...expForm, amount: e.target.value })} />
+              <input type="text" className="gf-input" placeholder={t('Notes (Optional)')} style={{ flex: '1 1 180px' }} value={expForm.description} onChange={(e) => setExpForm({ ...expForm, description: e.target.value })} />
+              <button type="submit" className="gf-btn gf-btn-primary" disabled={vehicles.length === 0}>{t('Submit')}</button>
+            </form>
+          )}
+
+          {adminExpenseViewTab === 'REPORT' ? (
+            <ReceiptReportSheet
+              expenses={expenses}
+              vehicles={vehicles}
+              onPreviewReceipt={(item) => setViewingReceiptModal(item)}
+            />
+          ) : (
+            <>
+              {/* Driver Petty Cash Balances Strip (only inside Petty Cash tab) */}
+              {adminExpenseViewTab === 'PETTY_CASH' && drivers.length > 0 && (
+                <div style={{ display: 'flex', gap: '8px', overflowX: 'auto', paddingBottom: '4px' }}>
+                  {drivers.map((d) => (
+                    <div
+                      key={d.id}
+                      style={{
+                        flex: '0 0 auto',
+                        minWidth: '175px',
+                        padding: '8px 10px',
+                        borderRadius: '10px',
+                        border: '1px solid var(--color-border)',
+                        background: 'var(--color-bg-subtle)',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: '8px',
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontSize: '11.5px', fontWeight: 700 }}>{d.full_name}</div>
+                        <div className="mono" style={{ fontSize: '12.5px', fontWeight: 800, color: '#0072de' }}>
+                          {formatIdr(d.petty_cash_balance ?? 500000)}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                        style={{ minHeight: '26px', padding: '0 7px', fontSize: '10.5px', fontWeight: 700 }}
+                        onClick={async () => {
+                          try {
+                            await apiRequest(`/api/drivers/${d.id}/petty-cash-topup`, {
+                              method: 'POST',
+                              body: JSON.stringify({ amount: 250000 }),
+                            });
+                            setStatusBanner({ type: 'success', text: `Top up Rp 250.000 — ${d.full_name}` });
+                            await loadAllData(user);
+                          } catch (err: any) {
+                            setStatusBanner({ type: 'danger', text: err.message });
+                          }
+                        }}
+                      >
+                        +250rb
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Desktop Approval Table */}
+              <div className="gf-desktop-only-table">
+                <div className="gf-table-wrap">
+                  <table className="gf-table">
+                    <thead>
+                      <tr>
+                        <th>Date</th>
+                        <th>Plate</th>
+                        <th>Category & Trip</th>
+                        <th>Driver</th>
+                        <th>Amount</th>
+                        <th>Receipt</th>
+                        <th>Status</th>
+                        <th>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {activeList.length === 0 ? (
+                        <tr>
+                          <td colSpan={8} style={{ textAlign: 'center', padding: '20px' }} className="type-caption">
+                            {adminExpenseViewTab === 'PETTY_CASH'
+                              ? t('No Petty Cash claims.')
+                              : t('No Reimbursement claims.')}
+                          </td>
+                        </tr>
+                      ) : (
+                        activeList.map((ex) => {
+                          const expStat = String(ex.approval_status || '').toUpperCase();
+                          const isPaid = String(ex.reimbursement_status || '').toUpperCase() === 'REIMBURSED';
+                          return (
+                            <tr key={ex.id}>
+                              <td className="mono">{new Date(ex.date_time).toLocaleDateString()}</td>
+                              <td className="mono" style={{ fontWeight: 700 }}>{ex.registration_plate}</td>
+                              <td>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
+                                  <span style={{ fontWeight: 700 }}>{t(ex.category)}</span>
+                                  {ex.trip_request_id && (
+                                    <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', background: '#f1f5f9', color: '#0f172a', border: '1px solid #cbd5e1' }}>
+                                      Trip #{ex.trip_request_id}
+                                    </span>
+                                  )}
+                                  {Number(ex.no_receipt) === 1 && (
+                                    <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', background: '#fef3c7', color: '#92400e', border: '1px solid #fcd34d' }}>
+                                      {t('No Receipt')}
+                                    </span>
+                                  )}
+                                  {ex.trip_commute_type && (
+                                    <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', background: '#ebf5ff', color: '#005bb5', border: '1px solid #93c5fd' }}>
+                                      {ex.trip_commute_type === 'COMMUTE_TO_FACTORY'
+                                        ? t('Tol Berangkat (Home → SEIN-P)')
+                                        : t('Tol Pulang (SEIN-P → Home)')}
+                                    </span>
+                                  )}
+                                  {ex.trip_commute_type && (
+                                    <span
+                                      style={{
+                                        fontSize: '10px',
+                                        fontWeight: 800,
+                                        padding: '1px 6px',
+                                        borderRadius: '4px',
+                                        background: Number(ex.trip_gps_verified) === 1 ? '#f1f5f9' : '#fef3c7',
+                                        color: Number(ex.trip_gps_verified) === 1 ? '#0f172a' : '#92400e',
+                                        border: Number(ex.trip_gps_verified) === 1 ? '1px solid #cbd5e1' : '1px solid #fcd34d',
+                                      }}
+                                      title={ex.trip_gps_verification_note || ''}
+                                    >
+                                      {Number(ex.trip_gps_verified) === 1 ? t('GPS Verified ✓') : t('Outside Geofence (!)')}
+                                    </span>
+                                  )}
+                                </div>
+                                {ex.description && <div className="type-caption">{ex.description}</div>}
+                                {ex.trip_destination && (
+                                  <div className="type-caption" style={{ fontSize: '11px', color: '#005bb5' }}>
+                                    {ex.trip_destination}
+                                  </div>
+                                )}
+                              </td>
+                              <td>{ex.driver_name || ex.submitted_by_name || 'Driver'}</td>
+                              <td className="mono" style={{ fontWeight: 800 }}>{formatIdr(ex.amount)}</td>
+                              <td>
+                                {ex.receipt_data_url || ex.receipt_document_id ? (
+                                  <button
+                                    type="button"
+                                    className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                                    style={{ minHeight: '28px', padding: '0 8px', fontSize: '11px', gap: '5px' }}
+                                    onClick={() => handleOpenExpenseReceipt(ex)}
+                                  >
+                                    <FileText size={12} /> {t('View Receipt')}
+                                  </button>
+                                ) : Number(ex.no_receipt) === 1 ? (
+                                  <span style={{ fontSize: '11px', fontWeight: 700, color: '#92400e' }}>{t('Digital Voucher')}</span>
+                                ) : (
+                                  <span className="type-caption">—</span>
+                                )}
+                              </td>
+                              <td>
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', alignItems: 'flex-start' }}>
+                                  <StatusBadge
+                                    label={ex.approval_status}
+                                    tone={expStat === 'APPROVED' ? 'green' : expStat === 'REJECTED' ? 'red' : 'blue'}
+                                  />
+                                  {isPaid ? (
+                                    <span style={{ fontSize: '10px', fontWeight: 700, color: '#005bb5' }}>
+                                      ✓ {isPettyCashExpense(ex) ? t('Replenished') : t('Paid / Reimbursed')}
+                                    </span>
+                                  ) : expStat === 'APPROVED' ? (
+                                    <span style={{ fontSize: '10px', fontWeight: 700, color: '#d97706' }}>{t('Unpaid')}</span>
+                                  ) : null}
+                                </div>
+                              </td>
+                              <td>{renderActionButtons(ex, false)}</td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Mobile Approval Cards (Clean, 1-Tap Approve/Reject/Mark Paid on Phone) */}
+              <div className="gf-mobile-only-cards" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                {activeList.length === 0 ? (
+                  <EmptyState
+                    message={
+                      adminExpenseViewTab === 'PETTY_CASH'
+                        ? t('No Petty Cash claims.')
+                        : t('No Reimbursement claims.')
+                    }
+                  />
+                ) : (
+                  activeList.map((ex) => {
+                    const expStat = String(ex.approval_status || '').toUpperCase();
+                    const isPaid = String(ex.reimbursement_status || '').toUpperCase() === 'REIMBURSED';
+                    return (
+                      <div key={ex.id} className="gf-proto-card" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px' }}>
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ fontWeight: 800, fontSize: '14px' }}>
+                              {t(ex.category)} • <span className="mono">{formatIdr(ex.amount)}</span>
+                            </div>
+                            <div className="type-caption" style={{ marginTop: '2px' }}>
+                              {ex.driver_name || ex.submitted_by_name} • <span className="mono">{ex.registration_plate}</span> • {new Date(ex.date_time).toLocaleDateString()}
+                            </div>
+                          </div>
+                          <StatusBadge
+                            label={isPaid ? t('Reimbursed') : ex.approval_status}
+                            tone={expStat === 'APPROVED' ? 'green' : expStat === 'REJECTED' ? 'red' : 'blue'}
+                          />
+                        </div>
+
+                        <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap' }}>
+                          {ex.trip_request_id && (
+                            <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', background: '#f1f5f9', color: '#0f172a', border: '1px solid #cbd5e1' }}>
+                              Trip #{ex.trip_request_id}
+                            </span>
+                          )}
+                          {Number(ex.no_receipt) === 1 && (
+                            <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', background: '#fef3c7', color: '#92400e', border: '1px solid #fcd34d' }}>
+                              {t('No Receipt')}
+                            </span>
+                          )}
+                          {ex.trip_commute_type && (
+                            <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', background: '#ebf5ff', color: '#005bb5', border: '1px solid #93c5fd' }}>
+                              {ex.trip_commute_type === 'COMMUTE_TO_FACTORY' ? 'Tol Berangkat' : 'Tol Pulang'} •{' '}
+                              {Number(ex.trip_gps_verified) === 1 ? 'GPS ✓' : 'GPS (!)'}
+                            </span>
+                          )}
+                        </div>
+
+                        {(ex.description || ex.trip_destination) && (
+                          <div className="type-caption" style={{ color: 'var(--color-text-secondary)' }}>
+                            {ex.description}
+                            {ex.trip_destination ? ` • ${ex.trip_destination}` : ''}
+                          </div>
+                        )}
+
+                        <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap', paddingTop: '6px', borderTop: '1px solid var(--color-divider)' }}>
+                          {(ex.receipt_data_url || ex.receipt_document_id) && (
+                            <button
+                              type="button"
+                              className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                              style={{ minHeight: '32px', padding: '0 10px', fontSize: '11.5px', gap: '5px' }}
+                              onClick={() => handleOpenExpenseReceipt(ex)}
+                            >
+                              <FileText size={13} /> {t('View Receipt')}
+                            </button>
+                          )}
+                          <div style={{ flex: 1, display: 'flex', justifyContent: 'flex-end' }}>
+                            {renderActionButtons(ex, true)}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </>
+          )}
+        </section>
+      );
+    };
+
     return (
       <>
         <AdminShell
@@ -9371,12 +9980,14 @@ export function App() {
             setSheetSnap('full');
           }}
           pendingCount={pendingTrips.length + pendingUsers.length + (user.role === 'ADM' ? pendingPasswordResetRequests.length : 0)}
+          pendingExpenseCount={pendingExpenseCount}
           userNickname={user.nickname}
           userRole={user.role}
           vehicleCount={vehicles.length}
           groupCount={groupsList.length}
         >
           {isOffline && <ErrorState message="Connection required (WEB-03). Fleet mutations require active network connectivity." />}
+          {adminModule === 'EXPENSE_APPROVALS' && renderExpenseApprovalCenter()}
           {showNotificationPromptBanner && (
             <div
               style={{
@@ -12037,348 +12648,7 @@ export function App() {
                 </section>
               )}
 
-              {opsSubTab === 'EXPENSES' && (
-                <section className="gf-card-flat">
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap', marginBottom: '12px' }}>
-                    <div>
-                      <h2 className="type-section" style={{ margin: 0 }}>{t('Expenses & Receipt Reports')}</h2>
-                      <p className="type-caption" style={{ margin: '2px 0 0' }}>
-                        {t('Verify trip-linked Petty Cash claims & print 6-category scanned receipt collages')}
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Subtab Switcher: Claim List vs Grouped Receipt Scan Report */}
-                  <div className="gf-underline-tabs gf-no-print" role="tablist" style={{ marginBottom: '14px' }}>
-                    <button
-                      id="admin-expenses-tab-list"
-                      type="button"
-                      role="tab"
-                      aria-selected={adminExpenseViewTab === 'LIST'}
-                      className={`gf-underline-tab ${adminExpenseViewTab === 'LIST' ? 'is-active' : ''}`}
-                      onClick={() => setAdminExpenseViewTab('LIST')}
-                    >
-                      <ClipboardList size={15} style={{ verticalAlign: 'middle', marginRight: 6 }} />
-                      {t('Claims & Approvals')} ({expenses.length})
-                    </button>
-                    <button
-                      id="admin-expenses-tab-report"
-                      type="button"
-                      role="tab"
-                      aria-selected={adminExpenseViewTab === 'REPORT'}
-                      className={`gf-underline-tab ${adminExpenseViewTab === 'REPORT' ? 'is-active' : ''}`}
-                      onClick={() => setAdminExpenseViewTab('REPORT')}
-                    >
-                      <Printer size={15} style={{ verticalAlign: 'middle', marginRight: 6 }} />
-                      {t('Grouped Receipt Report (6 Categories)')}
-                    </button>
-                  </div>
-
-                  {adminExpenseViewTab === 'REPORT' ? (
-                    <ReceiptReportSheet
-                      expenses={expenses}
-                      vehicles={vehicles}
-                      onPreviewReceipt={(item) => setViewingReceiptModal(item)}
-                    />
-                  ) : (
-                    <>
-                      {(() => {
-                        const selectedAdminVeh = vehicles.find((v) => v.id === Number(expForm.vehicle_id));
-                        const adminVehIsEv = !selectedAdminVeh || String(selectedAdminVeh.energy_type || '').toLowerCase() === 'electric';
-                        return (
-                          <form
-                            onSubmit={async (e) => {
-                              e.preventDefault();
-                              try {
-                                await apiRequest('/api/expenses', {
-                                  method: 'POST',
-                                  body: JSON.stringify({
-                                    vehicle_id: Number(expForm.vehicle_id),
-                                    category: expForm.category,
-                                    amount: Number(expForm.amount),
-                                    description: expForm.description,
-                                  }),
-                                });
-                                setStatusBanner({ type: 'success', text: 'Expense submitted.' });
-                                await loadAllData(user);
-                              } catch (err: any) {
-                                setStatusBanner({ type: 'danger', text: err.message });
-                              }
-                            }}
-                            style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '12px' }}
-                          >
-                            <select
-                              className="gf-select"
-                              style={{ flex: '1 1 150px' }}
-                              value={expForm.vehicle_id}
-                              onChange={(e) => {
-                                const nextVid = Number(e.target.value);
-                                const nextVeh = vehicles.find((v) => v.id === nextVid);
-                                const nextIsEv = !nextVeh || String(nextVeh.energy_type || '').toLowerCase() === 'electric';
-                                setExpForm({
-                                  ...expForm,
-                                  vehicle_id: nextVid,
-                                  category: !nextIsEv && expForm.category === 'Charging' ? 'Parking' : expForm.category,
-                                });
-                              }}
-                            >
-                              <option value={0}>Select Vehicle</option>
-                              {vehicles.map((v) => (
-                                <option key={v.id} value={v.id}>
-                                  {v.registration_plate} ({v.energy_type})
-                                </option>
-                              ))}
-                            </select>
-                            <select className="gf-select" style={{ flex: '1 1 180px' }} value={expForm.category} onChange={(e) => setExpForm({ ...expForm, category: e.target.value })}>
-                              <option value="Parking">1. {t('Parking Receipts')}</option>
-                              <option value="Toll">2. {t('Toll Receipts')}</option>
-                              <option value="Gas">3. {t('Fuel / Gasoline Receipts')}</option>
-                              {adminVehIsEv && <option value="Charging">4. {t('EV Charging Receipts')} (EV Only)</option>}
-                              <option value="Car Care">5. {t('Car Care Receipts')}</option>
-                              <option value="Maintenance">6. {t('Vehicle Service & Maintenance Receipts')}</option>
-                            </select>
-                            <input type="number" step="0.01" className="gf-input" required placeholder="Amount" style={{ flex: '1 1 120px' }} value={expForm.amount} onChange={(e) => setExpForm({ ...expForm, amount: e.target.value })} />
-                            <input type="text" className="gf-input" placeholder="Description" style={{ flex: '1 1 200px' }} value={expForm.description} onChange={(e) => setExpForm({ ...expForm, description: e.target.value })} />
-                            <button type="submit" className="gf-btn gf-btn-primary" disabled={vehicles.length === 0}>Submit</button>
-                          </form>
-                        );
-                      })()}
-                      <div className="gf-table-wrap">
-                        <table className="gf-table">
-                          <thead>
-                            <tr>
-                              <th>Date</th>
-                              <th>Plate</th>
-                              <th>Category & Trip Order</th>
-                              <th>Submitted By</th>
-                              <th>Amount</th>
-                              <th>Receipt</th>
-                              <th>Status</th>
-                              <th>Actions</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {expenses.length === 0 ? (
-                              <tr><td colSpan={8} style={{ textAlign: 'center', padding: '16px' }} className="type-caption">No expense records or reimbursement claims.</td></tr>
-                            ) : (
-                              expenses.map((ex) => (
-                                <tr key={ex.id}>
-                                  <td className="mono">{new Date(ex.date_time).toLocaleDateString()}</td>
-                                  <td className="mono" style={{ fontWeight: 700 }}>{ex.registration_plate}</td>
-                                  <td>
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
-                                      <span style={{ fontWeight: 700 }}>{t(ex.category)}</span>
-                                      {ex.trip_request_id && (
-                                        <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', background: '#f1f5f9', color: '#0f172a', border: '1px solid #cbd5e1' }}>
-                                          Trip #{ex.trip_request_id}
-                                        </span>
-                                      )}
-                                      {ex.payment_source === 'PETTY_CASH' && (
-                                        <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', background: '#ebf5ff', color: '#005bb5', border: '1px solid #93c5fd' }}>
-                                          Petty Cash
-                                        </span>
-                                      )}
-                                      {Number(ex.no_receipt) === 1 && (
-                                        <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', background: '#fef3c7', color: '#92400e', border: '1px solid #fcd34d' }}>
-                                          {t('No Receipt')}
-                                        </span>
-                                      )}
-                                      {Number(ex.is_scanned) === 1 && (
-                                        <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', background: '#eff6ff', color: '#1e3a8a', border: '1px solid #93c5fd' }}>
-                                          {t('Scan Format')}
-                                        </span>
-                                      )}
-                                      {ex.trip_commute_type && (
-                                        <>
-                                          <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', background: '#ebf5ff', color: '#005bb5', border: '1px solid #93c5fd' }}>
-                                            {ex.trip_commute_type === 'COMMUTE_TO_FACTORY'
-                                              ? t('Tol Berangkat (Home → SEIN-P)')
-                                              : t('Tol Pulang (SEIN-P → Home)')}
-                                          </span>
-                                          <span
-                                            style={{
-                                              fontSize: '10px',
-                                              fontWeight: 800,
-                                              padding: '1px 6px',
-                                              borderRadius: '4px',
-                                              background: Number(ex.trip_gps_verified) === 1 ? '#f1f5f9' : '#fef3c7',
-                                              color: Number(ex.trip_gps_verified) === 1 ? '#0f172a' : '#92400e',
-                                              border: Number(ex.trip_gps_verified) === 1 ? '1px solid #cbd5e1' : '1px solid #fcd34d',
-                                            }}
-                                            title={ex.trip_gps_verification_note || ''}
-                                          >
-                                            {Number(ex.trip_gps_verified) === 1 ? t('GPS Verified ✓') : t('Outside Geofence (!)')}
-                                          </span>
-                                        </>
-                                      )}
-                                    </div>
-                                    {ex.description && <div className="type-caption">{ex.description}</div>}
-                                    {ex.trip_destination && (
-                                      <div className="type-caption" style={{ fontSize: '11px', color: '#005bb5' }}>
-                                        Order: {ex.trip_destination}
-                                      </div>
-                                    )}
-                                    {ex.trip_gps_verification_note && (
-                                      <div className="type-caption" style={{ fontSize: '10.5px', color: 'var(--color-text-secondary)' }}>
-                                        {ex.trip_gps_verification_note}
-                                      </div>
-                                    )}
-                                  </td>
-                                  <td>{ex.submitted_by_name || 'Driver / User'}</td>
-                                  <td className="mono">Rp {Number(ex.amount).toLocaleString()}</td>
-                                  <td>
-                                    {ex.receipt_data_url ? (
-                                      <button
-                                        type="button"
-                                        className="gf-btn gf-btn-secondary"
-                                        style={{ minHeight: '30px', padding: '2px 8px 2px 3px', fontSize: '11px', gap: '6px', display: 'inline-flex', alignItems: 'center' }}
-                                        onClick={() =>
-                                          setViewingReceiptModal({
-                                            url: ex.receipt_data_url,
-                                            title: `${ex.category} Receipt (${ex.registration_plate || 'Operational Vehicle'})`,
-                                            filename: ex.receipt_filename || 'receipt.jpg',
-                                          })
-                                        }
-                                      >
-                                        {String(ex.receipt_data_url).startsWith('data:image') ? (
-                                          <img src={ex.receipt_data_url} alt="Receipt" style={{ width: '24px', height: '24px', objectFit: 'contain', background: '#ffffff', borderRadius: '4px' }} />
-                                        ) : (
-                                          <FileText size={12} />
-                                        )}
-                                        <span>{t('View Receipt')}</span>
-                                      </button>
-                                    ) : ex.receipt_document_id ? (
-                                      <button
-                                        type="button"
-                                        className="gf-btn gf-btn-secondary"
-                                        style={{ minHeight: '28px', padding: '0 8px', fontSize: '11px', gap: '4px' }}
-                                        onClick={async () => {
-                                          try {
-                                            const doc = await apiRequest(`/api/documents/${ex.receipt_document_id}`);
-                                            if (doc?.document?.content_base64) {
-                                              setViewingReceiptModal({
-                                                url: `data:${doc.document.mime_type};base64,${doc.document.content_base64}`,
-                                                title: `${ex.category} Receipt (${ex.registration_plate || 'Operational Vehicle'})`,
-                                                filename: doc.document.file_name,
-                                              });
-                                            }
-                                          } catch (err: any) {
-                                            setStatusBanner({ type: 'danger', text: err.message });
-                                          }
-                                        }}
-                                      >
-                                        <FileText size={12} /> {t('View Receipt')}
-                                      </button>
-                                    ) : Number(ex.no_receipt) === 1 ? (
-                                      <span style={{ fontSize: '11px', fontWeight: 700, color: '#92400e' }}>{t('Digital Voucher')}</span>
-                                    ) : (
-                                      <span className="type-caption" style={{ color: 'var(--color-text-secondary)' }}>{t('None')}</span>
-                                    )}
-                                  </td>
-                                  <td>
-                                    {(() => {
-                                      const expStat = String(ex.approval_status || '').toUpperCase();
-                                      const isPaid = String(ex.reimbursement_status || '').toUpperCase() === 'REIMBURSED';
-                                      return (
-                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-start' }}>
-                                          <StatusBadge
-                                            label={ex.approval_status}
-                                            tone={expStat === 'APPROVED' ? 'green' : expStat === 'REJECTED' ? 'red' : 'blue'}
-                                          />
-                                          {isPaid ? (
-                                            <span style={{ fontSize: '10px', fontWeight: 700, color: '#005bb5' }}>
-                                              ✓ {ex.payment_source === 'PETTY_CASH' ? t('Replenished to Petty Cash') : t('Paid / Reimbursed')}
-                                            </span>
-                                          ) : expStat === 'APPROVED' ? (
-                                            <span style={{ fontSize: '10px', fontWeight: 700, color: '#d97706' }}>{t('Unpaid')}</span>
-                                          ) : null}
-                                        </div>
-                                      );
-                                    })()}
-                                  </td>
-                                  <td>
-                                    {['PENDING', 'SUBMITTED'].includes(String(ex.approval_status || '').toUpperCase()) ? (
-                                      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                                        <button
-                                          type="button"
-                                          className="gf-btn gf-btn-primary"
-                                          style={{ minHeight: '32px', padding: '0 8px', fontSize: '12px' }}
-                                          onClick={async () => {
-                                            try {
-                                              const isPetty = String(ex.payment_source || '').toUpperCase() === 'PETTY_CASH';
-                                              await apiRequest(`/api/expenses/${ex.id}`, {
-                                                method: 'PATCH',
-                                                body: JSON.stringify({
-                                                  approval_status: 'APPROVED',
-                                                  reimbursement_status: isPetty ? 'REIMBURSED' : 'PENDING',
-                                                }),
-                                              });
-                                              setStatusBanner({
-                                                type: 'success',
-                                                text: isPetty ? t('Petty Cash verified & replenished!') : t('Claim approved! Ready for payout.'),
-                                              });
-                                              await loadAllData(user);
-                                            } catch (err: any) {
-                                              setStatusBanner({ type: 'danger', text: err.message });
-                                            }
-                                          }}
-                                        >
-                                          {t('Approve')}
-                                        </button>
-                                        <button
-                                          type="button"
-                                          className="gf-btn gf-btn-outline-danger"
-                                          style={{ minHeight: '32px', padding: '0 8px', fontSize: '12px' }}
-                                          onClick={async () => {
-                                            try {
-                                              await apiRequest(`/api/expenses/${ex.id}`, {
-                                                method: 'PATCH',
-                                                body: JSON.stringify({ approval_status: 'REJECTED' }),
-                                              });
-                                              setStatusBanner({ type: 'info', text: t('Claim rejected.') });
-                                              await loadAllData(user);
-                                            } catch (err: any) {
-                                              setStatusBanner({ type: 'danger', text: err.message });
-                                            }
-                                          }}
-                                        >
-                                          {t('Reject')}
-                                        </button>
-                                      </div>
-                                    ) : String(ex.approval_status || '').toUpperCase() === 'APPROVED' && String(ex.reimbursement_status || '').toUpperCase() !== 'REIMBURSED' ? (
-                                      <button
-                                        type="button"
-                                        className="gf-btn gf-btn-primary gf-btn-sm pressable"
-                                        style={{ minHeight: '30px', padding: '0 10px', fontSize: '11.5px', fontWeight: 700 }}
-                                        onClick={async () => {
-                                          try {
-                                            await apiRequest(`/api/expenses/${ex.id}`, {
-                                              method: 'PATCH',
-                                              body: JSON.stringify({ approval_status: 'APPROVED', reimbursement_status: 'REIMBURSED' }),
-                                            });
-                                            setStatusBanner({ type: 'success', text: t('Marked as paid!') });
-                                            await loadAllData(user);
-                                          } catch (err: any) {
-                                            setStatusBanner({ type: 'danger', text: err.message });
-                                          }
-                                        }}
-                                      >
-                                        ✓ {t('Mark Paid')}
-                                      </button>
-                                    ) : (
-                                      <span className="type-caption" style={{ color: 'var(--color-text-secondary)' }}>{t('Completed')}</span>
-                                    )}
-                                  </td>
-                                </tr>
-                              ))
-                            )}
-                          </tbody>
-                        </table>
-                      </div>
-                    </>
-                  )}
-                </section>
-              )}
+              {opsSubTab === 'EXPENSES' && renderExpenseApprovalCenter()}
 
               {opsSubTab === 'DOCUMENTS' && (
                 <section className="gf-card-flat">

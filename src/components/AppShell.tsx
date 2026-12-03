@@ -14,6 +14,7 @@ import {
   Map,
   ScrollText,
   CalendarDays,
+  Receipt,
 } from 'lucide-react';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { DisplayModeToggle } from './DisplayModeToggle';
@@ -22,7 +23,7 @@ import { useAppLanguage } from '../utils/i18n';
 
 
 export type NavSection = 'HOME' | 'ACTIVITY' | 'INBOX' | 'PROFILE' | 'DRIVER' | 'ADMIN';
-export type AdminModule = 'FLEET_MAP' | 'ADMIN_DISPATCH' | 'DRIVER_SCHEDULE' | 'FLEET_OPS' | 'ANALYTICS_REPORT' | 'AUDIT';
+export type AdminModule = 'FLEET_MAP' | 'ADMIN_DISPATCH' | 'EXPENSE_APPROVALS' | 'DRIVER_SCHEDULE' | 'FLEET_OPS' | 'ANALYTICS_REPORT' | 'AUDIT';
 
 interface NavItem {
   id: NavSection;
@@ -412,6 +413,7 @@ interface AdminShellProps {
   onSelectModule: (m: AdminModule) => void;
   onSignOut: () => void;
   pendingCount: number;
+  pendingExpenseCount?: number;
   vehicleCount: number;
   groupCount: number;
   userNickname: string;
@@ -426,6 +428,7 @@ export const AdminShell: React.FC<AdminShellProps> = ({
   onSelectModule,
   onSignOut,
   pendingCount,
+  pendingExpenseCount = 0,
   vehicleCount,
   groupCount,
   userNickname,
@@ -486,6 +489,26 @@ export const AdminShell: React.FC<AdminShellProps> = ({
         {pendingCount > 0 && (
           <span className="gf-badge gf-badge-amber" style={{ fontSize: '12px', padding: '2px 8px' }}>
             {pendingCount}
+          </span>
+        )}
+      </button>
+
+      {/* 2a. Dedicated Petty Cash & Reimbursement Approvals */}
+      <button
+        type="button"
+        id="admin-nav-expense-approvals"
+        className={`gf-btn pressable ${activeModule === 'EXPENSE_APPROVALS' ? 'gf-btn-primary' : 'gf-btn-secondary'}`}
+        style={{ justifyContent: 'flex-start', gap: '10px', fontSize: '14px', padding: '12px 14px' }}
+        onClick={() => {
+          onSelectModule('EXPENSE_APPROVALS');
+          setMobileMenuOpen(false);
+        }}
+      >
+        <Receipt size={18} />
+        <span style={{ flex: 1, textAlign: 'left', fontWeight: 700 }}>{t('Petty Cash & Reimburse')}</span>
+        {pendingExpenseCount > 0 && (
+          <span className="gf-badge gf-badge-amber" style={{ fontSize: '12px', padding: '2px 8px' }}>
+            {pendingExpenseCount}
           </span>
         )}
       </button>
@@ -674,12 +697,13 @@ export const AdminShell: React.FC<AdminShellProps> = ({
 
         <nav className="gf-admin-bottom-nav" aria-label="Admin mobile tabs">
           {[
-            { id: 'ADMIN_DISPATCH' as const, label: 'Dispatch', icon: <FileCheck size={18} />, badge: pendingCount },
-            { id: 'DRIVER_SCHEDULE' as const, label: 'Schedule', icon: <CalendarDays size={18} /> },
-            { id: 'FLEET_MAP' as const, label: 'Map', icon: <Map size={18} /> },
-            { id: 'FLEET_OPS' as const, label: 'Fleet', icon: <Car size={18} /> },
-            { id: 'ANALYTICS_REPORT' as const, label: 'Reports', icon: <BarChart3 size={18} /> },
-            { id: 'AUDIT' as const, label: 'Audit', icon: <ScrollText size={18} /> },
+            { id: 'ADMIN_DISPATCH' as const, label: 'Dispatch', icon: <FileCheck size={17} />, badge: pendingCount },
+            { id: 'EXPENSE_APPROVALS' as const, label: 'Claims', icon: <Receipt size={17} />, badge: pendingExpenseCount },
+            { id: 'DRIVER_SCHEDULE' as const, label: 'Schedule', icon: <CalendarDays size={17} /> },
+            { id: 'FLEET_MAP' as const, label: 'Map', icon: <Map size={17} /> },
+            { id: 'FLEET_OPS' as const, label: 'Fleet', icon: <Car size={17} /> },
+            { id: 'ANALYTICS_REPORT' as const, label: 'Reports', icon: <BarChart3 size={17} /> },
+            { id: 'AUDIT' as const, label: 'Audit', icon: <ScrollText size={17} /> },
           ].map((tab) => {
             const isActive = activeModule === tab.id;
             return (
@@ -688,6 +712,7 @@ export const AdminShell: React.FC<AdminShellProps> = ({
                 id={`admin-mobile-tab-${tab.id.toLowerCase()}`}
                 type="button"
                 className={`gf-admin-bottom-btn pressable ${isActive ? 'is-active' : ''}`}
+                style={{ fontSize: '10px', minWidth: 0, padding: '2px 1px' }}
                 onClick={() => {
                   onSelectModule(tab.id);
                   setMobileMenuOpen(false);

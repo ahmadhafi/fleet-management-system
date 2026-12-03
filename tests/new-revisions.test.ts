@@ -4657,6 +4657,12 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         expect(appTsx).toContain('id="btn-commute-go-home"');
         expect(appTsx).toContain('id="btn-driver-set-home"');
         expect(appTsx).toContain('id="driver-map-commute-banner"');
+        expect(appTsx).toContain('id="admin-expense-approval-center"');
+        expect(appTsx).toContain('id="admin-expenses-tab-petty-cash"');
+        expect(appTsx).toContain('id="admin-expenses-tab-reimbursement"');
+        const appShellTsx = fs.readFileSync(path.resolve(__dirname, '../src/components/AppShell.tsx'), 'utf-8');
+        expect(appShellTsx).toContain('id="admin-nav-expense-approvals"');
+        expect(appShellTsx).toContain("'EXPENSE_APPROVALS'");
       }, 30000);
     });
   });

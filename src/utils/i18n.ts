@@ -1451,6 +1451,13 @@ export const TRANSLATION_ITEMS: TranslationItem[] = [
   { en: 'Online • Ready', id: 'Online • Siap', ko: '온라인 • 대기 중' },
   { en: 'Home Location', id: 'Lokasi Rumah', ko: '자택 위치' },
   { en: 'Not set', id: 'Belum diatur', ko: '미등록' },
+  { en: 'Petty Cash & Reimburse', id: 'Petty Cash & Reimburse', ko: '소액현금 및 정산' },
+  { en: 'Claims', id: 'Klaim', ko: '청구' },
+  { en: 'Receipt Report', id: 'Laporan Struk', ko: '영수증 보고서' },
+  { en: 'Add Entry', id: 'Catat Biaya', ko: '비용 추가' },
+  { en: 'No Petty Cash claims.', id: 'Belum ada klaim Petty Cash.', ko: '소액현금 청구가 없습니다.' },
+  { en: 'No Reimbursement claims.', id: 'Belum ada klaim Reimbursement.', ko: '개인 정산 청구가 없습니다.' },
+  { en: 'Replenished', id: 'Saldo Dipulihkan', ko: '보충 완료' },
 ];
 
 /**
