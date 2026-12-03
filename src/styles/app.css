@@ -4049,25 +4049,27 @@ iframe.goog-te-banner-frame {
     font-size: 12.5px !important;
   }
 
-  /* Admin Topbar on mobile */
+  /* Admin Topbar on mobile — zero overlap even on 320px–360px phones */
   .gf-admin-topbar {
-    padding: 8px 12px !important;
-    min-height: 52px !important;
+    padding: 6px 10px !important;
+    min-height: 50px !important;
     flex-wrap: nowrap !important;
-    gap: 8px !important;
+    gap: 6px !important;
   }
   .gf-admin-topbar-title {
-    font-size: 15px !important;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    display: none !important;
+  }
+  .gf-admin-topbar-actions {
+    gap: 4px !important;
   }
   .gf-admin-action-btn {
-    padding: 6px 10px !important;
-    min-width: 34px !important;
-    min-height: 34px !important;
-    height: 34px !important;
-    border-radius: 10px !important;
+    padding: 0 !important;
+    width: 32px !important;
+    min-width: 32px !important;
+    min-height: 32px !important;
+    height: 32px !important;
+    border-radius: 9px !important;
+    justify-content: center !important;
   }
   .gf-admin-action-btn .gf-topbar-btn-text {
     display: none;
@@ -4078,12 +4080,16 @@ iframe.goog-te-banner-frame {
   .gf-lang-switcher {
     padding: 2px !important;
     border-radius: 99px !important;
-    height: 32px !important;
+    height: 30px !important;
+    gap: 1px !important;
+  }
+  .gf-lang-switcher svg {
+    display: none !important;
   }
   .gf-lang-btn {
-    height: 28px !important;
-    padding: 0 8px !important;
-    font-size: 11px !important;
+    height: 26px !important;
+    padding: 0 6px !important;
+    font-size: 10.5px !important;
     border-radius: 99px !important;
   }
 }

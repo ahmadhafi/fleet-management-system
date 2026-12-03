@@ -9534,159 +9534,154 @@ export function App() {
 
       return (
         <section id="admin-expense-approval-center" className="gf-card-flat" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          {/* Clean Header */}
-          <div className="gf-no-print" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            <h2 className="type-section" style={{ margin: 0 }}>{t('Approval')}</h2>
+          {/* Clean Single-Row Header */}
+          <div className="gf-no-print" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'nowrap' }}>
+            <h2 className="type-section" style={{ margin: 0, fontSize: '17px', whiteSpace: 'nowrap' }}>{t('Approval')}</h2>
             {(adminExpenseViewTab === 'PETTY_CASH' || adminExpenseViewTab === 'REIMBURSEMENT') && (
               <button
                 type="button"
                 className="gf-btn gf-btn-secondary gf-btn-sm pressable"
-                style={{ minHeight: '32px', padding: '0 10px', fontSize: '12px', fontWeight: 700 }}
+                style={{ minHeight: '32px', padding: '0 10px', fontSize: '12px', fontWeight: 700, whiteSpace: 'nowrap', flexShrink: 0 }}
                 onClick={() => setShowAdminManualExpenseForm((v) => !v)}
               >
-                <Plus size={14} /> {t('Add Entry')}
+                {showAdminManualExpenseForm ? <X size={14} /> : <Plus size={14} />}
+                <span>{showAdminManualExpenseForm ? t('Close') : t('Add Entry')}</span>
               </button>
             )}
           </div>
 
-          {/* 3-Column Quick Summary Strip */}
+          {/* Single Clean Segmented Pill Tab Bar (Zero Duplication, Zero Text Wrapping) */}
           <div
             className="gf-no-print"
+            role="tablist"
             style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
-              gap: '8px',
+              display: 'flex',
+              gap: '4px',
+              padding: '4px',
+              borderRadius: '12px',
+              background: 'var(--color-bg-subtle)',
+              border: '1px solid var(--color-border)',
+              overflowX: 'auto',
+              WebkitOverflowScrolling: 'touch',
             }}
           >
-            <button
-              type="button"
-              className="pressable"
-              onClick={() => setAdminExpenseViewTab('PETTY_CASH')}
-              style={{
-                textAlign: 'left',
-                padding: '10px 10px',
-                borderRadius: '10px',
-                border: adminExpenseViewTab === 'PETTY_CASH' ? '1.5px solid #0072de' : '1px solid var(--color-border)',
-                background: adminExpenseViewTab === 'PETTY_CASH' ? '#ebf5ff' : 'var(--color-bg-surface)',
+            {(() => {
+              const pillStyle = (active: boolean): React.CSSProperties => ({
+                flex: '1 0 auto',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '5px',
+                padding: '7px 10px',
+                borderRadius: '9px',
+                border: 'none',
                 cursor: 'pointer',
-                minWidth: 0,
-              }}
-            >
-              <div style={{ fontSize: '11px', fontWeight: 700, color: '#005bb5' }}>{t('Petty Cash')}</div>
-              <div className="mono" style={{ fontSize: '13.5px', fontWeight: 800, color: 'var(--color-text-primary)', marginTop: '2px', overflowWrap: 'break-word' }}>
-                {formatIdr(pendingPettyCashTotal)}
-              </div>
-              <div className="type-caption" style={{ fontSize: '10.5px', marginTop: '1px' }}>
-                {pendingPettyCashItems.length} {t('Pending')}
-              </div>
-            </button>
-
-            <button
-              type="button"
-              className="pressable"
-              onClick={() => setAdminExpenseViewTab('REIMBURSEMENT')}
-              style={{
-                textAlign: 'left',
-                padding: '10px 10px',
-                borderRadius: '10px',
-                border: adminExpenseViewTab === 'REIMBURSEMENT' ? '1.5px solid #0072de' : '1px solid var(--color-border)',
-                background: adminExpenseViewTab === 'REIMBURSEMENT' ? '#ebf5ff' : 'var(--color-bg-surface)',
-                cursor: 'pointer',
-                minWidth: 0,
-              }}
-            >
-              <div style={{ fontSize: '11px', fontWeight: 700, color: '#005bb5' }}>{t('Reimburse')}</div>
-              <div className="mono" style={{ fontSize: '13.5px', fontWeight: 800, color: 'var(--color-text-primary)', marginTop: '2px', overflowWrap: 'break-word' }}>
-                {formatIdr(pendingReimbTotal)}
-              </div>
-              <div className="type-caption" style={{ fontSize: '10.5px', marginTop: '1px' }}>
-                {actionReimbItems.length} {t('Pending')}
-              </div>
-            </button>
-
-            <button
-              type="button"
-              className="pressable"
-              onClick={() => setAdminExpenseViewTab('REPORT_SIGNOFF')}
-              style={{
-                textAlign: 'left',
-                padding: '10px 10px',
-                borderRadius: '10px',
-                border: adminExpenseViewTab === 'REPORT_SIGNOFF' ? '1.5px solid #0072de' : '1px solid var(--color-border)',
-                background: adminExpenseViewTab === 'REPORT_SIGNOFF' ? '#ebf5ff' : 'var(--color-bg-surface)',
-                cursor: 'pointer',
-                minWidth: 0,
-              }}
-            >
-              <div style={{ fontSize: '11px', fontWeight: 700, color: '#005bb5' }}>{t('Report Sign-Off')}</div>
-              <div className="mono" style={{ fontSize: '13.5px', fontWeight: 800, color: 'var(--color-text-primary)', marginTop: '2px' }}>
-                {reportApprovals.length}
-              </div>
-              <div className="type-caption" style={{ fontSize: '10.5px', marginTop: '1px' }}>
-                {pendingReportSignoffs.length} {t('Pending')}
-              </div>
-            </button>
+                whiteSpace: 'nowrap',
+                fontSize: '12px',
+                fontWeight: 700,
+                background: active ? '#0072de' : 'transparent',
+                color: active ? '#ffffff' : 'var(--color-text-secondary)',
+                boxShadow: active ? '0 2px 6px rgba(0, 114, 222, 0.25)' : 'none',
+                transition: 'all 140ms ease',
+              });
+              const badgeStyle = (active: boolean): React.CSSProperties => ({
+                fontSize: '10px',
+                fontWeight: 800,
+                minWidth: '18px',
+                height: '18px',
+                padding: '0 5px',
+                borderRadius: '9999px',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                background: active ? '#ffffff' : '#fef3c7',
+                color: active ? '#0072de' : '#92400e',
+              });
+              return (
+                <>
+                  <button
+                    id="admin-expenses-tab-petty-cash"
+                    type="button"
+                    role="tab"
+                    aria-selected={adminExpenseViewTab === 'PETTY_CASH'}
+                    className="pressable"
+                    onClick={() => setAdminExpenseViewTab('PETTY_CASH')}
+                    style={pillStyle(adminExpenseViewTab === 'PETTY_CASH')}
+                  >
+                    <span>Petty Cash</span>
+                    {pendingPettyCashItems.length > 0 && (
+                      <span style={badgeStyle(adminExpenseViewTab === 'PETTY_CASH')}>{pendingPettyCashItems.length}</span>
+                    )}
+                  </button>
+                  <button
+                    id="admin-expenses-tab-reimbursement"
+                    type="button"
+                    role="tab"
+                    aria-selected={adminExpenseViewTab === 'REIMBURSEMENT'}
+                    className="pressable"
+                    onClick={() => setAdminExpenseViewTab('REIMBURSEMENT')}
+                    style={pillStyle(adminExpenseViewTab === 'REIMBURSEMENT')}
+                  >
+                    <span>{t('Reimburse')}</span>
+                    {actionReimbItems.length > 0 && (
+                      <span style={badgeStyle(adminExpenseViewTab === 'REIMBURSEMENT')}>{actionReimbItems.length}</span>
+                    )}
+                  </button>
+                  <button
+                    id="admin-expenses-tab-report-signoff"
+                    type="button"
+                    role="tab"
+                    aria-selected={adminExpenseViewTab === 'REPORT_SIGNOFF'}
+                    className="pressable"
+                    onClick={() => setAdminExpenseViewTab('REPORT_SIGNOFF')}
+                    style={pillStyle(adminExpenseViewTab === 'REPORT_SIGNOFF')}
+                  >
+                    <span>{t('Report Sign-Off')}</span>
+                    {pendingReportSignoffs.length > 0 && (
+                      <span style={badgeStyle(adminExpenseViewTab === 'REPORT_SIGNOFF')}>{pendingReportSignoffs.length}</span>
+                    )}
+                  </button>
+                  <button
+                    id="admin-expenses-tab-report"
+                    type="button"
+                    role="tab"
+                    aria-selected={adminExpenseViewTab === 'REPORT'}
+                    className="pressable"
+                    onClick={() => setAdminExpenseViewTab('REPORT')}
+                    style={pillStyle(adminExpenseViewTab === 'REPORT')}
+                  >
+                    <span>Struk A4</span>
+                  </button>
+                </>
+              );
+            })()}
           </div>
 
-          {/* Separated Approval Tabs: Petty Cash | Reimbursement | Report Sign-Off | Receipt Report */}
-          <div className="gf-underline-tabs gf-no-print" role="tablist" style={{ overflowX: 'auto' }}>
-            <button
-              id="admin-expenses-tab-petty-cash"
-              type="button"
-              role="tab"
-              aria-selected={adminExpenseViewTab === 'PETTY_CASH'}
-              className={`gf-underline-tab ${adminExpenseViewTab === 'PETTY_CASH' ? 'is-active' : ''}`}
-              onClick={() => setAdminExpenseViewTab('PETTY_CASH')}
+          {/* Slim 1-Line Contextual Summary Strip */}
+          {(adminExpenseViewTab === 'PETTY_CASH' || adminExpenseViewTab === 'REIMBURSEMENT') && (
+            <div
+              className="gf-no-print"
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: '8px',
+                padding: '9px 12px',
+                borderRadius: '10px',
+                background: '#ebf5ff',
+                border: '1px solid #bfdbfe',
+              }}
             >
-              {t('Petty Cash')} ({pettyCashExpenses.length})
-              {pendingPettyCashItems.length > 0 && (
-                <span className="gf-badge gf-badge-amber" style={{ marginLeft: '5px', fontSize: '10px', padding: '1px 5px' }}>
-                  {pendingPettyCashItems.length}
-                </span>
-              )}
-            </button>
-            <button
-              id="admin-expenses-tab-reimbursement"
-              type="button"
-              role="tab"
-              aria-selected={adminExpenseViewTab === 'REIMBURSEMENT'}
-              className={`gf-underline-tab ${adminExpenseViewTab === 'REIMBURSEMENT' ? 'is-active' : ''}`}
-              onClick={() => setAdminExpenseViewTab('REIMBURSEMENT')}
-            >
-              {t('Reimbursement')} ({reimbursementExpenses.length})
-              {actionReimbItems.length > 0 && (
-                <span className="gf-badge gf-badge-amber" style={{ marginLeft: '5px', fontSize: '10px', padding: '1px 5px' }}>
-                  {actionReimbItems.length}
-                </span>
-              )}
-            </button>
-            <button
-              id="admin-expenses-tab-report-signoff"
-              type="button"
-              role="tab"
-              aria-selected={adminExpenseViewTab === 'REPORT_SIGNOFF'}
-              className={`gf-underline-tab ${adminExpenseViewTab === 'REPORT_SIGNOFF' ? 'is-active' : ''}`}
-              onClick={() => setAdminExpenseViewTab('REPORT_SIGNOFF')}
-            >
-              {t('Report Sign-Off')}
-              {pendingReportSignoffs.length > 0 && (
-                <span className="gf-badge gf-badge-amber" style={{ marginLeft: '5px', fontSize: '10px', padding: '1px 5px' }}>
-                  {pendingReportSignoffs.length}
-                </span>
-              )}
-            </button>
-            <button
-              id="admin-expenses-tab-report"
-              type="button"
-              role="tab"
-              aria-selected={adminExpenseViewTab === 'REPORT'}
-              className={`gf-underline-tab ${adminExpenseViewTab === 'REPORT' ? 'is-active' : ''}`}
-              onClick={() => setAdminExpenseViewTab('REPORT')}
-            >
-              <Printer size={14} style={{ verticalAlign: 'middle', marginRight: 4 }} />
-              {t('Receipt Report')}
-            </button>
-          </div>
+              <span style={{ fontSize: '12px', fontWeight: 700, color: '#005bb5' }}>
+                {adminExpenseViewTab === 'PETTY_CASH'
+                  ? `${pendingPettyCashItems.length} ${t('Pending')}`
+                  : `${actionReimbItems.length} ${t('Pending')}`}
+              </span>
+              <span className="mono" style={{ fontSize: '14px', fontWeight: 800, color: '#0f172a' }}>
+                {formatIdr(adminExpenseViewTab === 'PETTY_CASH' ? pendingPettyCashTotal : pendingReimbTotal)}
+              </span>
+            </div>
+          )}
 
           {/* Collapsible Manual Entry Form */}
           {showAdminManualExpenseForm && (adminExpenseViewTab === 'PETTY_CASH' || adminExpenseViewTab === 'REIMBURSEMENT') && (
@@ -9714,18 +9709,17 @@ export function App() {
                 }
               }}
               style={{
-                display: 'flex',
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
                 gap: '8px',
-                flexWrap: 'wrap',
-                padding: '10px',
-                borderRadius: '10px',
+                padding: '12px',
+                borderRadius: '12px',
                 background: 'var(--color-bg-subtle)',
                 border: '1px solid var(--color-border)',
               }}
             >
               <select
                 className="gf-select"
-                style={{ flex: '1 1 150px' }}
                 value={expForm.vehicle_id}
                 onChange={(e) => {
                   const nextVid = Number(e.target.value);
@@ -9745,7 +9739,7 @@ export function App() {
                   </option>
                 ))}
               </select>
-              <select className="gf-select" style={{ flex: '1 1 160px' }} value={expForm.category} onChange={(e) => setExpForm({ ...expForm, category: e.target.value })}>
+              <select className="gf-select" value={expForm.category} onChange={(e) => setExpForm({ ...expForm, category: e.target.value })}>
                 <option value="Parking">1. {t('Parking Receipts')}</option>
                 <option value="Toll">2. {t('Toll Receipts')}</option>
                 <option value="Gas">3. {t('Fuel / Gasoline Receipts')}</option>
@@ -9753,9 +9747,16 @@ export function App() {
                 <option value="Car Care">5. {t('Car Care Receipts')}</option>
                 <option value="Maintenance">6. {t('Vehicle Service & Maintenance Receipts')}</option>
               </select>
-              <input type="number" step="0.01" className="gf-input" required placeholder="Amount (Rp)" style={{ flex: '1 1 120px' }} value={expForm.amount} onChange={(e) => setExpForm({ ...expForm, amount: e.target.value })} />
-              <input type="text" className="gf-input" placeholder={t('Notes (Optional)')} style={{ flex: '1 1 180px' }} value={expForm.description} onChange={(e) => setExpForm({ ...expForm, description: e.target.value })} />
-              <button type="submit" className="gf-btn gf-btn-primary" disabled={vehicles.length === 0}>{t('Submit')}</button>
+              <input type="number" step="0.01" className="gf-input" required placeholder="Amount (Rp)" value={expForm.amount} onChange={(e) => setExpForm({ ...expForm, amount: e.target.value })} />
+              <input type="text" className="gf-input" placeholder={t('Notes (Optional)')} value={expForm.description} onChange={(e) => setExpForm({ ...expForm, description: e.target.value })} />
+              <button
+                type="submit"
+                className="gf-btn gf-btn-primary pressable"
+                style={{ gridColumn: '1 / -1', width: '100%', minHeight: '40px' }}
+                disabled={vehicles.length === 0}
+              >
+                {t('Submit')}
+              </button>
             </form>
           )}
 
