@@ -11012,7 +11012,7 @@ export function App() {
                           <option key={v.id} value={v.id}>{v.registration_plate} ({v.energy_type})</option>
                         ))}
                       </select>
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '8px' }}>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '8px' }}>
                         <input type="number" step="0.1" className="gf-input" required placeholder="Litres" value={fuelForm.litres} onChange={(e) => setFuelForm({ ...fuelForm, litres: e.target.value })} />
                         <input type="number" step="0.01" className="gf-input" required placeholder="Cost" value={fuelForm.cost} onChange={(e) => setFuelForm({ ...fuelForm, cost: e.target.value })} />
                         <input type="number" className="gf-input" required placeholder="Odo km" value={fuelForm.odometer_km} onChange={(e) => setFuelForm({ ...fuelForm, odometer_km: e.target.value })} />
@@ -11063,7 +11063,7 @@ export function App() {
                           <option key={v.id} value={v.id}>{v.registration_plate} ({v.energy_type})</option>
                         ))}
                       </select>
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '8px' }}>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '8px' }}>
                         <input type="number" step="0.1" className="gf-input" required placeholder="kWh" value={evForm.kwh_added} onChange={(e) => setEvForm({ ...evForm, kwh_added: e.target.value })} />
                         <input type="number" className="gf-input" required placeholder="Start %" value={evForm.battery_start_pct} onChange={(e) => setEvForm({ ...evForm, battery_start_pct: e.target.value })} />
                         <input type="number" className="gf-input" required placeholder="End %" value={evForm.battery_end_pct} onChange={(e) => setEvForm({ ...evForm, battery_end_pct: e.target.value })} />
@@ -12527,17 +12527,17 @@ export function App() {
             }, 0);
 
             return (
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '8px', width: '100%' }}>
                 <div className="gf-driver-triplog-stat-card">
-                  <span style={{ fontSize: '11px', color: 'var(--color-text-secondary)', fontWeight: 700 }}>{t('Trips Completed')}</span>
+                  <span style={{ fontSize: '10.5px', lineHeight: 1.25, color: 'var(--color-text-secondary)', fontWeight: 700, overflowWrap: 'break-word' }}>{t('Trips Completed')}</span>
                   <span style={{ fontSize: '17px', fontWeight: 800 }}>{todayCompletedTrips.length}</span>
                 </div>
                 <div className="gf-driver-triplog-stat-card">
-                  <span style={{ fontSize: '11px', color: 'var(--color-text-secondary)', fontWeight: 700 }}>{t('Total Driving Time')}</span>
+                  <span style={{ fontSize: '10.5px', lineHeight: 1.25, color: 'var(--color-text-secondary)', fontWeight: 700, overflowWrap: 'break-word' }}>{t('Total Driving Time')}</span>
                   <span style={{ fontSize: '15px', fontWeight: 800 }}>{formatDurationHuman(todayDrivingMinutes, lang)}</span>
                 </div>
                 <div className="gf-driver-triplog-stat-card">
-                  <span style={{ fontSize: '11px', color: 'var(--color-text-secondary)', fontWeight: 700 }}>{t('Total Distance')}</span>
+                  <span style={{ fontSize: '10.5px', lineHeight: 1.25, color: 'var(--color-text-secondary)', fontWeight: 700, overflowWrap: 'break-word' }}>{t('Total Distance')}</span>
                   <span style={{ fontSize: '16px', fontWeight: 800 }}>{todayDistanceKm} km</span>
                 </div>
               </div>
@@ -13470,27 +13470,27 @@ export function App() {
             </div>
 
             {/* Metrics: Trips Completed, Total In-Service Driving Time, Total Distance */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '10px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '8px', width: '100%' }}>
               <div className="gf-driver-triplog-stat-card">
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#0072de' }}>
-                  <Car size={16} />
-                  <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--color-text-secondary)' }}>{t('Trips Completed')}</span>
+                <div style={{ display: 'flex', alignItems: 'flex-start', gap: '5px', color: '#0072de', minWidth: 0 }}>
+                  <Car size={14} style={{ flexShrink: 0, marginTop: '1px' }} />
+                  <span style={{ fontSize: '10.5px', lineHeight: 1.25, fontWeight: 700, color: 'var(--color-text-secondary)', minWidth: 0, overflowWrap: 'break-word' }}>{t('Trips Completed')}</span>
                 </div>
-                <div style={{ fontSize: '18px', fontWeight: 800, marginTop: '2px' }}>{driverCompletedTrips.length}</div>
+                <div style={{ fontSize: '17px', fontWeight: 800, lineHeight: 1.2 }}>{driverCompletedTrips.length}</div>
               </div>
               <div className="gf-driver-triplog-stat-card">
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#0072de' }}>
-                  <Clock size={16} />
-                  <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--color-text-secondary)' }}>{t('Total Driving Time')}</span>
+                <div style={{ display: 'flex', alignItems: 'flex-start', gap: '5px', color: '#0072de', minWidth: 0 }}>
+                  <Clock size={14} style={{ flexShrink: 0, marginTop: '1px' }} />
+                  <span style={{ fontSize: '10.5px', lineHeight: 1.25, fontWeight: 700, color: 'var(--color-text-secondary)', minWidth: 0, overflowWrap: 'break-word' }}>{t('Total Driving Time')}</span>
                 </div>
-                <div style={{ fontSize: '15px', fontWeight: 800, marginTop: '2px' }}>{formattedTotalTime}</div>
+                <div style={{ fontSize: '15px', fontWeight: 800, lineHeight: 1.2 }}>{formattedTotalTime}</div>
               </div>
               <div className="gf-driver-triplog-stat-card">
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#0072de' }}>
-                  <Navigation size={16} />
-                  <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--color-text-secondary)' }}>{t('Total Distance')}</span>
+                <div style={{ display: 'flex', alignItems: 'flex-start', gap: '5px', color: '#0072de', minWidth: 0 }}>
+                  <Navigation size={14} style={{ flexShrink: 0, marginTop: '1px' }} />
+                  <span style={{ fontSize: '10.5px', lineHeight: 1.25, fontWeight: 700, color: 'var(--color-text-secondary)', minWidth: 0, overflowWrap: 'break-word' }}>{t('Total Distance')}</span>
                 </div>
-                <div style={{ fontSize: '17px', fontWeight: 800, marginTop: '2px' }}>{totalDistanceKm} km</div>
+                <div style={{ fontSize: '16px', fontWeight: 800, lineHeight: 1.2 }}>{totalDistanceKm} km</div>
               </div>
             </div>
 

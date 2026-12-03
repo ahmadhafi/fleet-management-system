@@ -502,7 +502,7 @@ export const TRANSLATION_ITEMS: TranslationItem[] = [
   { en: 'Status updated to Offline', id: 'Status berubah ke Offline', ko: '오프라인 상태로 전환되었습니다' },
   { en: 'Online', id: 'Online', ko: '온라인' },
   { en: 'Offline', id: 'Offline', ko: '오프라인' },
-  { en: 'Reimbursements', id: 'Reimbursements', ko: '경비 청구' },
+  { en: 'Reimbursements', id: 'Klaim Biaya', ko: '경비 청구' },
   { en: 'Driver Reimbursements', id: 'Klaim Biaya Driver', ko: '기사 경비 청구' },
   { en: 'Upload Parking, Gas, EV Charging, and Toll receipts', id: 'Unggah struk Parkir, BBM, Pengisian EV, dan Tol', ko: '주차, 주유, EV 충전, 통행료 영수증을 업로드하세요' },
   { en: 'No reimbursement claims submitted yet.', id: 'Belum ada pengajuan klaim biaya.', ko: '아직 제출된 경비 청구가 없습니다.' },
