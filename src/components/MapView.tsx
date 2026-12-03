@@ -545,20 +545,63 @@ export const MapView: React.FC<MapViewProps> = ({
     baseTileLayerRef.current = attachManagedTileLayer(activeLayer, map);
   }, [activeLayer]);
 
-  // Automatically fly to the user's detected GPS location the first time it arrives,
-  // and continuously follow the driver's live GPS while driving a trip
+  const lastManualDragMsRef = useRef<number>(0);
+
+  // Track manual map drags so auto-follow respects the user temporarily inspecting another area
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    if (!map) return;
+    const onDragStart = () => {
+      lastManualDragMsRef.current = Date.now();
+    };
+    map.on('dragstart', onDragStart);
+    return () => {
+      map.off('dragstart', onDragStart);
+    };
+  }, []);
+
+  // Automatically center on first GPS fix, and in Driver mode automatically follow & slightly zoom out
+  // whenever the driver approaches or passes the edge of the phone viewport so road direction ahead stays visible
   useEffect(() => {
     const map = mapInstanceRef.current;
     if (!map || !myCoords || !Number.isFinite(myCoords.lat) || !Number.isFinite(myCoords.lon)) return;
     if (!hasCenteredOnMyCoordsRef.current) {
       hasCenteredOnMyCoordsRef.current = true;
-      map.setView([myCoords.lat, myCoords.lon], 15, { animate: true });
+      map.setView([myCoords.lat, myCoords.lon], driverMapMode ? 15 : 15, { animate: true });
       return;
     }
-    if (followDriver || driverTripInProgress) {
-      map.panTo([myCoords.lat, myCoords.lon], { animate: true, duration: 0.65 });
+
+    const shouldFollow = driverMapMode || followDriver || driverTripInProgress;
+    if (!shouldFollow) return;
+
+    // Pause auto-follow briefly if driver manually dragged the map to inspect another area
+    if (Date.now() - lastManualDragMsRef.current < 10_000) return;
+
+    const size = map.getSize();
+    const pt = map.latLngToContainerPoint([myCoords.lat, myCoords.lon]);
+    const marginX = size.x * 0.22;
+    const marginTop = size.y * 0.22;
+    const marginBottom = size.y * 0.24;
+    const nearOrPastEdge =
+      size.x > 0 &&
+      size.y > 0 &&
+      (pt.x < marginX || pt.x > size.x - marginX || pt.y < marginTop || pt.y > size.y - marginBottom);
+
+    const curZoom = map.getZoom();
+    if (nearOrPastEdge) {
+      // Driver reached/crossed viewport edge: smoothly re-center and slightly zoom out (e.g. 15/16 -> 14)
+      // so the driver can clearly see the road & direction ahead
+      const targetZoom = curZoom >= 15 ? 14 : curZoom;
+      map.setView([myCoords.lat, myCoords.lon], targetZoom, { animate: true, duration: 0.75 });
+    } else if (driverTripInProgress) {
+      const targetZoom = curZoom > 15 ? 14 : curZoom;
+      if (targetZoom !== curZoom) {
+        map.setView([myCoords.lat, myCoords.lon], targetZoom, { animate: true, duration: 0.65 });
+      } else {
+        map.panTo([myCoords.lat, myCoords.lon], { animate: true, duration: 0.65 });
+      }
     }
-  }, [myCoords, followDriver, driverTripInProgress]);
+  }, [myCoords, driverMapMode, followDriver, driverTripInProgress]);
 
   // Smoothly follow assigned driver's live GPS for passengers during IN_TRIP
   useEffect(() => {

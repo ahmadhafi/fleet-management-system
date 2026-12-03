@@ -17978,7 +17978,7 @@ export function App() {
                   driverOnline={isDriverOnline}
                   driverAvatarUrl={user?.photo_url || getDriverAvatarDataUri(user?.nickname || 'Driver')}
                   driverTripInProgress={isDriverDispatchMap && driverTripInProgress}
-                  followDriver={isDriverDispatchMap && driverTripInProgress}
+                  followDriver={isDriverDispatchMap && (driverTripInProgress || isDriverOnline)}
                   onOpenNavigationApps={
                     isDriverDispatchMap && activeDriverDispatch && !driverDispatchDrawerOpen
                       ? () =>

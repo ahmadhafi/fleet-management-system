@@ -4281,13 +4281,14 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         expect(appTsx).toContain('driver-view-route-btn-');
         expect(appTsx).toContain('driver-navigate-btn-');
 
-        // 2. Continuous live GPS watchPosition & in-app moving driver avatar with camera follow
+        // 2. Continuous live GPS watchPosition & in-app moving driver avatar with edge-triggered camera follow + slight zoom-out
         expect(appTsx).toContain('navigator.geolocation.watchPosition');
         expect(appTsx).toContain('driverTripInProgress={isDriverDispatchMap && driverTripInProgress}');
-        expect(appTsx).toContain('followDriver={isDriverDispatchMap && driverTripInProgress}');
+        expect(appTsx).toContain('followDriver={isDriverDispatchMap && (driverTripInProgress || isDriverOnline)}');
         expect(mapViewTsx).toContain('gf-live-driver-avatar-badge');
         expect(mapViewTsx).toContain('id="driver-map-route-bar"');
-        expect(mapViewTsx).toContain('map.panTo([myCoords.lat, myCoords.lon]');
+        expect(mapViewTsx).toContain('nearOrPastEdge');
+        expect(mapViewTsx).toContain('latLngToContainerPoint');
 
         // 3. Complete EN -> ID & KO translation coverage including composite Label: Value and dynamic odometer strings
         const samples = [
