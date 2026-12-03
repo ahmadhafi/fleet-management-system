@@ -166,11 +166,12 @@ export function checkDriverConflict(
   const activeAssignments = db
     .prepare(
       `SELECT a.id, a.trip_request_id, a.booking_id, a.effective_start, a.effective_end,
-              tr.status as trip_status, b.status as booking_status
+              tr.status as trip_status, tr.commute_type, b.status as booking_status
        FROM assignments a
        LEFT JOIN trip_requests tr ON tr.id = a.trip_request_id
        LEFT JOIN bookings b ON b.id = a.booking_id
-       WHERE a.driver_profile_id = ? AND a.is_current = 1`
+       WHERE a.driver_profile_id = ? AND a.is_current = 1
+         AND (tr.commute_type IS NULL OR tr.commute_type = '')`
     )
     .all(driverProfileId) as Array<{
     id: number;

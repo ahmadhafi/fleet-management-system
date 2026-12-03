@@ -847,6 +847,29 @@ export function App() {
   const [showDriverExpenseModal, setShowDriverExpenseModal] = useState<boolean>(false);
   const [driverPettyCashBalance, setDriverPettyCashBalance] = useState<number>(500000);
   const [adminExpenseViewTab, setAdminExpenseViewTab] = useState<'LIST' | 'REPORT'>('LIST');
+  // Driver Smart Commute (Home <-> Samsung Factory SEIN-P) & Home Base State
+  const [driverCommuteInfo, setDriverCommuteInfo] = useState<{
+    driver: any;
+    factory: any;
+    activeCommute: any;
+    todayCommuteIn: any;
+    todayCommuteOut: any;
+    tollInLogged: boolean;
+    tollOutLogged: boolean;
+  } | null>(null);
+  const [commuteActionLoading, setCommuteActionLoading] = useState<boolean>(false);
+  const [homeModalTarget, setHomeModalTarget] = useState<{
+    driverId?: number;
+    driverName?: string;
+    home_address: string;
+    home_lat: string;
+    home_lon: string;
+    home_verified: boolean;
+    isAdminEdit?: boolean;
+  } | null>(null);
+  const [homeSearchQuery, setHomeSearchQuery] = useState<string>('');
+  const [homeSearchResults, setHomeSearchResults] = useState<GeoPlace[]>([]);
+  const [homeSearchLoading, setHomeSearchLoading] = useState<boolean>(false);
   const driverReceiptInputRef = useRef<HTMLInputElement | null>(null);
   const [showPreBookingConfirmModal, setShowPreBookingConfirmModal] = useState<boolean>(false);
   const [driverExpenseForm, setDriverExpenseForm] = useState({
@@ -1096,9 +1119,22 @@ export function App() {
       }
 
       if (['DRV', 'ADM', 'FM'].includes(currentUser.role)) {
-        const dspRes = await apiRequest('/api/driver/dispatches');
+        const [dspRes, commuteRes] = await Promise.all([
+          apiRequest('/api/driver/dispatches'),
+          currentUser.role === 'DRV'
+            ? apiRequest('/api/driver/commute/today').catch(() => null)
+            : Promise.resolve(null),
+        ]);
         const loadedDispatches = dspRes.dispatches || [];
         setDispatches(loadedDispatches);
+        if (commuteRes) {
+          setDriverCommuteInfo(commuteRes);
+          const cStatus = String(commuteRes?.driver?.commute_status || '').toUpperCase();
+          if (['COMMUTING_TO_FACTORY', 'AT_FACTORY_ONLINE', 'COMMUTING_TO_HOME'].includes(cStatus)) {
+            setGpsNoticeAccepted(true);
+            setGpsReportingActive(true);
+          }
+        }
         if (currentUser.role === 'DRV' && loadedDispatches.length > 0 && loadedDispatches[0].vehicle_id) {
           setDriverExpenseForm((prev) => ({ ...prev, vehicle_id: prev.vehicle_id || loadedDispatches[0].vehicle_id }));
         }
@@ -1115,8 +1151,14 @@ export function App() {
       setEvRecords(evRes.evRecords || []);
       setMaintenanceRecords(mntRes.maintenanceRecords || []);
       setExpenses(expRes.expenses || []);
-      if (typeof expRes.driverPettyCashBalance === 'number') {
-        setDriverPettyCashBalance(expRes.driverPettyCashBalance);
+      const serverPettyCash =
+        typeof expRes.petty_cash_balance === 'number'
+          ? expRes.petty_cash_balance
+          : typeof expRes.driverPettyCashBalance === 'number'
+          ? expRes.driverPettyCashBalance
+          : null;
+      if (serverPettyCash !== null) {
+        setDriverPettyCashBalance(serverPettyCash);
       }
       setDocuments(docRes.documents || []);
 
@@ -1772,6 +1814,133 @@ export function App() {
   }, [user, dispatches, driverSelectedTripId]);
 
   const driverTripInProgress = Boolean(activeDriverDispatch && activeDriverDispatch.trip_status === 'IN_PROGRESS');
+
+  const getCurrentGpsCoordsQuick = useCallback((): Promise<{ lat: number; lon: number } | null> => {
+    if (myCoords && Number.isFinite(myCoords.lat) && Number.isFinite(myCoords.lon)) {
+      return Promise.resolve({ lat: myCoords.lat, lon: myCoords.lon });
+    }
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      return Promise.resolve(null);
+    }
+    return new Promise((resolve) => {
+      const timer = window.setTimeout(() => resolve(null), 2500);
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          window.clearTimeout(timer);
+          resolve({ lat: Number(pos.coords.latitude), lon: Number(pos.coords.longitude) });
+        },
+        () => {
+          window.clearTimeout(timer);
+          resolve(null);
+        },
+        { enableHighAccuracy: true, timeout: 2200, maximumAge: 10000 }
+      );
+    });
+  }, [myCoords]);
+
+  const openCommuteTollModal = useCallback((commuteTrip: any) => {
+    if (!commuteTrip) return;
+    const isToFactory = commuteTrip.commute_type === 'COMMUTE_TO_FACTORY';
+    setDriverExpenseForm({
+      vehicle_id: Number(commuteTrip.vehicle_id || 0),
+      trip_request_id: Number(commuteTrip.id || commuteTrip.trip_request_id || 0),
+      category: 'Toll',
+      payment_source: 'PETTY_CASH',
+      no_receipt: false,
+      scan_mode: true,
+      amount: '',
+      description: isToFactory ? 'Tol Berangkat (Home → SEIN-P)' : 'Tol Pulang (SEIN-P → Home)',
+      receipt_name: '',
+      receipt_base64: '',
+      receipt_data_url: '',
+      receipt_mime_type: '',
+      receipt_size_bytes: 0,
+    });
+    setShowDriverExpenseModal(true);
+  }, []);
+
+  const handleStartDriverCommute = useCallback(
+    async (direction: 'TO_FACTORY' | 'TO_HOME') => {
+      if (commuteActionLoading) return;
+      setCommuteActionLoading(true);
+      try {
+        const coords = await getCurrentGpsCoordsQuick();
+        setGpsNoticeAccepted(true);
+        setGpsReportingActive(true);
+        try {
+          await sendDriverLocationReport('GRANTED');
+        } catch {}
+        const res = await apiRequest('/api/driver/commute/start', {
+          method: 'POST',
+          body: JSON.stringify({
+            direction,
+            lat: coords?.lat,
+            lon: coords?.lon,
+          }),
+        });
+        if (res?.commute?.id) {
+          setDriverSelectedTripId(Number(res.commute.id));
+        }
+        await loadAllData(user);
+        setStatusBanner({
+          type: 'success',
+          text:
+            direction === 'TO_FACTORY'
+              ? t('Online! Commute to Samsung Factory (SEIN-P) started — route is live on your map.')
+              : t('Go Home commute started — route to your registered Home is live on your map.'),
+        });
+      } catch (err: any) {
+        setStatusBanner({ type: 'danger', text: err.message });
+      } finally {
+        setCommuteActionLoading(false);
+      }
+    },
+    [commuteActionLoading, getCurrentGpsCoordsQuick, sendDriverLocationReport, loadAllData, user, t]
+  );
+
+  const handleConfirmCommuteArrival = useCallback(
+    async (commuteTrip: any) => {
+      if (!commuteTrip || commuteActionLoading) return;
+      setCommuteActionLoading(true);
+      try {
+        const coords = await getCurrentGpsCoordsQuick();
+        const tid = Number(commuteTrip.id || commuteTrip.trip_request_id);
+        const res = await apiRequest(`/api/driver/commute/${tid}/confirm-arrival`, {
+          method: 'POST',
+          body: JSON.stringify({
+            lat: coords?.lat,
+            lon: coords?.lon,
+          }),
+        });
+        const isToFactory = commuteTrip.commute_type === 'COMMUTE_TO_FACTORY';
+        if (isToFactory) {
+          setGpsNoticeAccepted(true);
+          setGpsReportingActive(true);
+        } else {
+          setGpsReportingActive(false);
+          setGpsNoticeAccepted(false);
+        }
+        setDriverSelectedTripId(null);
+        await loadAllData(user);
+        const timeStr = res?.arrival_time
+          ? new Date(res.arrival_time).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
+          : '';
+        setStatusBanner({
+          type: 'success',
+          text: isToFactory
+            ? `${t('Arrived at Samsung Factory (SEIN-P)')}${timeStr ? ` (${timeStr})` : ''} • ${res?.gps_verification_note || ''}`
+            : `${t('Arrived at Home & Offline')}${timeStr ? ` (${timeStr})` : ''} • ${res?.gps_verification_note || ''}`,
+        });
+        // Immediately offer flexible 1-tap Toll Receipt Scan (driver can cancel if non-toll route)
+        openCommuteTollModal(res?.commute || commuteTrip);
+      } catch (err: any) {
+        setStatusBanner({ type: 'danger', text: err.message });
+      } finally {
+        setCommuteActionLoading(false);
+      }
+    },
+    [commuteActionLoading, getCurrentGpsCoordsQuick, loadAllData, user, t, openCommuteTollModal]
+  );
 
   // Continuous live GPS watchPosition so the driver's in-app avatar smoothly follows where they go during a trip
   useEffect(() => {
@@ -6506,6 +6675,265 @@ export function App() {
         );
       })()}
 
+      {/* Driver Home Base Location Registration & Admin/FM Verification Modal */}
+      {homeModalTarget && (
+        <div className="gf-modal-backdrop" role="dialog" aria-modal="true" aria-label="Register Driver Home Location">
+          <div className="gf-modal-card" style={{ maxHeight: '90vh', overflowY: 'auto' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+              <div>
+                <h3 className="type-title">{t('Driver Home Location')}</h3>
+                <p className="type-caption">
+                  {homeModalTarget.driverName
+                    ? `${t('Driver')}: ${homeModalTarget.driverName}`
+                    : t('Used for Home ↔ Samsung Factory (SEIN-P) Commute Routing & Toll GPS Verification')}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="gf-btn gf-btn-ghost"
+                onClick={() => {
+                  setHomeModalTarget(null);
+                  setHomeSearchQuery('');
+                  setHomeSearchResults([]);
+                }}
+              >
+                {t('Cancel')}
+              </button>
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!homeModalTarget.home_address.trim() || !homeModalTarget.home_lat || !homeModalTarget.home_lon) {
+                  setStatusBanner({
+                    type: 'danger',
+                    text: t('Please select a home address from search or tap Use Current GPS Location.'),
+                  });
+                  return;
+                }
+                try {
+                  await apiRequest('/api/driver/home-location', {
+                    method: 'PATCH',
+                    body: JSON.stringify({
+                      driver_id: homeModalTarget.driverId,
+                      home_address: homeModalTarget.home_address.trim(),
+                      home_lat: Number(homeModalTarget.home_lat),
+                      home_lon: Number(homeModalTarget.home_lon),
+                      home_verified: homeModalTarget.isAdminEdit ? homeModalTarget.home_verified : undefined,
+                    }),
+                  });
+                  setHomeModalTarget(null);
+                  setHomeSearchQuery('');
+                  setHomeSearchResults([]);
+                  setStatusBanner({
+                    type: 'success',
+                    text: homeModalTarget.isAdminEdit
+                      ? t('Driver Home Location saved & verified!')
+                      : t('Home Location saved! Ready for Home ↔ Samsung Factory commute routing.'),
+                  });
+                  await loadAllData(user);
+                } catch (err: any) {
+                  setStatusBanner({ type: 'danger', text: err.message });
+                }
+              }}
+              style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}
+            >
+              {/* 1-Tap Use Current GPS Location */}
+              <button
+                id="btn-driver-home-use-gps"
+                type="button"
+                className="gf-btn gf-btn-secondary gf-btn-full pressable"
+                onClick={async () => {
+                  const coords = await getCurrentGpsCoordsQuick();
+                  if (!coords) {
+                    setStatusBanner({ type: 'danger', text: t('Unable to read GPS location. Please allow GPS or search address below.') });
+                    return;
+                  }
+                  let resolvedAddress = homeModalTarget.home_address;
+                  try {
+                    const rev = await apiRequest(`/api/geocode/reverse?lat=${coords.lat}&lon=${coords.lon}`);
+                    if (rev?.place?.display_name || rev?.address) {
+                      resolvedAddress = String(rev.place?.display_name || rev.address);
+                    }
+                  } catch {}
+                  setHomeModalTarget((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          home_address: resolvedAddress || `Rumah (${coords.lat.toFixed(5)}, ${coords.lon.toFixed(5)})`,
+                          home_lat: String(coords.lat.toFixed(6)),
+                          home_lon: String(coords.lon.toFixed(6)),
+                        }
+                      : null
+                  );
+                }}
+              >
+                <LocateFixed size={15} /> {t('Use Current GPS Location (At Home)')}
+              </button>
+
+              {/* Search Address / Area */}
+              <div>
+                <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
+                  {t('Search Home Address / Area')}
+                </label>
+                <div style={{ display: 'flex', gap: '6px' }}>
+                  <input
+                    id="input-driver-home-search"
+                    type="text"
+                    className="gf-input"
+                    placeholder={t('e.g. Perumahan Bekasi Barat, Cikarang Selatan, Karawang')}
+                    value={homeSearchQuery}
+                    onChange={(e) => setHomeSearchQuery(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="gf-btn gf-btn-primary"
+                    disabled={homeSearchLoading || homeSearchQuery.trim().length < 2}
+                    onClick={async () => {
+                      setHomeSearchLoading(true);
+                      try {
+                        const res = await apiRequest(`/api/geocode/search?q=${encodeURIComponent(homeSearchQuery.trim())}`);
+                        setHomeSearchResults(res.results || []);
+                      } catch {
+                        setHomeSearchResults([]);
+                      } finally {
+                        setHomeSearchLoading(false);
+                      }
+                    }}
+                  >
+                    <Search size={14} />
+                  </button>
+                </div>
+                {homeSearchResults.length > 0 && (
+                  <div
+                    style={{
+                      marginTop: '6px',
+                      maxHeight: '150px',
+                      overflowY: 'auto',
+                      border: '1px solid var(--color-border)',
+                      borderRadius: '10px',
+                      background: 'var(--color-bg-surface)',
+                    }}
+                  >
+                    {homeSearchResults.map((place, idx) => (
+                      <button
+                        key={`${place.lat}-${place.lon}-${idx}`}
+                        type="button"
+                        onClick={() => {
+                          setHomeModalTarget((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  home_address: place.address || place.name,
+                                  home_lat: String(Number(place.lat).toFixed(6)),
+                                  home_lon: String(Number(place.lon).toFixed(6)),
+                                }
+                              : null
+                          );
+                          setHomeSearchResults([]);
+                        }}
+                        style={{
+                          width: '100%',
+                          textAlign: 'left',
+                          padding: '8px 10px',
+                          border: 'none',
+                          borderBottom: '1px solid var(--color-divider)',
+                          background: 'transparent',
+                          cursor: 'pointer',
+                          fontSize: '12px',
+                          color: 'var(--color-text-primary)',
+                        }}
+                      >
+                        <div style={{ fontWeight: 700 }}>{place.name}</div>
+                        <div className="type-caption" style={{ fontSize: '11px' }}>{place.address || place.name}</div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Confirmed Address & Coordinates */}
+              <div>
+                <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
+                  {t('Registered Home Address')} *
+                </label>
+                <input
+                  id="input-driver-home-address"
+                  type="text"
+                  className="gf-input"
+                  required
+                  placeholder={t('Full home address')}
+                  value={homeModalTarget.home_address}
+                  onChange={(e) => setHomeModalTarget({ ...homeModalTarget, home_address: e.target.value })}
+                />
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '8px' }}>
+                <div>
+                  <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
+                    Latitude *
+                  </label>
+                  <input
+                    id="input-driver-home-lat"
+                    type="number"
+                    step="any"
+                    className="gf-input mono"
+                    required
+                    placeholder="-6.240000"
+                    value={homeModalTarget.home_lat}
+                    onChange={(e) => setHomeModalTarget({ ...homeModalTarget, home_lat: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
+                    Longitude *
+                  </label>
+                  <input
+                    id="input-driver-home-lon"
+                    type="number"
+                    step="any"
+                    className="gf-input mono"
+                    required
+                    placeholder="107.010000"
+                    value={homeModalTarget.home_lon}
+                    onChange={(e) => setHomeModalTarget({ ...homeModalTarget, home_lon: e.target.value })}
+                  />
+                </div>
+              </div>
+
+              {homeModalTarget.isAdminEdit && (
+                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', fontWeight: 700, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={homeModalTarget.home_verified}
+                    onChange={(e) => setHomeModalTarget({ ...homeModalTarget, home_verified: e.target.checked })}
+                  />
+                  <span>{t('Verified by Admin / Fleet Manager')}</span>
+                </label>
+              )}
+
+              <div style={{ display: 'flex', gap: '8px', marginTop: '4px' }}>
+                <button
+                  type="button"
+                  className="gf-btn gf-btn-secondary"
+                  style={{ flex: 1 }}
+                  onClick={() => {
+                    setHomeModalTarget(null);
+                    setHomeSearchQuery('');
+                    setHomeSearchResults([]);
+                  }}
+                >
+                  {t('Cancel')}
+                </button>
+                <button id="btn-save-driver-home" type="submit" className="gf-btn gf-btn-primary" style={{ flex: 1 }}>
+                  {t('Save Home Location')}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* Requirement #12: Pre-Booking Confirmation Modal (Default +2h Advance Schedule & Urgent Change Reminder) */}
       {showPreBookingConfirmModal && selectedVehicle && (() => {
         const startMs = new Date(bookStart).getTime();
@@ -11160,7 +11588,22 @@ export function App() {
                                       ))}
                                     </select>
                                   </td>
-                                  <td className="mono">{d.licence_number} (Class {d.licence_class})</td>
+                                  <td className="mono">
+                                    <div>{d.licence_number} (Class {d.licence_class})</div>
+                                    <div style={{ fontSize: '11px', marginTop: '3px', color: 'var(--color-text-secondary)', fontFamily: 'inherit' }}>
+                                      {d.home_address ? (
+                                        <>
+                                          <MapPin size={11} style={{ verticalAlign: 'middle', marginRight: 3, color: '#0072de' }} />
+                                          <span style={{ fontWeight: 700, color: 'var(--color-text-primary)' }}>{d.home_address}</span>{' '}
+                                          <span style={{ fontSize: '10px', fontWeight: 800, color: Number(d.home_verified) === 1 ? '#005bb5' : '#b45309' }}>
+                                            ({Number(d.home_verified) === 1 ? t('Verified') : t('Unverified')})
+                                          </span>
+                                        </>
+                                      ) : (
+                                        <span style={{ color: '#b45309' }}>{t('Home not registered')}</span>
+                                      )}
+                                    </div>
+                                  </td>
                                   <td>
                                     <div className="mono" style={{ fontWeight: 800, color: '#0072de' }}>
                                       {formatIdr(d.petty_cash_balance ?? 500000)}
@@ -11185,7 +11628,20 @@ export function App() {
                                       + Rp 250k Top Up
                                     </button>
                                   </td>
-                                  <td><StatusBadge label={d.availability_status} tone={toneFromStatus(d.availability_status)} /></td>
+                                  <td>
+                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-start' }}>
+                                      <StatusBadge label={d.availability_status} tone={toneFromStatus(d.availability_status)} />
+                                      {d.commute_status && d.commute_status !== 'OFFLINE' && (
+                                        <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', background: '#ebf5ff', color: '#005bb5', border: '1px solid #93c5fd' }}>
+                                          {d.commute_status === 'COMMUTING_TO_FACTORY'
+                                            ? t('Commuting to SEIN-P')
+                                            : d.commute_status === 'COMMUTING_TO_HOME'
+                                            ? t('Commuting Home')
+                                            : t('Online at SEIN-P')}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </td>
                                   <td>
                                     <select
                                       className="gf-select"
@@ -11205,7 +11661,25 @@ export function App() {
                                     </select>
                                   </td>
                                   <td>
-                                    <div style={{ display: 'flex', gap: '6px' }}>
+                                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                                      <button
+                                        type="button"
+                                        className="gf-btn gf-btn-secondary"
+                                        style={{ minHeight: '32px', padding: '0 10px', fontSize: '12px' }}
+                                        onClick={() =>
+                                          setHomeModalTarget({
+                                            driverId: d.id,
+                                            driverName: d.full_name,
+                                            home_address: d.home_address || '',
+                                            home_lat: d.home_lat != null ? String(d.home_lat) : '',
+                                            home_lon: d.home_lon != null ? String(d.home_lon) : '',
+                                            home_verified: Number(d.home_verified) === 1 || true,
+                                            isAdminEdit: true,
+                                          })
+                                        }
+                                      >
+                                        <MapPin size={13} /> {t('Home Pin')}
+                                      </button>
                                       <button
                                         type="button"
                                         className="gf-btn gf-btn-secondary"
@@ -11260,6 +11734,9 @@ export function App() {
                                 <div>
                                   <div style={{ fontWeight: 800, fontSize: '13.5px' }}>{d.full_name}</div>
                                   <div className="type-caption mono">SIM {d.licence_class}: {d.licence_number} • Petty Cash: {formatIdr(d.petty_cash_balance ?? 500000)}</div>
+                                  <div className="type-caption" style={{ fontSize: '11px', marginTop: '2px' }}>
+                                    {d.home_address ? `${t('Home')}: ${d.home_address} (${Number(d.home_verified) === 1 ? t('Verified') : t('Unverified')})` : t('Home not registered')}
+                                  </div>
                                 </div>
                               </div>
                               <StatusBadge label={d.availability_status} tone={toneFromStatus(d.availability_status)} />
@@ -11301,11 +11778,29 @@ export function App() {
                                 <option value="Unavailable">Unavailable</option>
                               </select>
                             </div>
-                            <div style={{ display: 'flex', gap: '6px', paddingTop: '4px', borderTop: '1px solid var(--color-divider)' }}>
+                            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', paddingTop: '4px', borderTop: '1px solid var(--color-divider)' }}>
+                              <button
+                                type="button"
+                                className="gf-proto-btn gf-proto-btn-g gf-proto-btn-s pressable"
+                                style={{ flex: '1 1 110px' }}
+                                onClick={() =>
+                                  setHomeModalTarget({
+                                    driverId: d.id,
+                                    driverName: d.full_name,
+                                    home_address: d.home_address || '',
+                                    home_lat: d.home_lat != null ? String(d.home_lat) : '',
+                                    home_lon: d.home_lon != null ? String(d.home_lon) : '',
+                                    home_verified: Number(d.home_verified) === 1 || true,
+                                    isAdminEdit: true,
+                                  })
+                                }
+                              >
+                                <MapPin size={13} /> {t('Home Pin')}
+                              </button>
                               <button
                                 type="button"
                                 className="gf-proto-btn gf-proto-btn-s pressable"
-                                style={{ flex: 1 }}
+                                style={{ flex: '1 1 110px' }}
                                 onClick={async () => {
                                   try {
                                     await apiRequest(`/api/drivers/${d.id}/petty-cash-topup`, {
@@ -11324,7 +11819,7 @@ export function App() {
                               <button
                                 type="button"
                                 className="gf-proto-btn gf-proto-btn-g gf-proto-btn-s pressable"
-                                style={{ flex: 1 }}
+                                style={{ flex: '1 1 90px' }}
                                 onClick={() => {
                                   setNewDriverForm({
                                     user_id: d.user_id ? String(d.user_id) : '',
@@ -11728,11 +12223,39 @@ export function App() {
                                           {t('Scan Format')}
                                         </span>
                                       )}
+                                      {ex.trip_commute_type && (
+                                        <>
+                                          <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', background: '#ebf5ff', color: '#005bb5', border: '1px solid #93c5fd' }}>
+                                            {ex.trip_commute_type === 'COMMUTE_TO_FACTORY'
+                                              ? t('Tol Berangkat (Home → SEIN-P)')
+                                              : t('Tol Pulang (SEIN-P → Home)')}
+                                          </span>
+                                          <span
+                                            style={{
+                                              fontSize: '10px',
+                                              fontWeight: 800,
+                                              padding: '1px 6px',
+                                              borderRadius: '4px',
+                                              background: Number(ex.trip_gps_verified) === 1 ? '#f1f5f9' : '#fef3c7',
+                                              color: Number(ex.trip_gps_verified) === 1 ? '#0f172a' : '#92400e',
+                                              border: Number(ex.trip_gps_verified) === 1 ? '1px solid #cbd5e1' : '1px solid #fcd34d',
+                                            }}
+                                            title={ex.trip_gps_verification_note || ''}
+                                          >
+                                            {Number(ex.trip_gps_verified) === 1 ? t('GPS Verified ✓') : t('Outside Geofence (!)')}
+                                          </span>
+                                        </>
+                                      )}
                                     </div>
                                     {ex.description && <div className="type-caption">{ex.description}</div>}
                                     {ex.trip_destination && (
                                       <div className="type-caption" style={{ fontSize: '11px', color: '#005bb5' }}>
                                         Order: {ex.trip_destination}
+                                      </div>
+                                    )}
+                                    {ex.trip_gps_verification_note && (
+                                      <div className="type-caption" style={{ fontSize: '10.5px', color: 'var(--color-text-secondary)' }}>
+                                        {ex.trip_gps_verification_note}
                                       </div>
                                     )}
                                   </td>
@@ -13335,77 +13858,337 @@ export function App() {
             </div>
           ) : (
             <>
-              {/* Item 6: Driver Online Status Bar (No separate "Ready for Duty" button — Online toggle automatically activates duty) */}
-              <div
-                className="gf-proto-card"
-                style={{
-                  borderColor: driverCheckedInReady ? 'var(--color-samsung-blue)' : 'var(--color-divider)',
-                  background: driverCheckedInReady ? 'var(--color-samsung-blue-tint)' : 'var(--color-bg-surface)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: '10px',
-                  flexWrap: 'wrap',
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
-                  <span
+              {/* Smart Commute (Home <-> Samsung Factory SEIN-P) & Driver Duty Control Panel */}
+              {(() => {
+                const commuteDrv = driverCommuteInfo?.driver || drivers.find((dr: any) => dr.user_id === user?.id) || null;
+                const activeCommute = driverCommuteInfo?.activeCommute || dispatches.find((d) => d.commute_type && d.trip_status === 'IN_PROGRESS') || null;
+                const todayIn = driverCommuteInfo?.todayCommuteIn || null;
+                const todayOut = driverCommuteInfo?.todayCommuteOut || null;
+                const tollInLogged = Boolean(driverCommuteInfo?.tollInLogged);
+                const tollOutLogged = Boolean(driverCommuteInfo?.tollOutLogged);
+                const hasHomePin = Boolean(commuteDrv?.home_address && commuteDrv?.home_lat != null && commuteDrv?.home_lon != null);
+                const isCommutingToFactory = activeCommute?.commute_type === 'COMMUTE_TO_FACTORY';
+                const isCommutingToHome = activeCommute?.commute_type === 'COMMUTE_TO_HOME';
+
+                return (
+                  <div
+                    id="driver-smart-commute-card"
+                    className="gf-proto-card"
                     style={{
-                      width: '12px',
-                      height: '12px',
-                      borderRadius: '50%',
-                      background: driverCheckedInReady ? '#0072de' : '#94a3b8',
-                      boxShadow: driverCheckedInReady ? '0 0 0 3px rgba(0, 114, 222, 0.2)' : 'none',
-                      flexShrink: 0,
-                    }}
-                  />
-                  <div style={{ minWidth: 0 }}>
-                    <div className="type-body" style={{ fontWeight: 800, fontSize: '13.5px' }}>
-                      {driverCheckedInReady ? t('Online & Ready for Duty') : t('Offline / Standby')}
-                    </div>
-                    <div className="type-caption" style={{ color: 'var(--color-text-secondary)', fontSize: '11.5px' }}>
-                      {driverCheckedInReady
-                        ? t('Automatically ready when Online is active')
-                        : t('Tap Online to automatically go on duty')}
-                    </div>
-                  </div>
-                </div>
-                <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                  <button
-                    id="driver-online-toggle-sheet-btn"
-                    type="button"
-                    className={`gf-btn ${driverCheckedInReady ? 'gf-btn-secondary' : 'gf-btn-primary'}`}
-                    style={{ minHeight: '34px', padding: '0 12px', fontSize: '12px' }}
-                    onClick={async () => {
-                      if (driverCheckedInReady) {
-                        setGpsReportingActive(false);
-                        setGpsNoticeAccepted(false);
-                        setStatusBanner({ type: 'info', text: t('Status updated to Offline') });
-                      } else {
-                        setGpsNoticeAccepted(true);
-                        setGpsReportingActive(true);
-                        detectAndReportUserLocation(true);
-                        await sendDriverLocationReport('GRANTED');
-                        setStatusBanner({ type: 'success', text: t('You are now Online and automatically Ready for Duty!') });
-                      }
+                      borderColor: driverCheckedInReady || activeCommute ? 'var(--color-samsung-blue)' : 'var(--color-divider)',
+                      background: driverCheckedInReady || activeCommute ? 'var(--color-samsung-blue-tint)' : 'var(--color-bg-surface)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '10px',
                     }}
                   >
-                    <Power size={14} /> {driverCheckedInReady ? t('Go Offline') : t('Online')}
-                  </button>
-                </div>
-              </div>
+                    {/* Top Row: Live Duty / Commute Status + Online/Offline Quick Toggle */}
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+                        <span
+                          style={{
+                            width: '12px',
+                            height: '12px',
+                            borderRadius: '50%',
+                            background: driverCheckedInReady || activeCommute ? '#0072de' : '#94a3b8',
+                            boxShadow: driverCheckedInReady || activeCommute ? '0 0 0 3px rgba(0, 114, 222, 0.2)' : 'none',
+                            flexShrink: 0,
+                          }}
+                        />
+                        <div style={{ minWidth: 0 }}>
+                          <div className="type-body" style={{ fontWeight: 800, fontSize: '13.5px' }}>
+                            {isCommutingToFactory
+                              ? t('On the Way to Samsung Factory (SEIN-P)')
+                              : isCommutingToHome
+                              ? t('Returning Home (Go Home)')
+                              : driverCheckedInReady
+                              ? t('Online & Ready at Samsung Factory')
+                              : t('Offline / At Home')}
+                          </div>
+                          <div className="type-caption" style={{ color: 'var(--color-text-secondary)', fontSize: '11.5px' }}>
+                            {isCommutingToFactory
+                              ? t('Confirm arrival at SEIN-P once you arrive to record arrival time & log toll.')
+                              : isCommutingToHome
+                              ? t('Confirm arrival at Home to go Offline & log return toll.')
+                              : driverCheckedInReady
+                              ? todayIn?.actual_end_time
+                                ? `${t('Arrived at SEIN-P')}: ${new Date(todayIn.actual_end_time).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}`
+                                : t('Ready to receive passenger dispatches')
+                              : t('Turn Online at Home to start navigation to Samsung Factory (SEIN-P)')}
+                          </div>
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                        <button
+                          id="driver-online-toggle-sheet-btn"
+                          type="button"
+                          className={`gf-btn ${driverCheckedInReady ? 'gf-btn-secondary' : 'gf-btn-primary'}`}
+                          style={{ minHeight: '34px', padding: '0 12px', fontSize: '12px' }}
+                          disabled={commuteActionLoading}
+                          onClick={async () => {
+                            if (driverCheckedInReady) {
+                              setGpsReportingActive(false);
+                              setGpsNoticeAccepted(false);
+                              try {
+                                await apiRequest('/api/driver/commute/status', {
+                                  method: 'POST',
+                                  body: JSON.stringify({ commute_status: 'OFFLINE' }),
+                                });
+                              } catch {}
+                              setStatusBanner({ type: 'info', text: t('Status updated to Offline') });
+                              await loadAllData(user);
+                            } else if (!todayIn && !activeCommute) {
+                              // Morning default: turning Online from Home immediately starts Commute to Samsung Factory (SEIN-P)
+                              await handleStartDriverCommute('TO_FACTORY');
+                            } else {
+                              setGpsNoticeAccepted(true);
+                              setGpsReportingActive(true);
+                              detectAndReportUserLocation(true);
+                              await sendDriverLocationReport('GRANTED');
+                              try {
+                                await apiRequest('/api/driver/commute/status', {
+                                  method: 'POST',
+                                  body: JSON.stringify({ commute_status: 'AT_FACTORY_ONLINE' }),
+                                });
+                              } catch {}
+                              setStatusBanner({ type: 'success', text: t('You are now Online and automatically Ready for Duty!') });
+                              await loadAllData(user);
+                            }
+                          }}
+                        >
+                          <Power size={14} /> {driverCheckedInReady ? t('Go Offline') : t('Online')}
+                        </button>
+                      </div>
+                    </div>
 
-          <h2 className="type-section">{t('Assigned Trips')} ({dispatches.length})</h2>
+                    {/* Registered Driver Home Base Strip */}
+                    <div
+                      style={{
+                        padding: '8px 10px',
+                        borderRadius: '10px',
+                        background: 'var(--color-bg-surface)',
+                        border: '1px solid var(--color-border)',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: '8px',
+                        flexWrap: 'wrap',
+                      }}
+                    >
+                      <div style={{ minWidth: 0, flex: '1 1 180px' }}>
+                        <div style={{ fontSize: '11px', fontWeight: 800, color: 'var(--color-text-secondary)', display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap' }}>
+                          <MapPin size={12} style={{ color: '#0072de' }} />
+                          <span>{t('Registered Driver Home')}</span>
+                          {hasHomePin && (
+                            <span style={{ fontSize: '10px', fontWeight: 800, color: Number(commuteDrv?.home_verified) === 1 ? '#005bb5' : '#b45309' }}>
+                              ({Number(commuteDrv?.home_verified) === 1 ? t('Verified') : t('Pending Verification')})
+                            </span>
+                          )}
+                        </div>
+                        <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--color-text-primary)', marginTop: '2px', overflowWrap: 'break-word' }}>
+                          {hasHomePin ? commuteDrv.home_address : t('Not registered yet — pin your Home for Commute & Toll verification')}
+                        </div>
+                      </div>
+                      <button
+                        id="btn-driver-set-home"
+                        type="button"
+                        className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                        style={{ minHeight: '30px', padding: '0 10px', fontSize: '11.5px', fontWeight: 700 }}
+                        onClick={() =>
+                          setHomeModalTarget({
+                            driverId: commuteDrv?.id,
+                            driverName: commuteDrv?.full_name || user?.nickname,
+                            home_address: commuteDrv?.home_address || '',
+                            home_lat: commuteDrv?.home_lat != null ? String(commuteDrv.home_lat) : '',
+                            home_lon: commuteDrv?.home_lon != null ? String(commuteDrv.home_lon) : '',
+                            home_verified: Number(commuteDrv?.home_verified) === 1,
+                            isAdminEdit: false,
+                          })
+                        }
+                      >
+                        <MapPin size={12} /> {hasHomePin ? t('Update Home') : t('Set Home')}
+                      </button>
+                    </div>
+
+                    {/* Active Commute Card (In Progress: Home -> SEIN-P OR SEIN-P -> Home) */}
+                    {activeCommute ? (
+                      <div
+                        style={{
+                          padding: '10px 12px',
+                          borderRadius: '10px',
+                          background: '#ffffff',
+                          border: '1.5px solid #0072de',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '8px',
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                          <span style={{ fontSize: '12px', fontWeight: 900, color: '#005bb5' }}>
+                            {isCommutingToFactory
+                              ? t('Morning Commute: Home → Samsung Factory (SEIN-P)')
+                              : t('Evening Commute: Samsung Factory (SEIN-P) → Home')}
+                          </span>
+                          <span className="mono" style={{ fontSize: '11px', fontWeight: 700, color: '#475569' }}>
+                            {activeCommute.actual_start_time
+                              ? `${t('Departed')}: ${new Date(activeCommute.actual_start_time).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}`
+                              : ''}
+                          </span>
+                        </div>
+                        <div style={{ fontSize: '11.5px', color: '#334155' }}>
+                          {activeCommute.origin} → <strong>{activeCommute.destination}</strong>
+                        </div>
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '6px' }}>
+                          <button
+                            type="button"
+                            className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                            style={{ minHeight: '36px', fontWeight: 800, fontSize: '11.5px' }}
+                            onClick={() => {
+                              setNavAppModalTarget({
+                                tripId: Number(activeCommute.id || activeCommute.trip_request_id),
+                                origin: activeCommute.origin || '',
+                                destination: activeCommute.destination || '',
+                                originCoords:
+                                  activeCommute.origin_lat != null && activeCommute.origin_lon != null
+                                    ? { lat: Number(activeCommute.origin_lat), lon: Number(activeCommute.origin_lon) }
+                                    : null,
+                                destCoords:
+                                  activeCommute.dest_lat != null && activeCommute.dest_lon != null
+                                    ? { lat: Number(activeCommute.dest_lat), lon: Number(activeCommute.dest_lon) }
+                                    : null,
+                                targetMode: 'DESTINATION',
+                              });
+                            }}
+                          >
+                            <Navigation size={13} /> {isCommutingToFactory ? t('Navigate to SEIN-P') : t('Navigate Home')}
+                          </button>
+                          <button
+                            id="btn-commute-confirm-arrival"
+                            type="button"
+                            className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                            style={{ minHeight: '36px', fontWeight: 800, fontSize: '11.5px' }}
+                            disabled={commuteActionLoading}
+                            onClick={() => handleConfirmCommuteArrival(activeCommute)}
+                          >
+                            <CheckCircle2 size={13} />{' '}
+                            {isCommutingToFactory ? t('Confirm Arrival at SEIN-P') : t('Confirm Arrived Home')}
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      /* Action Buttons when NOT currently commuting */
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                        {!driverCheckedInReady ? (
+                          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                            <button
+                              id="btn-commute-to-factory"
+                              type="button"
+                              className="gf-btn gf-btn-primary pressable"
+                              style={{ flex: '1 1 200px', minHeight: '38px', fontSize: '12.5px', fontWeight: 800 }}
+                              disabled={commuteActionLoading}
+                              onClick={() => handleStartDriverCommute('TO_FACTORY')}
+                            >
+                              <Navigation size={14} /> {t('Online & Drive to Samsung Factory (SEIN-P)')}
+                            </button>
+                          </div>
+                        ) : (
+                          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                            <button
+                              id="btn-commute-go-home"
+                              type="button"
+                              className="gf-btn gf-btn-secondary pressable"
+                              style={{ flex: '1 1 170px', minHeight: '36px', fontSize: '12px', fontWeight: 800 }}
+                              disabled={commuteActionLoading}
+                              onClick={() => {
+                                if (!hasHomePin) {
+                                  setHomeModalTarget({
+                                    driverId: commuteDrv?.id,
+                                    driverName: commuteDrv?.full_name || user?.nickname,
+                                    home_address: '',
+                                    home_lat: '',
+                                    home_lon: '',
+                                    home_verified: false,
+                                    isAdminEdit: false,
+                                  });
+                                  setStatusBanner({
+                                    type: 'info',
+                                    text: t('Please register your Home location first before starting Go Home commute.'),
+                                  });
+                                  return;
+                                }
+                                handleStartDriverCommute('TO_HOME');
+                              }}
+                            >
+                              <Navigation size={14} /> {t('Go Home (SEIN-P → Home)')}
+                            </button>
+                          </div>
+                        )}
+
+                        {/* 1-Tap Flexible Commute Toll Claim Shortcuts (only if commute done today & toll not logged yet) */}
+                        {((todayIn && todayIn.status === 'COMPLETED' && !tollInLogged) ||
+                          (todayOut && todayOut.status === 'COMPLETED' && !tollOutLogged)) && (
+                          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                            {todayIn && todayIn.status === 'COMPLETED' && !tollInLogged && (
+                              <button
+                                id="btn-log-commute-toll-in"
+                                type="button"
+                                className="gf-btn gf-btn-sm pressable"
+                                style={{
+                                  flex: '1 1 160px',
+                                  minHeight: '34px',
+                                  background: '#ffffff',
+                                  border: '1.5px solid #0072de',
+                                  color: '#005bb5',
+                                  fontWeight: 800,
+                                  fontSize: '11.5px',
+                                }}
+                                onClick={() => openCommuteTollModal(todayIn)}
+                              >
+                                <Camera size={13} /> + {t('Log Morning Toll (Scan)')}
+                              </button>
+                            )}
+                            {todayOut && todayOut.status === 'COMPLETED' && !tollOutLogged && (
+                              <button
+                                id="btn-log-commute-toll-out"
+                                type="button"
+                                className="gf-btn gf-btn-sm pressable"
+                                style={{
+                                  flex: '1 1 160px',
+                                  minHeight: '34px',
+                                  background: '#ffffff',
+                                  border: '1.5px solid #0072de',
+                                  color: '#005bb5',
+                                  fontWeight: 800,
+                                  fontSize: '11.5px',
+                                }}
+                                onClick={() => openCommuteTollModal(todayOut)}
+                              >
+                                <Camera size={13} /> + {t('Log Return Toll (Scan)')}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+          {(() => {
+            const passengerDispatches = dispatches.filter((d) => !d.commute_type);
+            return (
+              <>
+          <h2 className="type-section">{t('Assigned Trips')} ({passengerDispatches.length})</h2>
           {loadingData ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
               <Skeleton height={84} />
               <Skeleton height={84} />
             </div>
-          ) : dispatches.length === 0 ? (
+          ) : passengerDispatches.length === 0 ? (
             <EmptyState message="No dispatch orders assigned to you yet." />
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              {dispatches.map((d) => {
+              {passengerDispatches.map((d) => {
                 const tripId = d.trip_request_id;
                 const isCompleted = d.trip_status === 'COMPLETED';
                 const isInProgress = d.trip_status === 'IN_PROGRESS';
@@ -13935,6 +14718,9 @@ export function App() {
               })}
             </div>
           )}
+              </>
+            );
+          })()}
 
           {/* Driver Reimbursements & Quick Claim Summary */}
           <div style={{ marginTop: '16px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
@@ -18583,29 +19369,67 @@ export function App() {
                 (tr.status === 'COMPLETED' || tr.trip_status === 'COMPLETED')
             ).length;
             const pendingDriverJobsCount = dispatches.filter(
-              (d) => d.trip_status !== 'COMPLETED' && d.trip_status !== 'REJECTED'
+              (d) => !d.commute_type && d.trip_status !== 'COMPLETED' && d.trip_status !== 'REJECTED'
             ).length;
+            const activeCommuteMapTrip =
+              driverCommuteInfo?.activeCommute ||
+              dispatches.find((d) => d.commute_type && d.trip_status === 'IN_PROGRESS') ||
+              null;
 
             const handleToggleDriverPower = async () => {
-              if (driverActivatingOnline) return;
+              if (driverActivatingOnline || commuteActionLoading) return;
               if (isDriverOnline) {
                 setGpsReportingActive(false);
                 setGpsNoticeAccepted(false);
+                try {
+                  await apiRequest('/api/driver/commute/status', {
+                    method: 'POST',
+                    body: JSON.stringify({ commute_status: 'OFFLINE' }),
+                  });
+                } catch {}
                 setDriverActivatingToast(t('Status updated to Offline'));
                 setTimeout(() => setDriverActivatingToast(null), 3000);
+                loadAllData(user).catch(() => {});
               } else {
                 setDriverActivatingOnline(true);
                 detectAndReportUserLocation(true);
+                const coords = await getCurrentGpsCoordsQuick();
                 try {
                   await sendDriverLocationReport('GRANTED');
                 } catch {}
+                // Automatically direct Driver from Home -> Samsung Factory (SEIN-P) if not yet arrived today
+                let startedMorningCommute = false;
+                if (!driverCommuteInfo?.todayCommuteIn && !activeCommuteMapTrip) {
+                  try {
+                    const cRes = await apiRequest('/api/driver/commute/start', {
+                      method: 'POST',
+                      body: JSON.stringify({ direction: 'TO_FACTORY', lat: coords?.lat, lon: coords?.lon }),
+                    });
+                    if (cRes?.commute?.id) {
+                      setDriverSelectedTripId(Number(cRes.commute.id));
+                      startedMorningCommute = true;
+                    }
+                  } catch {}
+                } else {
+                  try {
+                    await apiRequest('/api/driver/commute/status', {
+                      method: 'POST',
+                      body: JSON.stringify({ commute_status: 'AT_FACTORY_ONLINE' }),
+                    });
+                  } catch {}
+                }
                 window.setTimeout(() => {
                   setDriverActivatingOnline(false);
                   setGpsNoticeAccepted(true);
                   setGpsReportingActive(true);
-                  setDriverActivatingToast(t('You are now online'));
+                  setDriverActivatingToast(
+                    startedMorningCommute
+                      ? t('Online! Navigating to Samsung Factory (SEIN-P)')
+                      : t('You are now online')
+                  );
+                  loadAllData(user).catch(() => {});
                   window.setTimeout(() => setDriverActivatingToast(null), 3500);
-                }, 1100);
+                }, 900);
               }
             };
 
@@ -18756,6 +19580,54 @@ export function App() {
                       </div>
                     </div>
                   </>
+                )}
+
+                {/* Smart Commute Floating Arrival Confirmation Bar on Full Driver Map */}
+                {isDriverFullMap && activeCommuteMapTrip && !driverActivatingOnline && (
+                  <div
+                    id="driver-map-commute-banner"
+                    style={{
+                      position: 'absolute',
+                      top: 'calc(72px + var(--safe-top, 0px))',
+                      left: '12px',
+                      right: '64px',
+                      zIndex: 470,
+                      background: 'rgba(255, 255, 255, 0.96)',
+                      border: '1.5px solid #0072de',
+                      borderRadius: '14px',
+                      padding: '8px 10px',
+                      boxShadow: '0 6px 20px rgba(0, 0, 0, 0.16)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '8px',
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <div style={{ minWidth: 0, flex: '1 1 130px' }}>
+                      <div style={{ fontSize: '11px', fontWeight: 900, color: '#005bb5', lineHeight: 1.2 }}>
+                        {activeCommuteMapTrip.commute_type === 'COMMUTE_TO_FACTORY'
+                          ? t('Heading to Samsung Factory (SEIN-P)')
+                          : t('Heading Home (Go Home)')}
+                      </div>
+                      <div style={{ fontSize: '10.5px', color: '#475569', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {activeCommuteMapTrip.destination}
+                      </div>
+                    </div>
+                    <button
+                      id="driver-map-confirm-arrival-btn"
+                      type="button"
+                      className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                      style={{ minHeight: '32px', padding: '0 10px', fontSize: '11.5px', fontWeight: 800, whiteSpace: 'nowrap' }}
+                      disabled={commuteActionLoading}
+                      onClick={() => handleConfirmCommuteArrival(activeCommuteMapTrip)}
+                    >
+                      <CheckCircle2 size={13} />{' '}
+                      {activeCommuteMapTrip.commute_type === 'COMMUTE_TO_FACTORY'
+                        ? t('Confirm Arrival at SEIN-P')
+                        : t('Confirm Arrived Home')}
+                    </button>
+                  </div>
                 )}
 
                 {/* Reference Page 4: Dark Bottom Toast ("Anda sekarang online" / "You are now online") */}

@@ -255,6 +255,13 @@ function initializeSchema(db: AppDatabase) {
       availability_status TEXT NOT NULL DEFAULT 'Active' CHECK (availability_status IN ('Active', 'On Leave', 'Inactive')),
       photo_url TEXT,
       petty_cash_balance REAL NOT NULL DEFAULT 500000,
+      home_address TEXT,
+      home_lat REAL,
+      home_lon REAL,
+      home_verified INTEGER NOT NULL DEFAULT 0,
+      commute_status TEXT NOT NULL DEFAULT 'OFFLINE',
+      last_commute_in_at TEXT,
+      last_commute_out_at TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
@@ -291,6 +298,13 @@ function initializeSchema(db: AppDatabase) {
       return_pickup_time TEXT,
       passenger_boarded_at TEXT,
       last_reminder_sent_at TEXT,
+      commute_type TEXT,
+      gps_verified INTEGER NOT NULL DEFAULT 0,
+      gps_verification_note TEXT,
+      commute_start_lat REAL,
+      commute_start_lon REAL,
+      commute_end_lat REAL,
+      commute_end_lon REAL,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
@@ -698,6 +712,48 @@ function initializeSchema(db: AppDatabase) {
   } catch {}
   try {
     db.exec('ALTER TABLE driver_profiles ADD COLUMN petty_cash_balance REAL NOT NULL DEFAULT 500000;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE driver_profiles ADD COLUMN home_address TEXT;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE driver_profiles ADD COLUMN home_lat REAL;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE driver_profiles ADD COLUMN home_lon REAL;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE driver_profiles ADD COLUMN home_verified INTEGER NOT NULL DEFAULT 0;');
+  } catch {}
+  try {
+    db.exec("ALTER TABLE driver_profiles ADD COLUMN commute_status TEXT NOT NULL DEFAULT 'OFFLINE';");
+  } catch {}
+  try {
+    db.exec('ALTER TABLE driver_profiles ADD COLUMN last_commute_in_at TEXT;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE driver_profiles ADD COLUMN last_commute_out_at TEXT;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE trip_requests ADD COLUMN commute_type TEXT;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE trip_requests ADD COLUMN gps_verified INTEGER NOT NULL DEFAULT 0;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE trip_requests ADD COLUMN gps_verification_note TEXT;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE trip_requests ADD COLUMN commute_start_lat REAL;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE trip_requests ADD COLUMN commute_start_lon REAL;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE trip_requests ADD COLUMN commute_end_lat REAL;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE trip_requests ADD COLUMN commute_end_lon REAL;');
   } catch {}
   try {
     db.exec('ALTER TABLE negotiation_requests ADD COLUMN origin TEXT;');

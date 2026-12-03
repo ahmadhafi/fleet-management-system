@@ -4492,7 +4492,174 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         expect(appTsx).toContain('id="admin-expenses-tab-report"');
         expect(appTsx).toContain('<ReceiptReportSheet');
       }, 30000);
+
+      it('supports Driver Home Base registration, Smart Commute (Home <-> Samsung Factory SEIN-P) with arrival confirmation & GPS verification, and flexible (unfixed) Commute Toll reimbursement capped at 1x per direction per day', async () => {
+        const fs = await import('node:fs');
+        const path = await import('node:path');
+
+        resetDbForTesting(':memory:');
+        const testApp = createApp();
+
+        const admRes = await request(testApp).post('/api/auth/login').send({ group_username: 'admin', password: 'Admin@123' });
+        const empRes = await request(testApp).post('/api/auth/login').send({ group_username: 'emp_alex', password: 'Emp@123' });
+        const drvRes = await request(testApp).post('/api/auth/login').send({ group_username: 'drv_budi', password: 'Driver@123' });
+        expect(admRes.status).toBe(200);
+        expect(empRes.status).toBe(200);
+        expect(drvRes.status).toBe(200);
+
+        const localAdmToken = admRes.body.token;
+        const localEmpToken = empRes.body.token;
+        const localDrvToken = drvRes.body.token;
+        const drvProfileId = Number(drvRes.body.user.driver_profile_id || 1);
+
+        // 1. Register Driver Home Location (Driver registers, Admin verifies)
+        const homeLat = -6.241234;
+        const homeLon = 107.001234;
+        const drvHomeRes = await request(testApp)
+          .patch('/api/driver/home-location')
+          .set('Authorization', `Bearer ${localDrvToken}`)
+          .send({
+            home_address: 'Perumahan Harapan Indah, Bekasi Barat',
+            home_lat: homeLat,
+            home_lon: homeLon,
+          });
+        expect(drvHomeRes.status).toBe(200);
+        expect(drvHomeRes.body.driver.home_address).toContain('Harapan Indah');
+        expect(Number(drvHomeRes.body.driver.home_verified)).toBe(0);
+
+        const admVerifyRes = await request(testApp)
+          .patch('/api/driver/home-location')
+          .set('Authorization', `Bearer ${localAdmToken}`)
+          .send({
+            driver_id: drvProfileId,
+            home_address: 'Perumahan Harapan Indah, Bekasi Barat',
+            home_lat: homeLat,
+            home_lon: homeLon,
+            home_verified: true,
+          });
+        expect(admVerifyRes.status).toBe(200);
+        expect(Number(admVerifyRes.body.driver.home_verified)).toBe(1);
+
+        // Privacy check: general Employee cannot read Driver's Home address/coords in GET /api/drivers
+        const empDriversRes = await request(testApp).get('/api/drivers').set('Authorization', `Bearer ${localEmpToken}`);
+        expect(empDriversRes.status).toBe(200);
+        const budiForEmp = empDriversRes.body.drivers.find((d: any) => d.id === drvProfileId);
+        expect(budiForEmp.home_address).toBeNull();
+
+        // 2. Morning Commute: Driver turns Online at Home -> directed to Samsung Factory (SEIN-P)
+        const startInRes = await request(testApp)
+          .post('/api/driver/commute/start')
+          .set('Authorization', `Bearer ${localDrvToken}`)
+          .send({ direction: 'TO_FACTORY', lat: homeLat, lon: homeLon });
+        expect(startInRes.status).toBe(201);
+        const commuteInId = startInRes.body.commute.id;
+        expect(startInRes.body.commute.commute_type).toBe('COMMUTE_TO_FACTORY');
+        expect(startInRes.body.commute.destination).toContain('SEIN-P');
+        expect(startInRes.body.commute_status).toBe('COMMUTING_TO_FACTORY');
+
+        // Confirm Arrival at Samsung Factory (SEIN-P: -6.288812, 107.134738)
+        const arriveInRes = await request(testApp)
+          .post(`/api/driver/commute/${commuteInId}/confirm-arrival`)
+          .set('Authorization', `Bearer ${localDrvToken}`)
+          .send({ lat: -6.2889, lon: 107.1348 });
+        expect(arriveInRes.status).toBe(200);
+        expect(arriveInRes.body.confirmed).toBe(true);
+        expect(arriveInRes.body.next_status).toBe('AT_FACTORY_ONLINE');
+        expect(Number(arriveInRes.body.gps_verified)).toBe(1);
+        expect(arriveInRes.body.arrival_time).toBeTruthy();
+
+        // 3. Log Flexible Morning Toll (NOT locked/fixed amount — e.g. Rp 13.500)
+        const tollInRes = await request(testApp)
+          .post('/api/expenses')
+          .set('Authorization', `Bearer ${localDrvToken}`)
+          .send({
+            trip_request_id: commuteInId,
+            require_trip_order: true,
+            category: 'Toll',
+            payment_source: 'PETTY_CASH',
+            amount: 13500,
+            is_scanned: 1,
+            description: 'Tol Berangkat (Bekasi Barat → Cikarang Barat)',
+            receipt_data_url: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==',
+            receipt_filename: 'SCAN_tol_berangkat.jpg',
+          });
+        expect(tollInRes.status).toBe(201);
+
+        // Anti-fraud: Duplicate 2nd Morning Toll on the same day MUST be rejected (400)
+        const dupTollInRes = await request(testApp)
+          .post('/api/expenses')
+          .set('Authorization', `Bearer ${localDrvToken}`)
+          .send({
+            trip_request_id: commuteInId,
+            require_trip_order: true,
+            category: 'Toll',
+            payment_source: 'PETTY_CASH',
+            amount: 13500,
+            description: 'Duplicate morning toll',
+          });
+        expect(dupTollInRes.status).toBe(400);
+
+        // 4. Evening Commute: Driver taps Go Home (SEIN-P -> Registered Home)
+        const startOutRes = await request(testApp)
+          .post('/api/driver/commute/start')
+          .set('Authorization', `Bearer ${localDrvToken}`)
+          .send({ direction: 'TO_HOME', lat: -6.2889, lon: 107.1348 });
+        expect(startOutRes.status).toBe(201);
+        const commuteOutId = startOutRes.body.commute.id;
+        expect(startOutRes.body.commute.commute_type).toBe('COMMUTE_TO_HOME');
+        expect(startOutRes.body.commute.destination).toContain('Harapan Indah');
+
+        // Confirm Arrival at Home -> automatically Offline + GPS Verified
+        const arriveOutRes = await request(testApp)
+          .post(`/api/driver/commute/${commuteOutId}/confirm-arrival`)
+          .set('Authorization', `Bearer ${localDrvToken}`)
+          .send({ lat: homeLat, lon: homeLon });
+        expect(arriveOutRes.status).toBe(200);
+        expect(arriveOutRes.body.next_status).toBe('OFFLINE');
+        expect(Number(arriveOutRes.body.gps_verified)).toBe(1);
+
+        // 5. Log Flexible Evening Toll with a DIFFERENT amount (e.g. Rp 18.000 — proves toll fare is NOT locked/fixed!)
+        const tollOutRes = await request(testApp)
+          .post('/api/expenses')
+          .set('Authorization', `Bearer ${localDrvToken}`)
+          .send({
+            trip_request_id: commuteOutId,
+            require_trip_order: true,
+            category: 'Toll',
+            payment_source: 'PETTY_CASH',
+            amount: 18000,
+            is_scanned: 1,
+            description: 'Tol Pulang (Cikarang Barat → Bekasi Barat)',
+            receipt_data_url: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==',
+            receipt_filename: 'SCAN_tol_pulang.jpg',
+          });
+        expect(tollOutRes.status).toBe(201);
+
+        // 6. Verify /api/expenses includes commute_type & GPS verification AND /api/schedule/calendar excludes commute orders
+        const expListRes = await request(testApp).get('/api/expenses').set('Authorization', `Bearer ${localAdmToken}`);
+        expect(expListRes.status).toBe(200);
+        const morningExp = expListRes.body.expenses.find((e: any) => Number(e.trip_request_id) === commuteInId);
+        const eveningExp = expListRes.body.expenses.find((e: any) => Number(e.trip_request_id) === commuteOutId);
+        expect(morningExp?.trip_commute_type).toBe('COMMUTE_TO_FACTORY');
+        expect(Number(morningExp?.trip_gps_verified)).toBe(1);
+        expect(eveningExp?.trip_commute_type).toBe('COMMUTE_TO_HOME');
+        expect(Number(eveningExp?.trip_gps_verified)).toBe(1);
+
+        const calRes = await request(testApp).get('/api/schedule/calendar').set('Authorization', `Bearer ${localEmpToken}`);
+        expect(calRes.status).toBe(200);
+        expect(calRes.body.scheduleTrips.some((t: any) => Number(t.id) === commuteInId || Number(t.id) === commuteOutId)).toBe(false);
+
+        // 7. Verify frontend UI hooks for Smart Commute & Home Registration
+        const appTsx = fs.readFileSync(path.resolve(__dirname, '../src/App.tsx'), 'utf-8');
+        expect(appTsx).toContain('id="driver-smart-commute-card"');
+        expect(appTsx).toContain('id="btn-commute-to-factory"');
+        expect(appTsx).toContain('id="btn-commute-confirm-arrival"');
+        expect(appTsx).toContain('id="btn-commute-go-home"');
+        expect(appTsx).toContain('id="btn-driver-set-home"');
+        expect(appTsx).toContain('id="driver-map-commute-banner"');
+      }, 30000);
     });
   });
 });
+
 

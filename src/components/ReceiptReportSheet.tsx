@@ -465,6 +465,27 @@ export const ReceiptReportSheet: React.FC<ReceiptReportSheetProps> = ({
                       <div style={{ fontWeight: 800, color: '#0f172a', overflowWrap: 'break-word' }}>
                         {ex.description || cat.titleId}
                       </div>
+                      {ex.trip_commute_type && (
+                        <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', marginTop: '3px', marginBottom: '2px' }}>
+                          <span style={{ fontSize: '9.5px', fontWeight: 800, padding: '1px 5px', borderRadius: '4px', background: '#ebf5ff', color: '#005bb5', border: '1px solid #93c5fd' }}>
+                            {ex.trip_commute_type === 'COMMUTE_TO_FACTORY' ? 'Tol Berangkat (Home → SEIN-P)' : 'Tol Pulang (SEIN-P → Home)'}
+                          </span>
+                          <span
+                            style={{
+                              fontSize: '9.5px',
+                              fontWeight: 800,
+                              padding: '1px 5px',
+                              borderRadius: '4px',
+                              background: Number(ex.trip_gps_verified) === 1 ? '#f1f5f9' : '#fef3c7',
+                              color: Number(ex.trip_gps_verified) === 1 ? '#0f172a' : '#92400e',
+                              border: Number(ex.trip_gps_verified) === 1 ? '1px solid #cbd5e1' : '1px solid #fcd34d',
+                            }}
+                            title={ex.trip_gps_verification_note || ''}
+                          >
+                            {Number(ex.trip_gps_verified) === 1 ? 'GPS Terverifikasi ✓' : 'Cek Radius GPS (!)'}
+                          </span>
+                        </div>
+                      )}
                       <div style={{ color: '#475569', fontSize: '10px' }}>{dateLabel}</div>
                       <div style={{ color: '#475569', fontSize: '10px' }}>
                         <strong>{ex.registration_plate}</strong> • {ex.driver_name || ex.submitted_by_name}

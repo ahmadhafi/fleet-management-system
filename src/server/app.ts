@@ -2137,6 +2137,9 @@ export function createApp() {
         licence_number: null,
         contact_number: null,
         licence_expiry: null,
+        home_address: null,
+        home_lat: null,
+        home_lon: null,
       };
     });
 
@@ -2153,6 +2156,10 @@ export function createApp() {
     const licenceClass = req.body?.licence_class || 'A';
     const availabilityStatus = req.body?.availability_status || 'Active';
     const departmentId = req.body?.department_id;
+    const homeAddress = req.body?.home_address ? String(req.body.home_address).trim() : null;
+    const homeLat = req.body?.home_lat !== undefined && req.body?.home_lat !== null && req.body?.home_lat !== '' ? Number(req.body.home_lat) : null;
+    const homeLon = req.body?.home_lon !== undefined && req.body?.home_lon !== null && req.body?.home_lon !== '' ? Number(req.body.home_lon) : null;
+    const homeVerified = req.body?.home_verified !== undefined ? (req.body.home_verified ? 1 : 0) : (homeAddress && homeLat != null && homeLon != null ? 1 : 0);
 
     let resolvedUserId = req.body?.user_id ? Number(req.body.user_id) : null;
     if (!resolvedUserId && resolvedName) {
@@ -2187,17 +2194,50 @@ export function createApp() {
     if (existingProfile) {
       db.prepare(
         `UPDATE driver_profiles
-         SET full_name = ?, licence_number = ?, licence_class = ?, licence_expiry = ?, contact_number = ?, availability_status = ?, photo_url = COALESCE(?, photo_url), updated_at = datetime('now')
+         SET full_name = ?, licence_number = ?, licence_class = ?, licence_expiry = ?, contact_number = ?, availability_status = ?,
+             photo_url = COALESCE(?, photo_url),
+             home_address = COALESCE(?, home_address),
+             home_lat = COALESCE(?, home_lat),
+             home_lon = COALESCE(?, home_lon),
+             home_verified = CASE WHEN ? IS NOT NULL THEN ? ELSE home_verified END,
+             updated_at = datetime('now')
          WHERE id = ?`
-      ).run(resolvedName, resolvedLicence, licenceClass, resolvedExpiry, resolvedContact, availabilityStatus, resolvedPhoto, existingProfile.id);
+      ).run(
+        resolvedName,
+        resolvedLicence,
+        licenceClass,
+        resolvedExpiry,
+        resolvedContact,
+        availabilityStatus,
+        resolvedPhoto,
+        homeAddress,
+        homeLat,
+        homeLon,
+        req.body?.home_verified !== undefined ? 1 : homeAddress ? 1 : null,
+        homeVerified,
+        existingProfile.id
+      );
       driverProfileId = existingProfile.id;
     } else {
       const result = db
         .prepare(
-          `INSERT INTO driver_profiles (user_id, full_name, licence_number, licence_class, licence_expiry, contact_number, availability_status, photo_url)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO driver_profiles (user_id, full_name, licence_number, licence_class, licence_expiry, contact_number, availability_status, photo_url, home_address, home_lat, home_lon, home_verified)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
-        .run(resolvedUserId, resolvedName, resolvedLicence, licenceClass, resolvedExpiry, resolvedContact, availabilityStatus, resolvedPhoto);
+        .run(
+          resolvedUserId,
+          resolvedName,
+          resolvedLicence,
+          licenceClass,
+          resolvedExpiry,
+          resolvedContact,
+          availabilityStatus,
+          resolvedPhoto,
+          homeAddress,
+          homeLat,
+          homeLon,
+          homeVerified
+        );
       driverProfileId = Number(result.lastInsertRowid);
     }
 
@@ -2223,7 +2263,20 @@ export function createApp() {
       return;
     }
 
-    const { full_name, licence_number, licence_class, licence_expiry, contact_number, availability_status, department_id, photo_url } = req.body ?? {};
+    const {
+      full_name,
+      licence_number,
+      licence_class,
+      licence_expiry,
+      contact_number,
+      availability_status,
+      department_id,
+      photo_url,
+      home_address,
+      home_lat,
+      home_lon,
+      home_verified,
+    } = req.body ?? {};
     if (licence_expiry !== undefined) {
       const expDate = new Date(licence_expiry);
       if (Number.isNaN(expDate.getTime())) {
@@ -2236,6 +2289,28 @@ export function createApp() {
       db.prepare('UPDATE users SET department_id = ? WHERE id = ?').run(Number(department_id), Number(prev.user_id));
     }
 
+    const nextHomeAddress = home_address !== undefined ? (home_address ? String(home_address).trim() : null) : prev.home_address;
+    const nextHomeLat =
+      home_lat !== undefined
+        ? home_lat === null || home_lat === ''
+          ? null
+          : Number(home_lat)
+        : prev.home_lat;
+    const nextHomeLon =
+      home_lon !== undefined
+        ? home_lon === null || home_lon === ''
+          ? null
+          : Number(home_lon)
+        : prev.home_lon;
+    const nextHomeVerified =
+      home_verified !== undefined
+        ? home_verified
+          ? 1
+          : 0
+        : home_address !== undefined && nextHomeLat != null && nextHomeLon != null
+        ? 1
+        : prev.home_verified ?? 0;
+
     db.prepare(
       `UPDATE driver_profiles
        SET full_name = ?,
@@ -2245,6 +2320,10 @@ export function createApp() {
            contact_number = ?,
            availability_status = ?,
            photo_url = COALESCE(?, photo_url),
+           home_address = ?,
+           home_lat = ?,
+           home_lon = ?,
+           home_verified = ?,
            updated_at = datetime('now')
        WHERE id = ?`
     ).run(
@@ -2255,6 +2334,10 @@ export function createApp() {
       contact_number ?? prev.contact_number,
       availability_status ?? prev.availability_status,
       photo_url !== undefined ? photo_url : prev.photo_url,
+      nextHomeAddress ?? null,
+      nextHomeLat ?? null,
+      nextHomeLon ?? null,
+      nextHomeVerified,
       driverId
     );
 
@@ -2268,6 +2351,63 @@ export function createApp() {
       )
       .get(driverId);
     recordAudit(db, req.user, 'DRIVER_PROFILE_UPDATED', 'DRIVER_PROFILE', driverId, prev, updated);
+    res.json({ driver: updated });
+  });
+
+  // Driver Home Base Registration (Accessible by Driver themselves, ADM, or FM)
+  app.patch('/api/driver/home-location', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), (req: Request, res: Response) => {
+    const db = getDb();
+    const user = req.user!;
+    const { driver_id, home_address, home_lat, home_lon, home_verified } = req.body ?? {};
+
+    let targetDriverId: number | null = null;
+    if (user.role === 'ADM' || user.role === 'FM') {
+      targetDriverId = driver_id ? Number(driver_id) : (user.driver_profile_id ?? null);
+    } else {
+      targetDriverId = user.driver_profile_id ?? null;
+    }
+    if (!targetDriverId) {
+      const dp = db.prepare('SELECT id FROM driver_profiles WHERE user_id = ?').get(user.id) as { id: number } | undefined;
+      targetDriverId = dp?.id ?? null;
+    }
+    if (!targetDriverId) {
+      res.status(404).json({ error: 'Driver profile not found for this account' });
+      return;
+    }
+
+    const cleanAddr = String(home_address || '').trim();
+    const numLat = Number(home_lat);
+    const numLon = Number(home_lon);
+    if (!cleanAddr || Number.isNaN(numLat) || Number.isNaN(numLon) || numLat < -90 || numLat > 90 || numLon < -180 || numLon > 180) {
+      res.status(400).json({ error: 'Alamat rumah dan koordinat GPS (lat, lon) yang valid wajib diisi.' });
+      return;
+    }
+
+    const isPrivileged = user.role === 'ADM' || user.role === 'FM';
+    const verifiedVal = isPrivileged ? (home_verified !== undefined ? (home_verified ? 1 : 0) : 1) : 0;
+
+    db.prepare(
+      `UPDATE driver_profiles
+       SET home_address = ?, home_lat = ?, home_lon = ?, home_verified = ?, updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(cleanAddr, numLat, numLon, verifiedVal, targetDriverId);
+
+    const updated = db
+      .prepare(
+        `SELECT dp.*, u.nickname, u.group_username, u.is_active, u.department_id, d.name as department_name
+         FROM driver_profiles dp
+         JOIN users u ON u.id = dp.user_id
+         LEFT JOIN departments d ON d.id = u.department_id
+         WHERE dp.id = ?`
+      )
+      .get(targetDriverId);
+
+    recordAudit(db, user, 'DRIVER_HOME_LOCATION_UPDATED', 'DRIVER_PROFILE', targetDriverId, null, {
+      home_address: cleanAddr,
+      home_lat: numLat,
+      home_lon: numLon,
+      home_verified: verifiedVal,
+    });
     res.json({ driver: updated });
   });
 
@@ -3678,7 +3818,7 @@ export function createApp() {
       LEFT JOIN assignments a ON a.id = (SELECT a2.id FROM assignments a2 WHERE a2.trip_request_id = tr.id ORDER BY a2.is_current DESC, a2.id DESC LIMIT 1)
       LEFT JOIN driver_profiles dp ON dp.id = a.driver_profile_id
       LEFT JOIN driver_profiles def_dp ON def_dp.id = v.default_driver_id
-      WHERE 1 = 1
+      WHERE (tr.commute_type IS NULL OR tr.commute_type = '')
     `;
 
     const tripRows =
@@ -5420,6 +5560,8 @@ export function createApp() {
              tr.passenger_count, tr.notes, tr.status as trip_status,
              tr.reservation_type, tr.return_pickup_time,
              tr.start_odometer, tr.end_odometer, tr.distance_km,
+             tr.commute_type, tr.gps_verified, tr.gps_verification_note,
+             tr.actual_start_time, tr.actual_end_time,
              v.registration_plate, v.make, v.model, v.car_type, v.energy_type, v.current_odometer, v.battery_percent, v.last_parking_spot,
              u.nickname as requester_name, d.name as department_name
       FROM assignments a
@@ -5434,6 +5576,432 @@ export function createApp() {
 
     const dispatches = filterDriverProfileId ? db.prepare(query).all(filterDriverProfileId) : db.prepare(query).all();
     res.json({ dispatches });
+  });
+
+  // ============================================================================
+  // 6B. DRIVER SMART COMMUTE (HOME <-> SAMSUNG FACTORY SEIN-P) & TOLL TRACKING
+  // ============================================================================
+  const SAMSUNG_FACTORY_SEINP = {
+    name: 'Samsung Electronics Indonesia Factory (SEIN-P)',
+    address: 'Jl. Jababeka Raya Blok F. 29 No.31, Harja Mekar, Kec. Cikarang Utara, Kabupaten Bekasi, Jawa Barat 17530',
+    lat: -6.288812,
+    lon: 107.134738,
+    geofenceRadiusMeters: 650,
+  };
+  const HOME_GEOFENCE_RADIUS_METERS = 500;
+
+  const haversineMeters = (lat1: number, lon1: number, lat2: number, lon2: number): number => {
+    const toRad = (deg: number) => (deg * Math.PI) / 180;
+    const R = 6371000;
+    const dLat = toRad(lat2 - lat1);
+    const dLon = toRad(lon2 - lon1);
+    const a =
+      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+    return Math.round(R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+  };
+
+  const resolveDriverForCommute = (db: ReturnType<typeof getDb>, user: NonNullable<Request['user']>, explicitDriverId?: number) => {
+    const targetId =
+      (user.role === 'ADM' || user.role === 'FM') && explicitDriverId
+        ? explicitDriverId
+        : user.driver_profile_id ?? null;
+    const dp = targetId
+      ? (db.prepare('SELECT * FROM driver_profiles WHERE id = ?').get(targetId) as any)
+      : (db.prepare('SELECT * FROM driver_profiles WHERE user_id = ?').get(user.id) as any);
+    return dp || null;
+  };
+
+  const resolveDriverVehicle = (db: ReturnType<typeof getDb>, driverProfileId: number, explicitVehicleId?: number) => {
+    if (explicitVehicleId) {
+      const v = db.prepare('SELECT * FROM vehicles WHERE id = ?').get(explicitVehicleId) as any;
+      if (v) return v;
+    }
+    const dedicated = db.prepare('SELECT * FROM vehicles WHERE default_driver_id = ? ORDER BY id ASC LIMIT 1').get(driverProfileId) as any;
+    if (dedicated) return dedicated;
+    const recentAsn = db
+      .prepare(
+        `SELECT v.* FROM assignments a JOIN vehicles v ON v.id = a.vehicle_id
+         WHERE a.driver_profile_id = ? ORDER BY a.id DESC LIMIT 1`
+      )
+      .get(driverProfileId) as any;
+    if (recentAsn) return recentAsn;
+    return (db.prepare('SELECT * FROM vehicles ORDER BY id ASC LIMIT 1').get() as any) || null;
+  };
+
+  const getJakartaTodayDatePrefix = () => {
+    // WIB (UTC+7) YYYY-MM-DD for accurate Indonesian workday boundary
+    const wib = new Date(Date.now() + 7 * 3600_000);
+    return wib.toISOString().slice(0, 10);
+  };
+
+  app.get('/api/driver/commute/today', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), (req: Request, res: Response) => {
+    const db = getDb();
+    const user = req.user!;
+    const dp = resolveDriverForCommute(db, user, req.query.driver_id ? Number(req.query.driver_id) : undefined);
+    if (!dp) {
+      res.json({
+        driver: null,
+        factory: SAMSUNG_FACTORY_SEINP,
+        activeCommute: null,
+        todayCommuteIn: null,
+        todayCommuteOut: null,
+        tollInLogged: false,
+        tollOutLogged: false,
+      });
+      return;
+    }
+
+    const todayStr = getJakartaTodayDatePrefix();
+    const commuteRows = db
+      .prepare(
+        `SELECT tr.*, v.registration_plate, v.make, v.model, v.energy_type
+         FROM trip_requests tr
+         JOIN assignments a ON a.trip_request_id = tr.id AND a.is_current = 1
+         JOIN vehicles v ON v.id = tr.vehicle_id
+         WHERE a.driver_profile_id = ?
+           AND tr.commute_type IN ('COMMUTE_TO_FACTORY', 'COMMUTE_TO_HOME')
+         ORDER BY tr.id DESC
+         LIMIT 20`
+      )
+      .all(dp.id) as any[];
+
+    const isSameWibDay = (iso?: string | null) => {
+      if (!iso) return false;
+      const ms = new Date(iso).getTime();
+      if (Number.isNaN(ms)) return false;
+      const wib = new Date(ms + 7 * 3600_000);
+      return wib.toISOString().slice(0, 10) === todayStr;
+    };
+
+    const activeCommute = commuteRows.find((r) => r.status === 'IN_PROGRESS') || null;
+    const todayCommuteIn = commuteRows.find((r) => r.commute_type === 'COMMUTE_TO_FACTORY' && isSameWibDay(r.start_time || r.created_at)) || null;
+    const todayCommuteOut = commuteRows.find((r) => r.commute_type === 'COMMUTE_TO_HOME' && isSameWibDay(r.start_time || r.created_at)) || null;
+
+    const hasTollForTrip = (tripId?: number | null) => {
+      if (!tripId) return false;
+      const row = db
+        .prepare("SELECT id FROM expenses WHERE trip_request_id = ? AND LOWER(category) = 'toll' LIMIT 1")
+        .get(tripId) as { id: number } | undefined;
+      return Boolean(row);
+    };
+
+    res.json({
+      driver: {
+        id: dp.id,
+        full_name: dp.full_name,
+        home_address: dp.home_address || null,
+        home_lat: dp.home_lat ?? null,
+        home_lon: dp.home_lon ?? null,
+        home_verified: Number(dp.home_verified || 0),
+        commute_status: dp.commute_status || 'OFFLINE',
+        last_commute_in_at: dp.last_commute_in_at || null,
+        last_commute_out_at: dp.last_commute_out_at || null,
+      },
+      factory: SAMSUNG_FACTORY_SEINP,
+      activeCommute,
+      todayCommuteIn,
+      todayCommuteOut,
+      tollInLogged: hasTollForTrip(todayCommuteIn?.id),
+      tollOutLogged: hasTollForTrip(todayCommuteOut?.id),
+    });
+  });
+
+  app.post('/api/driver/commute/start', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), (req: Request, res: Response) => {
+    const db = getDb();
+    const user = req.user!;
+    const { direction, lat, lon, vehicle_id, driver_id } = req.body ?? {};
+    const normDir = String(direction || '').toUpperCase();
+    if (normDir !== 'TO_FACTORY' && normDir !== 'TO_HOME') {
+      res.status(400).json({ error: "direction must be 'TO_FACTORY' or 'TO_HOME'" });
+      return;
+    }
+
+    const dp = resolveDriverForCommute(db, user, driver_id ? Number(driver_id) : undefined);
+    if (!dp) {
+      res.status(404).json({ error: 'Driver profile not found' });
+      return;
+    }
+
+    const commuteType = normDir === 'TO_FACTORY' ? 'COMMUTE_TO_FACTORY' : 'COMMUTE_TO_HOME';
+
+    // Idempotent: if there is already an active IN_PROGRESS commute order in the same direction, return it
+    const existingActive = db
+      .prepare(
+        `SELECT tr.*, v.registration_plate, v.make, v.model, v.energy_type
+         FROM trip_requests tr
+         JOIN assignments a ON a.trip_request_id = tr.id AND a.is_current = 1
+         JOIN vehicles v ON v.id = tr.vehicle_id
+         WHERE a.driver_profile_id = ? AND tr.commute_type = ? AND tr.status = 'IN_PROGRESS'
+         ORDER BY tr.id DESC LIMIT 1`
+      )
+      .get(dp.id, commuteType) as any;
+
+    if (existingActive) {
+      res.json({ commute: existingActive, already_active: true });
+      return;
+    }
+
+    const veh = resolveDriverVehicle(db, dp.id, vehicle_id ? Number(vehicle_id) : undefined);
+    if (!veh) {
+      res.status(400).json({ error: 'No operational vehicle assigned to this driver yet.' });
+      return;
+    }
+
+    const hasHomePin = dp.home_lat != null && dp.home_lon != null && !Number.isNaN(Number(dp.home_lat)) && !Number.isNaN(Number(dp.home_lon));
+    if (normDir === 'TO_HOME' && !hasHomePin) {
+      res.status(400).json({ error: 'Lokasi Rumah Driver belum didaftarkan. Silakan atur alamat & pin GPS rumah terlebih dahulu.' });
+      return;
+    }
+
+    const startLat = lat !== undefined && lat !== null && !Number.isNaN(Number(lat)) ? Number(lat) : null;
+    const startLon = lon !== undefined && lon !== null && !Number.isNaN(Number(lon)) ? Number(lon) : null;
+
+    const homeLabel = dp.home_address ? `Rumah Driver (${dp.home_address})` : `Rumah Driver (${dp.full_name})`;
+    const originName = normDir === 'TO_FACTORY' ? homeLabel : SAMSUNG_FACTORY_SEINP.name;
+    const destName = normDir === 'TO_FACTORY' ? SAMSUNG_FACTORY_SEINP.name : homeLabel;
+    const origLat = normDir === 'TO_FACTORY' ? (hasHomePin ? Number(dp.home_lat) : startLat) : SAMSUNG_FACTORY_SEINP.lat;
+    const origLon = normDir === 'TO_FACTORY' ? (hasHomePin ? Number(dp.home_lon) : startLon) : SAMSUNG_FACTORY_SEINP.lon;
+    const destLat = normDir === 'TO_FACTORY' ? SAMSUNG_FACTORY_SEINP.lat : Number(dp.home_lat);
+    const destLon = normDir === 'TO_FACTORY' ? SAMSUNG_FACTORY_SEINP.lon : Number(dp.home_lon);
+
+    // Evaluate departure GPS geofence check
+    let startGpsNote = 'GPS awal tidak tersedia';
+    if (startLat != null && startLon != null) {
+      if (normDir === 'TO_FACTORY' && hasHomePin) {
+        const dist = haversineMeters(startLat, startLon, Number(dp.home_lat), Number(dp.home_lon));
+        startGpsNote = dist <= HOME_GEOFENCE_RADIUS_METERS ? `Berangkat dari Rumah (${dist}m)` : `Berangkat ${dist}m dari Rumah`;
+      } else if (normDir === 'TO_HOME') {
+        const dist = haversineMeters(startLat, startLon, SAMSUNG_FACTORY_SEINP.lat, SAMSUNG_FACTORY_SEINP.lon);
+        startGpsNote = dist <= SAMSUNG_FACTORY_SEINP.geofenceRadiusMeters ? `Berangkat dari SEIN-P (${dist}m)` : `Berangkat ${dist}m dari SEIN-P`;
+      } else {
+        startGpsNote = 'GPS berangkat tercatat';
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const estEndIso = new Date(Date.now() + 90 * 60_000).toISOString();
+    const purpose =
+      normDir === 'TO_FACTORY'
+        ? 'Berangkat Kerja (Home → Samsung Factory SEIN-P)'
+        : 'Pulang Kerja (Samsung Factory SEIN-P → Rumah)';
+
+    const drvUserRow = db.prepare('SELECT id, department_id FROM users WHERE id = ?').get(dp.user_id) as
+      | { id: number; department_id: number | null }
+      | undefined;
+    const deptId = drvUserRow?.department_id ?? findDriverGroupId(db) ?? 1;
+
+    const insTrip = db
+      .prepare(
+        `INSERT INTO trip_requests (
+          requester_id, department_id, vehicle_id, preferred_driver_id,
+          passenger_nickname, purpose, origin, destination,
+          origin_lat, origin_lon, dest_lat, dest_lon,
+          start_time, end_time, passenger_count, status,
+          actual_start_time, reservation_type, commute_type,
+          gps_verified, gps_verification_note, commute_start_lat, commute_start_lon
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'IN_PROGRESS', ?, 'ONE_WAY', ?, 0, ?, ?, ?)`
+      )
+      .run(
+        dp.user_id,
+        deptId,
+        veh.id,
+        dp.id,
+        dp.full_name,
+        purpose,
+        originName,
+        destName,
+        origLat,
+        origLon,
+        destLat,
+        destLon,
+        nowIso,
+        estEndIso,
+        nowIso,
+        commuteType,
+        startGpsNote,
+        startLat,
+        startLon
+      );
+    const tripId = Number(insTrip.lastInsertRowid);
+
+    db.prepare(
+      `INSERT INTO assignments (
+        trip_request_id, booking_id, vehicle_id, driver_profile_id,
+        assigned_by, effective_start, effective_end, acknowledged_at, is_current, reason
+      ) VALUES (?, NULL, ?, ?, ?, ?, ?, datetime('now'), 1, ?)`
+    ).run(tripId, veh.id, dp.id, user.id, nowIso, estEndIso, purpose);
+
+    const nextCommuteStatus = normDir === 'TO_FACTORY' ? 'COMMUTING_TO_FACTORY' : 'COMMUTING_TO_HOME';
+    db.prepare("UPDATE driver_profiles SET commute_status = ?, updated_at = datetime('now') WHERE id = ?").run(
+      nextCommuteStatus,
+      dp.id
+    );
+
+    const created = db
+      .prepare(
+        `SELECT tr.*, v.registration_plate, v.make, v.model, v.energy_type
+         FROM trip_requests tr
+         JOIN vehicles v ON v.id = tr.vehicle_id
+         WHERE tr.id = ?`
+      )
+      .get(tripId);
+
+    recordAudit(db, user, 'DRIVER_COMMUTE_STARTED', 'TRIP_REQUEST', tripId, null, {
+      commute_type: commuteType,
+      driver_profile_id: dp.id,
+      vehicle_id: veh.id,
+      gps_start_note: startGpsNote,
+    });
+    broadcastTripUpdate(db, tripId, 'COMMUTE_STARTED');
+
+    res.status(201).json({
+      commute: created,
+      commute_status: nextCommuteStatus,
+      gps_start_note: startGpsNote,
+    });
+  });
+
+  app.post('/api/driver/commute/:id/confirm-arrival', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), (req: Request, res: Response) => {
+    const db = getDb();
+    const user = req.user!;
+    const tripId = Number(req.params.id);
+    const { lat, lon } = req.body ?? {};
+
+    const trip = db.prepare('SELECT * FROM trip_requests WHERE id = ?').get(tripId) as any;
+    if (!trip || !['COMMUTE_TO_FACTORY', 'COMMUTE_TO_HOME'].includes(String(trip.commute_type || ''))) {
+      res.status(404).json({ error: 'Commute order not found' });
+      return;
+    }
+
+    const asn = db.prepare('SELECT * FROM assignments WHERE trip_request_id = ? AND is_current = 1').get(tripId) as any;
+    if (user.role === 'DRV' && asn && user.driver_profile_id && Number(asn.driver_profile_id) !== Number(user.driver_profile_id)) {
+      res.status(403).json({ error: 'This commute order does not belong to your driver profile.' });
+      return;
+    }
+
+    const dp = asn
+      ? (db.prepare('SELECT * FROM driver_profiles WHERE id = ?').get(asn.driver_profile_id) as any)
+      : resolveDriverForCommute(db, user);
+
+    const arrLat = lat !== undefined && lat !== null && !Number.isNaN(Number(lat)) ? Number(lat) : null;
+    const arrLon = lon !== undefined && lon !== null && !Number.isNaN(Number(lon)) ? Number(lon) : null;
+
+    const isToFactory = trip.commute_type === 'COMMUTE_TO_FACTORY';
+    const hasHomePin = dp && dp.home_lat != null && dp.home_lon != null;
+
+    let startOk = false;
+    let endOk = false;
+    const notes: string[] = [];
+
+    if (trip.commute_start_lat != null && trip.commute_start_lon != null) {
+      if (isToFactory && hasHomePin) {
+        const dStart = haversineMeters(Number(trip.commute_start_lat), Number(trip.commute_start_lon), Number(dp.home_lat), Number(dp.home_lon));
+        startOk = dStart <= HOME_GEOFENCE_RADIUS_METERS;
+        notes.push(`Start: ${dStart}m dari Rumah`);
+      } else if (!isToFactory) {
+        const dStart = haversineMeters(
+          Number(trip.commute_start_lat),
+          Number(trip.commute_start_lon),
+          SAMSUNG_FACTORY_SEINP.lat,
+          SAMSUNG_FACTORY_SEINP.lon
+        );
+        startOk = dStart <= SAMSUNG_FACTORY_SEINP.geofenceRadiusMeters;
+        notes.push(`Start: ${dStart}m dari SEIN-P`);
+      }
+    }
+
+    if (arrLat != null && arrLon != null) {
+      if (isToFactory) {
+        const dEnd = haversineMeters(arrLat, arrLon, SAMSUNG_FACTORY_SEINP.lat, SAMSUNG_FACTORY_SEINP.lon);
+        endOk = dEnd <= SAMSUNG_FACTORY_SEINP.geofenceRadiusMeters;
+        notes.push(`Tiba: ${dEnd}m dari SEIN-P`);
+      } else if (hasHomePin) {
+        const dEnd = haversineMeters(arrLat, arrLon, Number(dp.home_lat), Number(dp.home_lon));
+        endOk = dEnd <= HOME_GEOFENCE_RADIUS_METERS;
+        notes.push(`Tiba: ${dEnd}m dari Rumah`);
+      }
+    } else {
+      notes.push('GPS tiba tidak aktif');
+    }
+
+    const gpsVerified = endOk && (startOk || trip.commute_start_lat == null) ? 1 : 0;
+    const gpsNote =
+      gpsVerified === 1
+        ? `GPS Terverifikasi ✓ (${notes.join(' → ')})`
+        : `Di Luar Radius / Cek GPS (!) (${notes.join(' → ')})`;
+
+    const arrivalIso = new Date().toISOString();
+    db.prepare(
+      `UPDATE trip_requests
+       SET status = 'COMPLETED',
+           actual_end_time = ?,
+           end_time = ?,
+           gps_verified = ?,
+           gps_verification_note = ?,
+           commute_end_lat = ?,
+           commute_end_lon = ?,
+           updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(arrivalIso, arrivalIso, gpsVerified, gpsNote, arrLat, arrLon, tripId);
+
+    const nextStatus = isToFactory ? 'AT_FACTORY_ONLINE' : 'OFFLINE';
+    if (dp) {
+      if (isToFactory) {
+        db.prepare(
+          "UPDATE driver_profiles SET commute_status = 'AT_FACTORY_ONLINE', last_commute_in_at = ?, updated_at = datetime('now') WHERE id = ?"
+        ).run(arrivalIso, dp.id);
+      } else {
+        db.prepare(
+          "UPDATE driver_profiles SET commute_status = 'OFFLINE', last_commute_out_at = ?, updated_at = datetime('now') WHERE id = ?"
+        ).run(arrivalIso, dp.id);
+      }
+    }
+
+    const updated = db
+      .prepare(
+        `SELECT tr.*, v.registration_plate, v.make, v.model, v.energy_type
+         FROM trip_requests tr
+         JOIN vehicles v ON v.id = tr.vehicle_id
+         WHERE tr.id = ?`
+      )
+      .get(tripId);
+
+    recordAudit(db, user, 'DRIVER_COMMUTE_ARRIVED', 'TRIP_REQUEST', tripId, null, {
+      commute_type: trip.commute_type,
+      arrival_time: arrivalIso,
+      gps_verified: gpsVerified,
+      gps_verification_note: gpsNote,
+      next_status: nextStatus,
+    });
+    broadcastTripUpdate(db, tripId, 'COMMUTE_ARRIVED');
+
+    res.json({
+      confirmed: true,
+      commute: updated,
+      arrival_time: arrivalIso,
+      gps_verified: gpsVerified,
+      gps_verification_note: gpsNote,
+      next_status: nextStatus,
+    });
+  });
+
+  app.post('/api/driver/commute/status', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), (req: Request, res: Response) => {
+    const db = getDb();
+    const user = req.user!;
+    const { commute_status, driver_id } = req.body ?? {};
+    const norm = String(commute_status || '').toUpperCase();
+    if (!['OFFLINE', 'AT_FACTORY_ONLINE'].includes(norm)) {
+      res.status(400).json({ error: "commute_status must be 'OFFLINE' or 'AT_FACTORY_ONLINE'" });
+      return;
+    }
+    const dp = resolveDriverForCommute(db, user, driver_id ? Number(driver_id) : undefined);
+    if (!dp) {
+      res.status(404).json({ error: 'Driver profile not found' });
+      return;
+    }
+    db.prepare("UPDATE driver_profiles SET commute_status = ?, updated_at = datetime('now') WHERE id = ?").run(norm, dp.id);
+    res.json({ ok: true, commute_status: norm });
   });
 
   // TRP-02: Acknowledge assignment
@@ -6060,7 +6628,9 @@ export function createApp() {
       ? `SELECT e.*, v.registration_plate, v.make, v.model, v.energy_type, u.nickname as submitted_by_name,
                 dp.full_name as driver_name, dp.petty_cash_balance as driver_petty_cash_balance,
                 tr.purpose as trip_purpose, tr.origin as trip_origin, tr.destination as trip_destination,
-                tr.start_time as trip_start_time, tr.status as trip_status
+                tr.start_time as trip_start_time, tr.status as trip_status,
+                tr.commute_type as trip_commute_type, tr.gps_verified as trip_gps_verified,
+                tr.gps_verification_note as trip_gps_verification_note
          FROM expenses e
          JOIN vehicles v ON v.id = e.vehicle_id
          JOIN users u ON u.id = e.submitted_by
@@ -6070,7 +6640,9 @@ export function createApp() {
       : `SELECT e.*, v.registration_plate, v.make, v.model, v.energy_type, u.nickname as submitted_by_name,
                 dp.full_name as driver_name, dp.petty_cash_balance as driver_petty_cash_balance,
                 tr.purpose as trip_purpose, tr.origin as trip_origin, tr.destination as trip_destination,
-                tr.start_time as trip_start_time, tr.status as trip_status
+                tr.start_time as trip_start_time, tr.status as trip_status,
+                tr.commute_type as trip_commute_type, tr.gps_verified as trip_gps_verified,
+                tr.gps_verification_note as trip_gps_verification_note
          FROM expenses e
          JOIN vehicles v ON v.id = e.vehicle_id
          JOIN users u ON u.id = e.submitted_by
@@ -6122,15 +6694,51 @@ export function createApp() {
 
     let resolvedTripId: number | null = trip_request_id ? Number(trip_request_id) : null;
     let tripVehicleId: number | null = null;
+    let linkedTripCommuteType: string | null = null;
     if (resolvedTripId) {
       const linkedTrip = db
-        .prepare('SELECT id, vehicle_id, status FROM trip_requests WHERE id = ?')
-        .get(resolvedTripId) as { id: number; vehicle_id: number; status: string } | undefined;
+        .prepare('SELECT id, vehicle_id, status, commute_type, start_time FROM trip_requests WHERE id = ?')
+        .get(resolvedTripId) as { id: number; vehicle_id: number; status: string; commute_type?: string | null; start_time?: string | null } | undefined;
       if (!linkedTrip) {
         res.status(400).json({ error: 'Linked trip order not found. Every trip/petty cash expense must reference a valid order.' });
         return;
       }
       tripVehicleId = linkedTrip.vehicle_id;
+      linkedTripCommuteType = linkedTrip.commute_type || null;
+
+      // Anti-Fraud Commute Toll Rule: Max 1x Tol Berangkat & 1x Tol Pulang per workday per driver (amount stays flexible!)
+      if (
+        linkedTripCommuteType &&
+        ['COMMUTE_TO_FACTORY', 'COMMUTE_TO_HOME'].includes(linkedTripCommuteType) &&
+        String(category || '').toLowerCase() === 'toll'
+      ) {
+        const tripDayWib = new Date((linkedTrip.start_time ? new Date(linkedTrip.start_time).getTime() : Date.now()) + 7 * 3600_000)
+          .toISOString()
+          .slice(0, 10);
+        const existingSameDirTolls = db
+          .prepare(
+            `SELECT e.id, tr.start_time
+             FROM expenses e
+             JOIN trip_requests tr ON tr.id = e.trip_request_id
+             WHERE tr.commute_type = ?
+               AND LOWER(e.category) = 'toll'
+               AND e.approval_status != 'REJECTED'
+               AND (e.submitted_by = ? OR (e.driver_profile_id IS NOT NULL AND e.driver_profile_id = ?))`
+          )
+          .all(linkedTripCommuteType, user.id, resolvedDriverProfileId ?? -1) as Array<{ id: number; start_time?: string | null }>;
+        const dupToday = existingSameDirTolls.some((row) => {
+          const ms = row.start_time ? new Date(row.start_time).getTime() : NaN;
+          if (Number.isNaN(ms)) return false;
+          return new Date(ms + 7 * 3600_000).toISOString().slice(0, 10) === tripDayWib;
+        });
+        if (dupToday) {
+          const dirLabel = linkedTripCommuteType === 'COMMUTE_TO_FACTORY' ? 'Tol Berangkat (Home → SEIN-P)' : 'Tol Pulang (SEIN-P → Home)';
+          res.status(400).json({
+            error: `${dirLabel} untuk hari ini sudah tercatat (maksimal 1× per arah per hari kerja).`,
+          });
+          return;
+        }
+      }
     } else if (require_trip_order === true) {
       res.status(400).json({
         error: 'Setiap transaksi Petty Cash / biaya perjalanan harus terhubung dengan pesanan (Trip Order) di aplikasi.',
