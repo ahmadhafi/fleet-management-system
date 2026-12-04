@@ -740,6 +740,10 @@ textarea {
     font-size: 14px !important;
     border-radius: 12px !important;
   }
+  .gf-input.gf-input-with-icon,
+  input.gf-input-with-icon {
+    padding-left: 38px !important;
+  }
   textarea.gf-input,
   textarea {
     min-height: 76px !important;

@@ -2035,6 +2035,17 @@ export function createApp() {
           : null
         : (prev.default_driver_id as number | null);
 
+    const nextStandbyReason =
+      standby_reason !== undefined
+        ? standby_reason === null || String(standby_reason).trim() === ''
+          ? null
+          : String(standby_reason).trim()
+        : nextStatus === 'Available'
+        ? null
+        : prev.standby_reason === null
+        ? null
+        : String(prev.standby_reason);
+
     db.prepare(
       `UPDATE vehicles
        SET registration_plate = ?,
@@ -2063,11 +2074,34 @@ export function createApp() {
       current_odometer !== undefined ? Number(current_odometer) : Number(prev.current_odometer),
       battery_percent !== undefined ? (battery_percent === null ? null : Number(battery_percent)) : (prev.battery_percent === null ? null : Number(prev.battery_percent)),
       nextStatus,
-      standby_reason !== undefined ? (standby_reason === null ? null : String(standby_reason)) : (prev.standby_reason === null ? null : String(prev.standby_reason)),
+      nextStandbyReason,
       last_parking_spot !== undefined ? (last_parking_spot === null ? null : String(last_parking_spot)) : (prev.last_parking_spot === null ? null : String(prev.last_parking_spot)),
       nextDefaultDriver,
       vehicleId
     );
+
+    // If vehicle is restored to Available and its dedicated driver had an active Standby block, release driver too
+    if (nextStatus === 'Available' && nextDefaultDriver) {
+      const drvRow = db
+        .prepare('SELECT id, is_standby_blocked, standby_request_id FROM driver_profiles WHERE id = ?')
+        .get(nextDefaultDriver) as { id: number; is_standby_blocked?: number; standby_request_id?: number | null } | undefined;
+      if (drvRow && Number(drvRow.is_standby_blocked) === 1) {
+        if (drvRow.standby_request_id) {
+          db.prepare(
+            `UPDATE driver_standby_requests
+             SET status = 'RELEASED', released_by_user_id = ?, released_by_name = ?, released_at = ?, updated_at = datetime('now')
+             WHERE id = ? AND status = 'ACTIVE'`
+          ).run(req.user!.id, req.user!.nickname, new Date().toISOString(), drvRow.standby_request_id);
+        }
+        db.prepare(
+          `UPDATE driver_profiles
+           SET availability_status = 'Active', is_standby_blocked = 0, standby_purpose = NULL,
+               standby_expense_limit = 0, standby_request_id = NULL, standby_started_at = NULL, standby_until = NULL,
+               updated_at = datetime('now')
+           WHERE id = ?`
+        ).run(nextDefaultDriver);
+      }
+    }
 
     const updated = db.prepare('SELECT * FROM vehicles WHERE id = ?').get(vehicleId);
     recordAudit(db, req.user, 'VEHICLE_UPDATED', 'VEHICLE', vehicleId, prev, updated);

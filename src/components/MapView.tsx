@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import { ArrowLeft, Crosshair, LocateFixed, Navigation2, Users, WifiOff, Layers, Map as MapIcon, Mountain, Plus, Minus, Maximize2, Minimize2, Scan } from 'lucide-react';
+import { ArrowLeft, Crosshair, LocateFixed, Loader2, Navigation2, Users, WifiOff, Layers, Map as MapIcon, Mountain, Plus, Minus, Maximize2, Minimize2, Scan } from 'lucide-react';
 import { apiRequest } from '../api';
 import { computeMapBearingDegrees, getDriverAvatarDataUri, getTopDownMapCarSvg } from './CarAvatarArt';
 import { useAppLanguage } from '../utils/i18n';
@@ -262,6 +262,7 @@ interface MapViewProps {
   isExpanded?: boolean;
   onToggleExpand?: () => void;
   focusTrigger?: number;
+  locateTrigger?: number;
 }
 
 export const MapView: React.FC<MapViewProps> = ({
@@ -303,6 +304,7 @@ export const MapView: React.FC<MapViewProps> = ({
   isExpanded = false,
   onToggleExpand,
   focusTrigger = 0,
+  locateTrigger = 0,
 }) => {
   const { t } = useAppLanguage();
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
@@ -586,12 +588,42 @@ export const MapView: React.FC<MapViewProps> = ({
     };
   }, []);
 
-  // Automatically center on first GPS fix, and in Driver mode automatically follow & slightly zoom out
-  // whenever the driver approaches or passes the edge of the phone viewport so road direction ahead stays visible
+  // Track explicit user Locate Me clicks so async GPS fixes ALWAYS fly the camera to user's current position
+  const pendingLocateMeRef = useRef<boolean>(false);
+  const lastLocateTriggerRef = useRef<number>(locateTrigger);
+
+  // Automatically center on first GPS fix (except Fleet Live Map which shows all cars first),
+  // ALWAYS fly when user taps Locate Me (pendingLocateMeRef or locateTrigger),
+  // and in Driver mode automatically follow & slightly zoom out near viewport edges
   useEffect(() => {
     const map = mapInstanceRef.current;
-    if (!map || !myCoords || !Number.isFinite(myCoords.lat) || !Number.isFinite(myCoords.lon)) return;
-    if (!hasCenteredOnMyCoordsRef.current) {
+    if (!map) return;
+
+    const myPinFallback =
+      !myCoords && currentUserId
+        ? userPins.find((p) => Number(p.user_id) === Number(currentUserId) && Number.isFinite(p.latitude) && Number.isFinite(p.longitude))
+        : null;
+    const targetLat = myCoords && Number.isFinite(myCoords.lat) ? myCoords.lat : myPinFallback ? myPinFallback.latitude : null;
+    const targetLon = myCoords && Number.isFinite(myCoords.lon) ? myCoords.lon : myPinFallback ? myPinFallback.longitude : null;
+
+    if (targetLat === null || targetLon === null) return;
+
+    const triggerChanged = locateTrigger > lastLocateTriggerRef.current;
+    if (triggerChanged || pendingLocateMeRef.current) {
+      lastLocateTriggerRef.current = locateTrigger;
+      if (myCoords && Number.isFinite(myCoords.lat) && Number.isFinite(myCoords.lon)) {
+        pendingLocateMeRef.current = false;
+      }
+      hasCenteredOnMyCoordsRef.current = true;
+      lastManualDragMsRef.current = 0;
+      map.closePopup();
+      map.flyTo([targetLat, targetLon], Math.max(map.getZoom(), 16), { animate: true, duration: 0.65 });
+      return;
+    }
+
+    if (!myCoords || !Number.isFinite(myCoords.lat) || !Number.isFinite(myCoords.lon)) return;
+    const isFleetOverview = Boolean(fleetPositions && fleetPositions.length > 0 && !driverMapMode && !showRoute);
+    if (!hasCenteredOnMyCoordsRef.current && !isFleetOverview) {
       hasCenteredOnMyCoordsRef.current = true;
       map.setView([myCoords.lat, myCoords.lon], driverMapMode ? 15 : 15, { animate: true });
       return;
@@ -627,7 +659,7 @@ export const MapView: React.FC<MapViewProps> = ({
         map.panTo([myCoords.lat, myCoords.lon], { animate: true, duration: 0.65 });
       }
     }
-  }, [myCoords, driverMapMode, followDriver, driverTripInProgress]);
+  }, [myCoords, locateTrigger, userPins, currentUserId, fleetPositions, showRoute, driverMapMode, followDriver, driverTripInProgress]);
 
   // Smoothly follow assigned driver's live GPS for passengers during IN_TRIP
   useEffect(() => {
@@ -1493,15 +1525,26 @@ export const MapView: React.FC<MapViewProps> = ({
                 type="button"
                 className={`pressable ${myCoords ? 'is-located' : ''}`}
                 onClick={() => {
+                  pendingLocateMeRef.current = true;
                   onLocateMe();
-                  if (myCoords && mapInstanceRef.current) {
-                    mapInstanceRef.current.setView([myCoords.lat, myCoords.lon], 16, { animate: true });
+                  const fallbackPin =
+                    !myCoords && currentUserId
+                      ? userPins.find((p) => Number(p.user_id) === Number(currentUserId) && Number.isFinite(p.latitude) && Number.isFinite(p.longitude))
+                      : null;
+                  const immediateLat = myCoords && Number.isFinite(myCoords.lat) ? myCoords.lat : fallbackPin ? fallbackPin.latitude : null;
+                  const immediateLon = myCoords && Number.isFinite(myCoords.lon) ? myCoords.lon : fallbackPin ? fallbackPin.longitude : null;
+                  if (immediateLat !== null && immediateLon !== null && mapInstanceRef.current) {
+                    mapInstanceRef.current.closePopup();
+                    mapInstanceRef.current.flyTo([immediateLat, immediateLon], Math.max(mapInstanceRef.current.getZoom(), 16), {
+                      animate: true,
+                      duration: 0.65,
+                    });
                   }
                 }}
                 aria-label={t('Detect & center on my location')}
                 title={locatingUser ? t('Detecting GPS location...') : t('Detect & center on my location')}
               >
-                <LocateFixed size={20} />
+                {locatingUser ? <Loader2 size={20} className="gf-spin" /> : <LocateFixed size={20} />}
               </button>
             )}
           </div>

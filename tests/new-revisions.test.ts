@@ -4910,8 +4910,44 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         expect(releaseSb.body.driver.availability_status).toBe('Active');
         expect(releaseSb.body.vehicle.status).toBe('Available');
 
-        // 10. Verify frontend UI hooks for Executive Standby across Employee, FM, HWS, and Driver views
+        // 10. Verify Vehicle Deactivation (Reserved / Offline) blocks employee booking with 409 & auto-clears standby_reason when restored to Available
+        const deactivateVeh = await request(testApp)
+          .patch(`/api/vehicles/${dedicatedVehId}`)
+          .set('Authorization', `Bearer ${fmToken}`)
+          .send({ status: 'Deactivated', standby_reason: 'Reserved for Board VIP Escort' });
+        expect(deactivateVeh.status).toBe(200);
+        expect(deactivateVeh.body.vehicle.status).toBe('Deactivated');
+        expect(deactivateVeh.body.vehicle.standby_reason).toBe('Reserved for Board VIP Escort');
+
+        const futureStart = new Date(Date.now() + 4 * 3600_000).toISOString();
+        const futureEnd = new Date(Date.now() + 6 * 3600_000).toISOString();
+        const bookDeactivated = await request(testApp)
+          .post('/api/trips')
+          .set('Authorization', `Bearer ${empToken}`)
+          .send({
+            vehicle_id: dedicatedVehId,
+            origin: 'Samsung SEIN-P',
+            destination: 'Jakarta',
+            purpose: 'Regular trip',
+            passenger_count: 1,
+            passenger_nickname: 'Alex',
+            start_time: futureStart,
+            end_time: futureEnd,
+          });
+        expect(bookDeactivated.status).toBe(409);
+        expect(bookDeactivated.body.error).toMatch(/Deactivated|Board VIP Escort/i);
+
+        const restoreVeh = await request(testApp)
+          .patch(`/api/vehicles/${dedicatedVehId}`)
+          .set('Authorization', `Bearer ${fmToken}`)
+          .send({ status: 'Available' });
+        expect(restoreVeh.status).toBe(200);
+        expect(restoreVeh.body.vehicle.status).toBe('Available');
+        expect(restoreVeh.body.vehicle.standby_reason).toBeNull();
+
+        // 11. Verify frontend UI hooks for Executive Standby & GPS Locate Me on ALL maps (including Admin Fleet Map)
         const appTsx = fs.readFileSync(path.resolve(__dirname, '../src/App.tsx'), 'utf-8');
+        const mapViewTsx = fs.readFileSync(path.resolve(__dirname, '../src/components/MapView.tsx'), 'utf-8');
         const calTsx = fs.readFileSync(path.resolve(__dirname, '../src/components/DriverScheduleCalendar.tsx'), 'utf-8');
         expect(appTsx).toContain('id="admin-expenses-tab-standby"');
         expect(appTsx).toContain('id="modal-driver-standby"');
@@ -4919,6 +4955,10 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         expect(appTsx).toContain('id="driver-expense-standby-strip"');
         expect(appTsx).toContain('id="user-standby-availability-banner"');
         expect(appTsx).toContain('id="home-standby-availability-strip"');
+        expect(appTsx).toContain('locateTrigger={mapLocateTrigger}');
+        expect(appTsx).toContain('gf-input-with-icon');
+        expect(mapViewTsx).toContain('pendingLocateMeRef');
+        expect(mapViewTsx).toContain('locateTrigger = 0');
         expect(calTsx).toContain("t('Blocked for Priority Duty')");
       }, 30000);
     });

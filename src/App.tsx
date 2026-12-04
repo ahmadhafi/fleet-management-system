@@ -851,6 +851,7 @@ export function App() {
   const [showAdminManualExpenseForm, setShowAdminManualExpenseForm] = useState<boolean>(false);
   const [adminMapExpanded, setAdminMapExpanded] = useState<boolean>(false);
   const [fleetFocusTrigger, setFleetFocusTrigger] = useState<number>(0);
+  const [mapLocateTrigger, setMapLocateTrigger] = useState<number>(0);
   const [homeLocationRequests, setHomeLocationRequests] = useState<any[]>([]);
   const [homeLocationDecisionLoadingId, setHomeLocationDecisionLoadingId] = useState<number | null>(null);
   const [standbyRequests, setStandbyRequests] = useState<any[]>([]);
@@ -2602,10 +2603,10 @@ export function App() {
   }, []);
 
   const detectAndReportUserLocation = useCallback(
-    (fillActiveField: boolean = false, onSuccessCallback?: () => void) => {
+    (fillActiveField: boolean = false, onSuccessCallback?: () => void, userInitiated: boolean = false) => {
       if (!user || !('geolocation' in navigator)) {
-        if (fillActiveField) {
-          setStatusBanner({ type: 'warning', text: 'Geolocation is not supported by your browser. Please search or pin on the map.' });
+        if (fillActiveField || userInitiated) {
+          setStatusBanner({ type: 'warning', text: 'Geolocation is not supported by your browser. Please enable GPS or search on the map.' });
         }
         if (onSuccessCallback) {
           markLocationVerified();
@@ -2614,70 +2615,95 @@ export function App() {
         return;
       }
       setLocatingUser(true);
-      navigator.geolocation.getCurrentPosition(
-        async (pos) => {
-          const lat = pos.coords.latitude;
-          const lon = pos.coords.longitude;
-          const accuracy = Math.round(pos.coords.accuracy || 25);
-          setMyCoords({ lat, lon, accuracy });
-          markLocationVerified();
 
-          let resolvedLabel = `${lat.toFixed(5)}, ${lon.toFixed(5)}`;
-          try {
-            const rev = await apiRequest(`/api/geocode/reverse?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}`);
-            if (rev?.name) {
-              resolvedLabel = rev.name;
-            }
-          } catch {
-            // keep coordinate label
-          }
+      const handleGeoSuccess = async (pos: GeolocationPosition) => {
+        const lat = pos.coords.latitude;
+        const lon = pos.coords.longitude;
+        const accuracy = Math.round(pos.coords.accuracy || 25);
+        setMyCoords({ lat, lon, accuracy });
+        markLocationVerified();
+        if (userInitiated) {
+          setMapLocateTrigger((n) => n + 1);
+        }
 
-          // Only fill pickup/destination when the user explicitly taps "Current Location" (leave pickup blank by default)
-          if (fillActiveField) {
-            if (activeRouteField === 'pickup') {
-              setBookOrigin(resolvedLabel);
-              setOriginCoords({ lat, lon });
-              setActiveRouteField('destination');
-            } else {
-              setBookDest(resolvedLabel);
-              setDestCoords({ lat, lon });
-            }
+        let resolvedLabel = `${lat.toFixed(5)}, ${lon.toFixed(5)}`;
+        try {
+          const rev = await apiRequest(`/api/geocode/reverse?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}`);
+          if (rev?.name) {
+            resolvedLabel = rev.name;
           }
+        } catch {
+          // keep coordinate label
+        }
 
-          // Send user's location to backend so their pinpoint dot appears on the map for all users
-          try {
-            await apiRequest('/api/location/ping', {
-              method: 'POST',
-              body: JSON.stringify({
-                latitude: lat,
-                longitude: lon,
-                accuracy_meters: accuracy,
-                address_label: resolvedLabel,
-              }),
-            });
-            const pinRes = await apiRequest('/api/location/pins');
-            setUserPins(pinRes.pins || []);
-          } catch {
-            // ignore transient network error
-          } finally {
-            setLocatingUser(false);
-            if (onSuccessCallback) onSuccessCallback();
+        // Only fill pickup/destination when the user explicitly taps "Current Location" (leave pickup blank by default)
+        if (fillActiveField) {
+          if (activeRouteField === 'pickup') {
+            setBookOrigin(resolvedLabel);
+            setOriginCoords({ lat, lon });
+            setActiveRouteField('destination');
+          } else {
+            setBookDest(resolvedLabel);
+            setDestCoords({ lat, lon });
           }
-        },
-        () => {
+        }
+
+        // Send user's location to backend so their pinpoint dot appears on the map for all users
+        try {
+          await apiRequest('/api/location/ping', {
+            method: 'POST',
+            body: JSON.stringify({
+              latitude: lat,
+              longitude: lon,
+              accuracy_meters: accuracy,
+              address_label: resolvedLabel,
+            }),
+          });
+          const pinRes = await apiRequest('/api/location/pins');
+          setUserPins(pinRes.pins || []);
+        } catch {
+          // ignore transient network error
+        } finally {
           setLocatingUser(false);
-          if (fillActiveField) {
-            setStatusBanner({ type: 'warning', text: 'Unable to read GPS position. Type an address or use Pin on map.' });
+          if (onSuccessCallback) onSuccessCallback();
+        }
+      };
+
+      const handleGeoFinalError = (geoErr?: GeolocationPositionError) => {
+        setLocatingUser(false);
+        if (fillActiveField || userInitiated) {
+          const denied = geoErr?.code === 1;
+          setStatusBanner({
+            type: 'warning',
+            text: denied
+              ? t('Location permission is blocked in your browser. Please allow GPS access in site settings.')
+              : t('Unable to read GPS position. Please make sure device Location/GPS is turned on.'),
+          });
+        }
+        if (onSuccessCallback) {
+          markLocationVerified();
+          onSuccessCallback();
+        }
+      };
+
+      navigator.geolocation.getCurrentPosition(
+        handleGeoSuccess,
+        (firstErr) => {
+          // If permission explicitly denied, don't retry; otherwise retry with network/Wi-Fi accuracy for indoor Chrome
+          if (firstErr?.code === 1) {
+            handleGeoFinalError(firstErr);
+            return;
           }
-          if (onSuccessCallback) {
-            markLocationVerified();
-            onSuccessCallback();
-          }
+          navigator.geolocation.getCurrentPosition(
+            handleGeoSuccess,
+            handleGeoFinalError,
+            { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 }
+          );
         },
         { enableHighAccuracy: true, timeout: 7000, maximumAge: 15000 }
       );
     },
-    [user, activeRouteField, markLocationVerified]
+    [user, activeRouteField, markLocationVerified, t]
   );
 
   // Prompt user for Location Permission before using an operational car if not yet granted
@@ -5171,11 +5197,53 @@ export function App() {
                 <input
                   type="text"
                   className="gf-input"
-                  placeholder="e.g., Reserved for VIP Visit"
+                  placeholder="e.g., Reserved for VIP Visit / Executive Escort"
                   value={editingVehicle.standby_reason || ''}
                   onChange={(e) => setEditingVehicle({ ...editingVehicle, standby_reason: e.target.value })}
                 />
               </div>
+              {(editingVehicle.status === 'Standby' || editingVehicle.status === 'Deactivated') && editingVehicle.default_driver_id && (
+                <div
+                  style={{
+                    padding: '9px 11px',
+                    borderRadius: '10px',
+                    background: '#fef3c7',
+                    border: '1px solid #f59e0b',
+                    color: '#92400e',
+                    fontSize: '11.5px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '6px',
+                  }}
+                >
+                  <div style={{ fontWeight: 700 }}>
+                    {t('Need to block driver & car together for Executive Escort with a Standby Expense Limit?')}
+                  </div>
+                  <button
+                    type="button"
+                    className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                    style={{ minHeight: '32px', fontSize: '11.5px' }}
+                    onClick={() => {
+                      const drvObj = drivers.find((dr) => Number(dr.id) === Number(editingVehicle.default_driver_id));
+                      const vehLabel = `${editingVehicle.make} ${editingVehicle.model} (${editingVehicle.registration_plate})`;
+                      const reasonPrefill = editingVehicle.standby_reason || 'Executive Escort';
+                      const targetDrvId = Number(editingVehicle.default_driver_id);
+                      setEditingVehicle(null);
+                      setStandbyModalTarget({
+                        driverId: targetDrvId,
+                        driverName: drvObj?.full_name || editingVehicle.default_driver_name || 'Driver',
+                        vehicleLabel: vehLabel,
+                        purpose: reasonPrefill,
+                        expense_limit: '500000',
+                        end_time: '',
+                        notes: '',
+                      });
+                    }}
+                  >
+                    <Lock size={12} /> {t('Open Executive Standby Request (Head of WS)')}
+                  </button>
+                </div>
+              )}
               <div>
                 <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>Dedicated Driver (Fixed Car Assignment)</label>
                 <select
@@ -11036,8 +11104,8 @@ export function App() {
                       <Search size={16} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: 'var(--color-text-secondary)', pointerEvents: 'none' }} />
                       <input
                         type="text"
-                        className="gf-input"
-                        style={{ paddingLeft: '36px', paddingRight: driverSearchQuery ? '32px' : '12px', height: '38px', width: '100%', fontSize: '13px', borderRadius: '10px' }}
+                        className="gf-input gf-input-with-icon"
+                        style={{ paddingLeft: '38px', paddingRight: driverSearchQuery ? '32px' : '12px', height: '38px', width: '100%', fontSize: '13px', borderRadius: '10px' }}
                         placeholder={t('Search driver, plate, or passenger...')}
                         value={driverSearchQuery}
                         onChange={(e) => setDriverSearchQuery(e.target.value)}
@@ -11173,6 +11241,9 @@ export function App() {
                     destination=""
                     showRoute={false}
                     pinMode={false}
+                    myCoords={myCoords}
+                    locatingUser={locatingUser}
+                    locateTrigger={mapLocateTrigger}
                     fleetPositions={filteredFleetPositions}
                     userPins={userPins}
                     currentUserId={user.id}
@@ -11181,7 +11252,10 @@ export function App() {
                     isExpanded={adminMapExpanded}
                     onToggleExpand={() => setAdminMapExpanded((v) => !v)}
                     onSelectVehicle={(veh) => setFocusedVehicleId(veh.id)}
-                    onLocateMe={() => detectAndReportUserLocation(false)}
+                    onLocateMe={() => {
+                      setFocusedVehicleId(null);
+                      detectAndReportUserLocation(false, undefined, true);
+                    }}
                   />
                 </div>
 
@@ -12529,7 +12603,51 @@ export function App() {
                                     {v.standby_reason && <div className="type-caption">{v.standby_reason}</div>}
                                   </td>
                                   <td>
-                                    <div style={{ display: 'flex', gap: '8px' }}>
+                                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                                      {v.default_driver_id && (
+                                        Number(v.default_driver_standby_blocked) === 1 ? (
+                                          <button
+                                            type="button"
+                                            className="gf-btn gf-btn-primary gf-btn-sm"
+                                            style={{ minHeight: '32px', padding: '0 9px', fontSize: '11.5px' }}
+                                            onClick={async () => {
+                                              const drvObj = drivers.find((dr) => Number(dr.id) === Number(v.default_driver_id));
+                                              if (drvObj?.standby_request_id) {
+                                                await handleReleaseStandbyRequest({ id: drvObj.standby_request_id });
+                                              } else {
+                                                await apiRequest(`/api/vehicles/${v.id}`, {
+                                                  method: 'PATCH',
+                                                  body: JSON.stringify({ status: 'Available', standby_reason: null }),
+                                                });
+                                                await loadAllData(user);
+                                              }
+                                            }}
+                                          >
+                                            {t('Release to Active')}
+                                          </button>
+                                        ) : (
+                                          <button
+                                            id={`btn-vehicle-standby-${v.id}`}
+                                            type="button"
+                                            className="gf-btn gf-btn-secondary gf-btn-sm"
+                                            style={{ minHeight: '32px', padding: '0 9px', fontSize: '11.5px', background: '#fef3c7', color: '#92400e', borderColor: '#f59e0b' }}
+                                            onClick={() => {
+                                              const drvObj = drivers.find((dr) => Number(dr.id) === Number(v.default_driver_id));
+                                              setStandbyModalTarget({
+                                                driverId: Number(v.default_driver_id),
+                                                driverName: drvObj?.full_name || v.default_driver_name || 'Driver',
+                                                vehicleLabel: `${v.make} ${v.model} (${v.registration_plate})`,
+                                                purpose: v.standby_reason || 'Executive Escort',
+                                                expense_limit: '500000',
+                                                end_time: '',
+                                                notes: '',
+                                              });
+                                            }}
+                                          >
+                                            <Lock size={12} /> {t('Standby / Block')}
+                                          </button>
+                                        )
+                                      )}
                                       <button type="button" className="gf-btn gf-btn-secondary" onClick={() => setEditingVehicle({ ...v })}>
                                         <Edit3 size={15} /> Edit
                                       </button>
@@ -12584,11 +12702,56 @@ export function App() {
                               {v.default_driver_phone && <span className="mono">{v.default_driver_phone}</span>}
                             </div>
 
-                            {v.standby_reason && (
-                              <div className="type-caption" style={{ color: '#b45309' }}>Note: {v.standby_reason}</div>
+                            {(v.standby_reason || v.default_driver_standby_purpose) && (
+                              <div className="type-caption" style={{ color: '#b45309', fontWeight: 700 }}>
+                                {t('Note')}: {v.default_driver_standby_purpose || v.standby_reason}
+                              </div>
                             )}
 
-                            <div style={{ display: 'flex', gap: '6px', paddingTop: '6px', borderTop: '1px solid var(--color-divider)' }}>
+                            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', paddingTop: '6px', borderTop: '1px solid var(--color-divider)' }}>
+                              {v.default_driver_id && (
+                                Number(v.default_driver_standby_blocked) === 1 ? (
+                                  <button
+                                    type="button"
+                                    className="gf-proto-btn gf-proto-btn-s pressable"
+                                    style={{ flex: '1 1 110px', background: '#0072de', color: '#ffffff', border: 'none' }}
+                                    onClick={async () => {
+                                      const drvObj = drivers.find((dr) => Number(dr.id) === Number(v.default_driver_id));
+                                      if (drvObj?.standby_request_id) {
+                                        await handleReleaseStandbyRequest({ id: drvObj.standby_request_id });
+                                      } else {
+                                        await apiRequest(`/api/vehicles/${v.id}`, {
+                                          method: 'PATCH',
+                                          body: JSON.stringify({ status: 'Available', standby_reason: null }),
+                                        });
+                                        await loadAllData(user);
+                                      }
+                                    }}
+                                  >
+                                    {t('Release to Active')}
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className="gf-proto-btn gf-proto-btn-s pressable"
+                                    style={{ flex: '1 1 110px', background: '#fef3c7', color: '#92400e', border: '1px solid #f59e0b' }}
+                                    onClick={() => {
+                                      const drvObj = drivers.find((dr) => Number(dr.id) === Number(v.default_driver_id));
+                                      setStandbyModalTarget({
+                                        driverId: Number(v.default_driver_id),
+                                        driverName: drvObj?.full_name || v.default_driver_name || 'Driver',
+                                        vehicleLabel: `${v.make} ${v.model} (${v.registration_plate})`,
+                                        purpose: v.standby_reason || 'Executive Escort',
+                                        expense_limit: '500000',
+                                        end_time: '',
+                                        notes: '',
+                                      });
+                                    }}
+                                  >
+                                    <Lock size={12} /> {t('Standby / Block')}
+                                  </button>
+                                )
+                              )}
                               <button type="button" className="gf-proto-btn gf-proto-btn-g gf-proto-btn-s pressable" style={{ flex: 1 }} onClick={() => setEditingVehicle({ ...v })}>
                                 <Edit3 size={13} /> Edit
                               </button>
@@ -17380,7 +17543,7 @@ export function App() {
         }
       }
       const standbyBlockedVehicles = vehicles.filter(
-        (v) => v.status === 'Standby' || Number(v.default_driver_standby_blocked) === 1
+        (v) => (v.status && v.status !== 'Available') || Number(v.default_driver_standby_blocked) === 1
       );
       const availableVehiclesCount = vehicles.filter(
         (v) =>
@@ -17927,7 +18090,7 @@ export function App() {
             {/* Live Executive Standby / Priority Block Availability Strip for Employees */}
             {(() => {
               const homeStandbyCars = vehicles.filter(
-                (v) => v.status === 'Standby' || Number(v.default_driver_standby_blocked) === 1
+                (v) => (v.status && v.status !== 'Available') || Number(v.default_driver_standby_blocked) === 1
               );
               if (homeStandbyCars.length === 0) return null;
               return (
@@ -20881,11 +21044,15 @@ export function App() {
                       type="button"
                       id="driver-fab-locate"
                       className="gf-driver-map-fab pressable"
-                      onClick={() => detectAndReportUserLocation(false)}
+                      onClick={() => detectAndReportUserLocation(false, undefined, true)}
                       title={t('Detect & center on my location')}
                       aria-label={t('Detect & center on my location')}
                     >
-                      <LocateFixed size={20} style={{ color: isDriverOnline ? '#0072de' : '#1f1f1f' }} />
+                      {locatingUser ? (
+                        <Loader2 size={20} className="gf-spin" style={{ color: '#0072de' }} />
+                      ) : (
+                        <LocateFixed size={20} style={{ color: isDriverOnline ? '#0072de' : '#1f1f1f' }} />
+                      )}
                     </button>
                   </div>
                 )}
@@ -21109,10 +21276,11 @@ export function App() {
                   originCoords={isDriverDispatchMap && activeDriverDispatch ? driverOriginCoords : originCoords}
                   destCoords={isDriverDispatchMap && activeDriverDispatch ? driverDestCoords : destCoords}
                   myCoords={myCoords}
+                  locateTrigger={mapLocateTrigger}
                   userPins={[]}
                   fleetPositions={undefined}
                   currentUserId={user.id}
-                  onLocateMe={() => detectAndReportUserLocation(false)}
+                  onLocateMe={() => detectAndReportUserLocation(false, undefined, true)}
                   locatingUser={locatingUser}
                   showRoute={isDriverDispatchMap ? Boolean(activeDriverDispatch?.destination && driverDestCoords) : showRouteOnMap}
                   routeGeometry={isDriverDispatchMap && activeDriverDispatch ? driverRoute?.geometry || null : calculatedRoute?.geometry || null}

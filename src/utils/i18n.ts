@@ -1533,6 +1533,10 @@ export const TRANSLATION_ITEMS: TranslationItem[] = [
   { en: 'Please enter a valid expense limit.', id: 'Masukkan nominal limit biaya yang valid.', ko: '유효한 경비 한도를 입력해 주세요.' },
   { en: 'Limit updated', id: 'Limit diperbarui', ko: '한도 업데이트됨' },
   { en: 'View Schedule', id: 'Lihat Jadwal', ko: '일정 보기' },
+  { en: 'Location permission is blocked in your browser. Please allow GPS access in site settings.', id: 'Izin lokasi diblokir oleh browser. Mohon aktifkan izin GPS di pengaturan situs Chrome.', ko: '브라우저에서 위치 권한이 차단되었습니다. 사이트 설정에서 GPS를 허용해 주세요.' },
+  { en: 'Unable to read GPS position. Please make sure device Location/GPS is turned on.', id: 'Gagal membaca posisi GPS. Pastikan Lokasi/GPS HP dalam keadaan aktif.', ko: 'GPS 위치를 읽을 수 없습니다. 기기의 위치/GPS가 켜져 있는지 확인해 주세요.' },
+  { en: 'Need to block driver & car together for Executive Escort with a Standby Expense Limit?', id: 'Perlu memblokir driver & mobil bersamaan untuk Executive Escort dengan Limit Biaya Standby?', ko: '임원 의전을 위해 기사와 차량을 함께 차단하고 대기 경비 한도를 설정하시겠습니까?' },
+  { en: 'Open Executive Standby Request (Head of WS)', id: 'Ajukan Executive Standby (Persetujuan Head of WS)', ko: '임원 대기 요청 열기 (Head of WS 승인)' },
 ];
 
 /**
