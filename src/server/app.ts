@@ -2145,8 +2145,195 @@ export function createApp() {
   });
 
   // ============================================================================
-  // 4. DRIVER MANAGEMENT (DRV-01 to DRV-07)
+  // 4. DRIVER MANAGEMENT (DRV-01 to DRV-07) & OPERATIONAL FUNDS HELPERS
   // ============================================================================
+
+  const DEFAULT_WEEKLY_OPERATIONAL_FUNDS = 2500000;
+  const LOW_OPERATIONAL_BALANCE_THRESHOLD = 500000;
+
+  const parseSqliteUtcMs = (ts: unknown): number => {
+    if (!ts) return NaN;
+    const raw = String(ts).trim();
+    if (!raw) return NaN;
+    const normalized = raw.includes('T') ? raw : `${raw.replace(' ', 'T')}Z`;
+    return new Date(normalized).getTime();
+  };
+
+  const getWibWeekStartMs = (nowMs = Date.now()): number => {
+    // WIB is UTC+7; compute Monday 00:00:00 WIB in UTC ms
+    const wibMs = nowMs + 7 * 3600_000;
+    const wibDate = new Date(wibMs);
+    const day = wibDate.getUTCDay(); // 0=Sun, 1=Mon, ...
+    const diffToMon = (day + 6) % 7;
+    const monStartWib = Date.UTC(
+      wibDate.getUTCFullYear(),
+      wibDate.getUTCMonth(),
+      wibDate.getUTCDate() - diffToMon,
+      0,
+      0,
+      0,
+      0
+    );
+    return monStartWib - 7 * 3600_000;
+  };
+
+  const getDriverOperationalSummary = (db: ReturnType<typeof getDb>, driverProfileId: number) => {
+    const dp = db
+      .prepare('SELECT id, user_id, full_name, petty_cash_balance, weekly_operational_budget FROM driver_profiles WHERE id = ?')
+      .get(driverProfileId) as
+      | { id: number; user_id: number; full_name: string; petty_cash_balance?: number; weekly_operational_budget?: number }
+      | undefined;
+    const balance = Number(dp?.petty_cash_balance ?? DEFAULT_WEEKLY_OPERATIONAL_FUNDS);
+    const weeklyBudget = Number(dp?.weekly_operational_budget ?? DEFAULT_WEEKLY_OPERATIONAL_FUNDS) || DEFAULT_WEEKLY_OPERATIONAL_FUNDS;
+    const weekStartMs = getWibWeekStartMs();
+
+    const expRows = db
+      .prepare(
+        `SELECT amount, date_time, created_at, approval_status
+         FROM expenses
+         WHERE (driver_profile_id = ? OR submitted_by = ?)
+           AND approval_status != 'REJECTED'`
+      )
+      .all(driverProfileId, dp?.user_id ?? -1) as Array<{ amount: number; date_time?: string; created_at?: string; approval_status: string }>;
+
+    let weeklySpent = 0;
+    let weeklyPending = 0;
+    for (const r of expRows) {
+      const ms = parseSqliteUtcMs(r.created_at || r.date_time);
+      if (!Number.isNaN(ms) && ms >= weekStartMs) {
+        weeklySpent += Number(r.amount || 0);
+        if (['PENDING', 'SUBMITTED'].includes(String(r.approval_status || '').toUpperCase())) {
+          weeklyPending += Number(r.amount || 0);
+        }
+      }
+    }
+
+    const topupRows = db
+      .prepare(
+        `SELECT approved_amount, requested_amount, mode, created_at, updated_at, fm_decided_at, hws_decided_at
+         FROM operational_fund_topup_requests
+         WHERE driver_profile_id = ? AND status = 'APPROVED'`
+      )
+      .all(driverProfileId) as Array<{
+        approved_amount?: number | null;
+        requested_amount: number;
+        mode?: string;
+        created_at?: string;
+        updated_at?: string;
+        fm_decided_at?: string;
+        hws_decided_at?: string;
+      }>;
+
+    let weeklyTopupTotal = 0;
+    for (const tr of topupRows) {
+      const ms = parseSqliteUtcMs(tr.hws_decided_at || tr.fm_decided_at || tr.updated_at || tr.created_at);
+      if (!Number.isNaN(ms) && ms >= weekStartMs) {
+        weeklyTopupTotal += Number(tr.approved_amount ?? tr.requested_amount ?? 0);
+      }
+    }
+
+    const pendingTopupCountRow = db
+      .prepare(
+        `SELECT COUNT(*) as cnt FROM operational_fund_topup_requests
+         WHERE driver_profile_id = ? AND status IN ('PENDING_FM', 'PENDING_HWS')`
+      )
+      .get(driverProfileId) as { cnt?: number } | undefined;
+
+    return {
+      driver_profile_id: driverProfileId,
+      operational_funds_balance: balance,
+      petty_cash_balance: balance,
+      weekly_operational_budget: weeklyBudget,
+      weekly_spent: weeklySpent,
+      weekly_pending: weeklyPending,
+      weekly_topup_total: weeklyTopupTotal,
+      weekly_topup_remaining: Math.max(0, weeklyBudget - weeklyTopupTotal),
+      utilization_percent: Math.min(100, Math.round((weeklySpent / Math.max(1, weeklyBudget)) * 100)),
+      is_low_balance: balance < LOW_OPERATIONAL_BALANCE_THRESHOLD,
+      low_balance_threshold: LOW_OPERATIONAL_BALANCE_THRESHOLD,
+      pending_topup_count: Number(pendingTopupCountRow?.cnt || 0),
+    };
+  };
+
+  const applyOperationalFundDelta = (
+    db: ReturnType<typeof getDb>,
+    params: {
+      driverProfileId: number;
+      txType:
+        | 'EXPENSE_DEDUCT'
+        | 'EXPENSE_REJECTED_REFUND'
+        | 'EXPENSE_DELETED_REFUND'
+        | 'FARE_ADJUSTMENT'
+        | 'TOPUP_DRIVER_PROPOSAL'
+        | 'TOPUP_FM_DIRECT'
+        | 'BALANCE_SET';
+      amountDelta?: number;
+      setExactBalance?: number;
+      relatedExpenseId?: number | null;
+      relatedTopupId?: number | null;
+      actorUserId?: number | null;
+      actorName?: string | null;
+      note?: string | null;
+    }
+  ) => {
+    const dpRow = db
+      .prepare('SELECT id, user_id, full_name, petty_cash_balance FROM driver_profiles WHERE id = ?')
+      .get(params.driverProfileId) as { id: number; user_id: number; full_name: string; petty_cash_balance?: number } | undefined;
+    if (!dpRow) return null;
+
+    const balanceBefore = Number(dpRow.petty_cash_balance ?? DEFAULT_WEEKLY_OPERATIONAL_FUNDS);
+    const balanceAfter =
+      params.setExactBalance !== undefined
+        ? Number(params.setExactBalance)
+        : Number((balanceBefore + Number(params.amountDelta || 0)).toFixed(2));
+    const actualDelta = Number((balanceAfter - balanceBefore).toFixed(2));
+
+    db.prepare("UPDATE driver_profiles SET petty_cash_balance = ?, updated_at = datetime('now') WHERE id = ?").run(
+      balanceAfter,
+      params.driverProfileId
+    );
+
+    db.prepare(
+      `INSERT INTO operational_fund_transactions (
+        driver_profile_id, tx_type, amount_delta, balance_before, balance_after,
+        related_expense_id, related_topup_id, actor_user_id, actor_name, note
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      params.driverProfileId,
+      params.txType,
+      actualDelta,
+      balanceBefore,
+      balanceAfter,
+      params.relatedExpenseId ?? null,
+      params.relatedTopupId ?? null,
+      params.actorUserId ?? null,
+      params.actorName ?? null,
+      params.note ?? null
+    );
+
+    // Trigger Low Operational Funds Alert if balance crosses below Rp 500.000
+    if (balanceBefore >= LOW_OPERATIONAL_BALANCE_THRESHOLD && balanceAfter < LOW_OPERATIONAL_BALANCE_THRESHOLD) {
+      try {
+        sendUserNotification(db, {
+          userId: dpRow.user_id,
+          triggerType: 'OPERATIONAL_FUNDS_LOW',
+          title: 'Saldo Dana Operasional Menipis',
+          body: `Sisa Dana Operasional Anda Rp ${balanceAfter.toLocaleString('id-ID')} (di bawah Rp 500.000). Silakan ajukan Top-Up ke Fleet Manager.`,
+          relatedEntityType: 'DRIVER_PROFILE',
+          relatedEntityId: params.driverProfileId,
+        });
+        notifyRole(db, 'FM', {
+          triggerType: 'OPERATIONAL_FUNDS_LOW',
+          title: `Dana Operasional Rendah: ${dpRow.full_name}`,
+          body: `Saldo Dana Operasional ${dpRow.full_name} tersisa Rp ${balanceAfter.toLocaleString('id-ID')} (< Rp 500.000). Pertimbangkan Top-Up mingguan.`,
+          relatedEntityType: 'DRIVER_PROFILE',
+          relatedEntityId: params.driverProfileId,
+        });
+      } catch {}
+    }
+
+    return { balanceBefore, balanceAfter, actualDelta };
+  };
 
   app.get('/api/drivers', requireAuth, (req: Request, res: Response) => {
     const db = getDb();
@@ -2185,8 +2372,19 @@ export function createApp() {
              ORDER BY id DESC LIMIT 1`
           )
           .get(Number(d.id)) || null;
+        const opSummary = getDriverOperationalSummary(db, Number(d.id));
         return {
           ...d,
+          operational_funds_balance: opSummary.operational_funds_balance,
+          petty_cash_balance: opSummary.operational_funds_balance,
+          weekly_operational_budget: opSummary.weekly_operational_budget,
+          weekly_spent: opSummary.weekly_spent,
+          weekly_pending: opSummary.weekly_pending,
+          weekly_topup_total: opSummary.weekly_topup_total,
+          weekly_topup_remaining: opSummary.weekly_topup_remaining,
+          utilization_percent: opSummary.utilization_percent,
+          is_low_balance: opSummary.is_low_balance,
+          pending_topup_count: opSummary.pending_topup_count,
           is_standby_blocked: isStandbyBlocked,
           standby_expense_limit: standbyExpenseLimit,
           standby_expense_used: standbyExpenseUsed,
@@ -3055,7 +3253,7 @@ export function createApp() {
         userId: dp.user_id,
         triggerType: 'DRIVER_STANDBY_ACTIVATED',
         title: `Mode Executive Standby Aktif: ${purpose}`,
-        body: `Anda & kendaraan ${dedicatedVeh?.registration_plate || ''} dijadwalkan Executive Standby (${purpose}). Limit biaya fleksibel (tol/parkir/reimburse): Rp ${expenseLimit.toLocaleString('id-ID')}.`,
+        body: `Anda & kendaraan ${dedicatedVeh?.registration_plate || ''} dijadwalkan Executive Standby (${purpose}). Limit Dana Operasional fleksibel (tol/parkir/BBM): Rp ${expenseLimit.toLocaleString('id-ID')}.`,
         relatedEntityType: 'DRIVER_STANDBY_REQUEST',
         relatedEntityId: reqId,
       });
@@ -3135,7 +3333,7 @@ export function createApp() {
         userId: Number(existing.driver_user_id),
         triggerType: 'DRIVER_STANDBY_ACTIVATED',
         title: `Executive Standby Disetujui: ${existing.purpose}`,
-        body: `Head of WS menyetujui Executive Standby Anda${existing.vehicle_plate ? ` (${existing.vehicle_plate})` : ''} untuk ${existing.purpose}. Limit biaya tol/parkir/reimburse: Rp ${finalLimit.toLocaleString('id-ID')} (tanpa wajib commute Rumah-SEIN-P).`,
+        body: `Head of WS menyetujui Executive Standby Anda${existing.vehicle_plate ? ` (${existing.vehicle_plate})` : ''} untuk ${existing.purpose}. Limit Dana Operasional (tol/parkir/BBM): Rp ${finalLimit.toLocaleString('id-ID')} (tanpa wajib commute Rumah-SEIN-P).`,
         relatedEntityType: 'DRIVER_STANDBY_REQUEST',
         relatedEntityId: reqId,
       });
@@ -7625,14 +7823,16 @@ export function createApp() {
     res.json({ maintenanceRecord: updated });
   });
 
-  // Expenses (EXP-01 to EXP-08, Driver Reimbursements & Petty Cash Mechanism)
+  // Expenses (EXP-01 to EXP-08 — Unified Operational Funds / Dana Operasional, Rp 2,500,000/week per driver)
   app.get('/api/expenses', requireAuth, (req: Request, res: Response) => {
     const db = getDb();
     const user = req.user!;
     const isPrivileged = isPrivilegedRole(user);
     const sql = isPrivileged
       ? `SELECT e.*, v.registration_plate, v.make, v.model, v.energy_type, u.nickname as submitted_by_name,
-                dp.full_name as driver_name, dp.petty_cash_balance as driver_petty_cash_balance,
+                dp.full_name as driver_name,
+                dp.petty_cash_balance as driver_operational_funds_balance,
+                dp.petty_cash_balance as driver_petty_cash_balance,
                 tr.purpose as trip_purpose, tr.origin as trip_origin, tr.destination as trip_destination,
                 tr.start_time as trip_start_time, tr.status as trip_status,
                 tr.commute_type as trip_commute_type, tr.gps_verified as trip_gps_verified,
@@ -7644,7 +7844,9 @@ export function createApp() {
          LEFT JOIN trip_requests tr ON tr.id = e.trip_request_id
          ORDER BY e.date_time DESC, e.id DESC`
       : `SELECT e.*, v.registration_plate, v.make, v.model, v.energy_type, u.nickname as submitted_by_name,
-                dp.full_name as driver_name, dp.petty_cash_balance as driver_petty_cash_balance,
+                dp.full_name as driver_name,
+                dp.petty_cash_balance as driver_operational_funds_balance,
+                dp.petty_cash_balance as driver_petty_cash_balance,
                 tr.purpose as trip_purpose, tr.origin as trip_origin, tr.destination as trip_destination,
                 tr.start_time as trip_start_time, tr.status as trip_status,
                 tr.commute_type as trip_commute_type, tr.gps_verified as trip_gps_verified,
@@ -7658,15 +7860,26 @@ export function createApp() {
          ORDER BY e.date_time DESC, e.id DESC`;
     const expenses = isPrivileged ? db.prepare(sql).all() : db.prepare(sql).all(user.id);
 
-    let pettyCashBalance: number | null = null;
+    let operationalBalance: number | null = null;
+    let operationalSummary: ReturnType<typeof getDriverOperationalSummary> | null = null;
     if (user.role === 'DRV') {
       const dpRow = db
-        .prepare('SELECT petty_cash_balance FROM driver_profiles WHERE user_id = ? OR id = ? LIMIT 1')
-        .get(user.id, user.driver_profile_id ?? -1) as { petty_cash_balance?: number } | undefined;
-      pettyCashBalance = dpRow?.petty_cash_balance ?? 500000;
+        .prepare('SELECT id FROM driver_profiles WHERE user_id = ? OR id = ? LIMIT 1')
+        .get(user.id, user.driver_profile_id ?? -1) as { id?: number } | undefined;
+      if (dpRow?.id) {
+        operationalSummary = getDriverOperationalSummary(db, dpRow.id);
+        operationalBalance = operationalSummary.operational_funds_balance;
+      } else {
+        operationalBalance = DEFAULT_WEEKLY_OPERATIONAL_FUNDS;
+      }
     }
 
-    res.json({ expenses, petty_cash_balance: pettyCashBalance });
+    res.json({
+      expenses,
+      operational_funds_balance: operationalBalance,
+      petty_cash_balance: operationalBalance,
+      operational_summary: operationalSummary,
+    });
   });
 
   app.post('/api/expenses', requireAuth, requireRoles(['ADM', 'FM', 'DRV', 'EMP'], true), (req: Request, res: Response) => {
@@ -7681,10 +7894,10 @@ export function createApp() {
       category,
       amount,
       description,
-      payment_source,
       no_receipt,
       is_scanned,
       require_trip_order,
+      require_receipt,
       receipt_document_id,
       receipt_base64,
       receipt_data_url,
@@ -7692,13 +7905,43 @@ export function createApp() {
       receipt_filename,
     } = req.body ?? {};
 
-    // Item #7: For logged-in drivers (DRV), automatically resolve their driver_profile_id and their assigned/dedicated vehicle
-    // so reimbursements can never get mixed up with other drivers' vehicles.
+    // Resolve driver profile and dedicated vehicle so Operational Funds never mix across drivers
     let resolvedDriverProfileId: number | null = user.driver_profile_id ?? null;
     if (!resolvedDriverProfileId && user.role === 'DRV') {
       const dp = db.prepare('SELECT id FROM driver_profiles WHERE user_id = ?').get(user.id) as { id: number } | undefined;
       resolvedDriverProfileId = dp?.id ?? null;
     }
+
+    const normalizedCategory =
+      category === 'Gasoline'
+        ? 'Gas'
+        : category === 'EV Charging'
+        ? 'Charging'
+        : category === 'Service'
+        ? 'Maintenance'
+        : category;
+    if (
+      ![
+        'Parking',
+        'Toll',
+        'Gas',
+        'Charging',
+        'Car Care',
+        'Maintenance',
+        'Cleaning',
+        'Accessories',
+        'Other',
+      ].includes(normalizedCategory)
+    ) {
+      res.status(400).json({
+        error: 'Invalid expense category. Supported categories: Parking, Toll, Gas, Charging, Car Care, Maintenance, Cleaning, Accessories, Other',
+      });
+      return;
+    }
+
+    // Fare & Trip Assignment rule: Parking & Toll require a Trip/Commute/Standby assignment + FM Fare Assignment;
+    // Gas, EV Charging, Maintenance, Car Care, etc. do NOT require a Trip/Fare assignment.
+    const fareAssignmentRequired = normalizedCategory === 'Parking' || normalizedCategory === 'Toll';
 
     // Check if driver is currently in an ACTIVE Executive Standby / Special Block assignment
     let activeStandbyRow: {
@@ -7732,17 +7975,17 @@ export function createApp() {
         .prepare('SELECT id, vehicle_id, status, commute_type, start_time FROM trip_requests WHERE id = ?')
         .get(resolvedTripId) as { id: number; vehicle_id: number; status: string; commute_type?: string | null; start_time?: string | null } | undefined;
       if (!linkedTrip) {
-        res.status(400).json({ error: 'Linked trip order not found. Every trip/petty cash expense must reference a valid order.' });
+        res.status(400).json({ error: 'Linked trip order not found. Please select a valid Trip Order.' });
         return;
       }
       tripVehicleId = linkedTrip.vehicle_id;
       linkedTripCommuteType = linkedTrip.commute_type || null;
 
-      // Anti-Fraud Commute Toll Rule: Max 1x Tol Berangkat & 1x Tol Pulang per workday per driver (amount stays flexible!)
+      // Anti-Fraud Commute Toll Rule: Max 1x Tol Berangkat & 1x Tol Pulang per workday per driver
       if (
         linkedTripCommuteType &&
         ['COMMUTE_TO_FACTORY', 'COMMUTE_TO_HOME'].includes(linkedTripCommuteType) &&
-        String(category || '').toLowerCase() === 'toll'
+        normalizedCategory === 'Toll'
       ) {
         const tripDayWib = new Date((linkedTrip.start_time ? new Date(linkedTrip.start_time).getTime() : Date.now()) + 7 * 3600_000)
           .toISOString()
@@ -7772,24 +8015,22 @@ export function createApp() {
         }
       }
     } else if (activeStandbyRow) {
-      // Flexible Executive Standby Mode: Driver can claim Toll, Parking, Reimbursement, etc.
-      // without needing a standard Trip Order or Home <-> SEIN-P commute!
+      // Flexible Executive Standby Mode: Driver can claim Toll, Parking, etc. without regular Trip Order
       resolvedTripId = null;
       linkedStandbyId = activeStandbyRow.id;
       linkedStandbyPurpose = activeStandbyRow.purpose;
       if (activeStandbyRow.vehicle_id) {
         tripVehicleId = activeStandbyRow.vehicle_id;
       }
-    } else if (require_trip_order === true) {
+    } else if (fareAssignmentRequired && require_trip_order === true) {
       res.status(400).json({
-        error: 'Setiap transaksi Petty Cash / biaya perjalanan harus terhubung dengan pesanan (Trip Order) di aplikasi.',
+        error: 'Parking and Toll expenses must be linked to a Trip Order, Commute, or Executive Standby assignment.',
       });
       return;
     }
 
     let resolvedVehicleId: number | null = tripVehicleId || (vehicle_id ? Number(vehicle_id) : null);
     if (user.role === 'DRV' && resolvedDriverProfileId && !tripVehicleId) {
-      // Find vehicles assigned or dedicated to this logged-in driver
       const activeAsnVeh = db
         .prepare('SELECT vehicle_id FROM assignments WHERE driver_profile_id = ? AND is_current = 1 ORDER BY id DESC LIMIT 1')
         .get(resolvedDriverProfileId) as { vehicle_id: number } | undefined;
@@ -7805,7 +8046,6 @@ export function createApp() {
       if (!resolvedVehicleId && primaryDriverVehicleId) {
         resolvedVehicleId = primaryDriverVehicleId;
       } else if (resolvedVehicleId && driverAllowedVehicleIds.size > 0 && !driverAllowedVehicleIds.has(resolvedVehicleId)) {
-        // Check if the requested vehicle is dedicated to a DIFFERENT driver; if so, enforce the logged-in driver's own vehicle
         const requestedVeh = db.prepare('SELECT default_driver_id FROM vehicles WHERE id = ?').get(resolvedVehicleId) as
           | { default_driver_id: number | null }
           | undefined;
@@ -7820,36 +8060,9 @@ export function createApp() {
       return;
     }
 
-    const normalizedCategory =
-      category === 'Gasoline'
-        ? 'Gas'
-        : category === 'EV Charging'
-        ? 'Charging'
-        : category === 'Service'
-        ? 'Maintenance'
-        : category;
-    if (
-      ![
-        'Parking',
-        'Toll',
-        'Gas',
-        'Charging',
-        'Car Care',
-        'Maintenance',
-        'Cleaning',
-        'Accessories',
-        'Other',
-      ].includes(normalizedCategory)
-    ) {
-      res.status(400).json({
-        error: 'Invalid expense category. Supported categories: Parking, Toll, Gas, Charging, Car Care, Maintenance, Cleaning, Accessories, Other',
-      });
-      return;
-    }
-
     const vehRow = db
-      .prepare('SELECT id, energy_type, registration_plate FROM vehicles WHERE id = ?')
-      .get(resolvedVehicleId) as { id: number; energy_type: string; registration_plate: string } | undefined;
+      .prepare('SELECT id, energy_type, registration_plate, default_driver_id FROM vehicles WHERE id = ?')
+      .get(resolvedVehicleId) as { id: number; energy_type: string; registration_plate: string; default_driver_id?: number | null } | undefined;
     if (!vehRow) {
       res.status(404).json({ error: 'Selected vehicle not found' });
       return;
@@ -7867,12 +8080,18 @@ export function createApp() {
       return;
     }
 
-    const normalizedPaymentSource =
-      payment_source && ['PETTY_CASH', 'DRIVER_ADVANCE', 'PERSONAL_CASH', 'E_TOLL'].includes(String(payment_source).toUpperCase())
-        ? String(payment_source).toUpperCase()
-        : 'PETTY_CASH';
+    // Unified Operational Funds (Reimbursement removed)
+    const normalizedPaymentSource = 'OPERATIONAL_FUNDS';
     const isNoReceiptFlag = no_receipt === true || no_receipt === 1 || no_receipt === '1' ? 1 : 0;
     const isScannedFlag = is_scanned === true || is_scanned === 1 || is_scanned === '1' ? 1 : 0;
+
+    // Only Parkir Liar (Parking + no_receipt=1) may bypass receipt photo
+    if (isNoReceiptFlag === 1 && normalizedCategory !== 'Parking') {
+      res.status(400).json({
+        error: 'No-receipt option is only available for Parkir Liar (Unofficial Parking). Please attach a receipt photo.',
+      });
+      return;
+    }
 
     let finalDocId: number | null = receipt_document_id ? Number(receipt_document_id) : null;
     let finalDataUrl: string | null = null;
@@ -7958,7 +8177,17 @@ export function createApp() {
       }
     }
 
-    // Evaluate FM-defined Standby expense limit (A2: allow submission with Over-Limit flag + mandatory Head of WS approval)
+    // Mandatory Receipt Photo enforcement for all non-Parkir-Liar claims submitted by drivers (or when require_receipt=true)
+    const mustAttachReceipt = !(normalizedCategory === 'Parking' && isNoReceiptFlag === 1) && (user.role === 'DRV' || require_receipt === true);
+    if (mustAttachReceipt && !finalDocId && !finalDataUrl) {
+      res.status(400).json({
+        code: 'RECEIPT_PHOTO_REQUIRED',
+        error: 'Foto struk wajib diunggah untuk kategori ini. Hanya Parkir Liar (Tanpa Struk) yang dapat diajukan tanpa foto struk.',
+      });
+      return;
+    }
+
+    // Evaluate FM-defined Standby expense limit (allow submission with Over-Limit flag + mandatory Head of WS approval)
     let isOverLimitFlag = 0;
     let overLimitAmount = 0;
     let requiresHwsApprovalFlag = 0;
@@ -8002,10 +8231,11 @@ export function createApp() {
     const result = db
       .prepare(
         `INSERT INTO expenses (
-          vehicle_id, trip_request_id, submitted_by, driver_profile_id, date_time, category, amount, description,
-          payment_source, no_receipt, is_scanned, receipt_document_id, receipt_data_url, receipt_filename,
+          vehicle_id, trip_request_id, submitted_by, driver_profile_id, date_time, category, amount, submitted_amount,
+          fare_assignment_required, description, payment_source, no_receipt, is_scanned,
+          receipt_document_id, receipt_data_url, receipt_filename, reimbursement_status,
           standby_request_id, standby_purpose, is_over_limit, over_limit_amount, requires_hws_approval, hws_approval_status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NOT_APPLICABLE', ?, ?, ?, ?, ?, ?)`
       )
       .run(
         resolvedVehicleId,
@@ -8015,6 +8245,8 @@ export function createApp() {
         date_time || new Date().toISOString(),
         normalizedCategory,
         numAmount,
+        numAmount,
+        fareAssignmentRequired ? 1 : 0,
         String(description).trim(),
         normalizedPaymentSource,
         isNoReceiptFlag,
@@ -8035,16 +8267,21 @@ export function createApp() {
       db.prepare('UPDATE documents SET entity_id = ? WHERE id = ?').run(expenseId, finalDocId);
     }
 
-    // Item #9: Deduct Petty Cash balance when driver submits a PETTY_CASH expense (e.g. cash parking)
-    let updatedPettyCash: number | null = null;
-    if (resolvedDriverProfileId && normalizedPaymentSource === 'PETTY_CASH') {
-      db.prepare(
-        "UPDATE driver_profiles SET petty_cash_balance = COALESCE(petty_cash_balance, 500000) - ?, updated_at = datetime('now') WHERE id = ?"
-      ).run(numAmount, resolvedDriverProfileId);
-      const dpRow = db.prepare('SELECT petty_cash_balance FROM driver_profiles WHERE id = ?').get(resolvedDriverProfileId) as
-        | { petty_cash_balance: number }
-        | undefined;
-      updatedPettyCash = dpRow?.petty_cash_balance ?? null;
+    // Real Weekly Operational Funds Wallet: deduct immediately from driver's Operational Funds & log ledger transaction
+    let updatedBalance: number | null = null;
+    let operationalSummary: ReturnType<typeof getDriverOperationalSummary> | null = null;
+    if (resolvedDriverProfileId) {
+      const txRes = applyOperationalFundDelta(db, {
+        driverProfileId: resolvedDriverProfileId,
+        txType: 'EXPENSE_DEDUCT',
+        amountDelta: -numAmount,
+        relatedExpenseId: expenseId,
+        actorUserId: user.id,
+        actorName: user.nickname,
+        note: `${normalizedCategory}${isNoReceiptFlag === 1 ? ' (Parkir Liar)' : ''} — ${String(description).trim()}`,
+      });
+      updatedBalance = txRes?.balanceAfter ?? null;
+      operationalSummary = getDriverOperationalSummary(db, resolvedDriverProfileId);
     }
 
     if (isOverLimitFlag === 1 && linkedStandbyId) {
@@ -8062,15 +8299,30 @@ export function createApp() {
         relatedEntityType: 'EXPENSE',
         relatedEntityId: expenseId,
       });
+    } else if (user.role === 'DRV') {
+      notifyRole(db, 'FM', {
+        triggerType: 'OPERATIONAL_EXPENSE_PENDING',
+        title: `Persetujuan Dana Operasional: ${normalizedCategory}${isNoReceiptFlag === 1 ? ' (Parkir Liar)' : ''}`,
+        body: `${user.nickname} mengajukan ${normalizedCategory} Rp ${numAmount.toLocaleString('id-ID')}${fareAssignmentRequired ? ' (memerlukan Fare Assignment FM)' : ''}.`,
+        relatedEntityType: 'EXPENSE',
+        relatedEntityId: expenseId,
+      });
     }
 
     const created = db.prepare('SELECT * FROM expenses WHERE id = ?').get(expenseId);
     recordAudit(db, req.user, 'EXPENSE_CREATED', 'EXPENSE', expenseId, null, created);
-    res.status(201).json({ expense: created, petty_cash_balance: updatedPettyCash, standby_budget: standbyBudgetSummary });
+    res.status(201).json({
+      expense: created,
+      operational_funds_balance: updatedBalance,
+      petty_cash_balance: updatedBalance,
+      operational_summary: operationalSummary,
+      standby_budget: standbyBudgetSummary,
+    });
   });
 
   app.patch('/api/expenses/:id', requireAuth, requireRoles(['ADM', 'FM']), (req: Request, res: Response) => {
     const db = getDb();
+    const user = req.user!;
     const id = Number(req.params.id);
     const prev = db.prepare('SELECT * FROM expenses WHERE id = ?').get(id) as Record<string, unknown> | undefined;
     if (!prev) {
@@ -8078,8 +8330,8 @@ export function createApp() {
       return;
     }
 
-    const { amount, description, approval_status, reimbursement_status, reason } = req.body ?? {};
-    const nextAmount = amount !== undefined ? Number(amount) : Number(prev.amount);
+    const prevApproval = String(prev.approval_status || 'PENDING').toUpperCase();
+    const { amount, fare_assigned_amount, description, approval_status, reason } = req.body ?? {};
     const nextDesc = description !== undefined ? String(description) : String(prev.description);
     const normalizedApproval =
       approval_status !== undefined
@@ -8088,64 +8340,154 @@ export function createApp() {
           : String(approval_status).toUpperCase() === 'REJECTED'
           ? 'REJECTED'
           : 'PENDING'
-        : String(prev.approval_status);
-    const normalizedReimb =
-      reimbursement_status !== undefined
-        ? String(reimbursement_status).toUpperCase().includes('REIMBURSED')
-          ? 'REIMBURSED'
-          : String(reimbursement_status).toUpperCase() === 'NOT_APPLICABLE'
-          ? 'NOT_APPLICABLE'
-          : 'PENDING'
-        : normalizedApproval === 'APPROVED'
-        ? 'REIMBURSED'
-        : String(prev.reimbursement_status);
+        : prevApproval;
 
-    // Over-Limit Standby Expense Guard: FM cannot approve/replenish before Head of WS approves the over-limit variance
-    if (
-      Number(prev.requires_hws_approval || 0) === 1 &&
-      String(prev.hws_approval_status || 'PENDING').toUpperCase() !== 'APPROVED' &&
-      (normalizedApproval === 'APPROVED' || normalizedReimb === 'REIMBURSED') &&
-      req.user!.role === 'FM'
-    ) {
+    // Prevent double approval or flipping a finalized decision
+    if (['APPROVED', 'REJECTED'].includes(prevApproval) && approval_status !== undefined) {
       res.status(409).json({
-        code: 'HWS_OVER_LIMIT_APPROVAL_REQUIRED',
-        error: 'Klaim Standby Over-Limit wajib disetujui Head of WS terlebih dahulu sebelum FM dapat menyetujui / memulihkan saldo.',
+        code: 'EXPENSE_ALREADY_FINALIZED',
+        error: `Klaim Dana Operasional ini sudah berstatus ${prevApproval} dan terkunci.`,
       });
       return;
     }
 
+    // Over-Limit Standby Expense Guard: FM cannot approve before Head of WS approves the over-limit variance
+    if (
+      Number(prev.requires_hws_approval || 0) === 1 &&
+      String(prev.hws_approval_status || 'PENDING').toUpperCase() !== 'APPROVED' &&
+      normalizedApproval === 'APPROVED' &&
+      user.role === 'FM'
+    ) {
+      res.status(409).json({
+        code: 'HWS_OVER_LIMIT_APPROVAL_REQUIRED',
+        error: 'Klaim Standby Over-Limit wajib disetujui Head of WS terlebih dahulu sebelum FM dapat menyetujui.',
+      });
+      return;
+    }
+
+    const prevAmount = Number(prev.amount || 0);
+    const isFareAssignedCategory =
+      Number(prev.fare_assignment_required || 0) === 1 ||
+      ['Parking', 'Toll'].includes(String(prev.category || ''));
+
+    let nextAmount = prevAmount;
+    let fareAssignedVal: number | null = prev.fare_assigned_amount !== undefined && prev.fare_assigned_amount !== null ? Number(prev.fare_assigned_amount) : null;
+    let fareAssignedBy: number | null = prev.fare_assigned_by ? Number(prev.fare_assigned_by) : null;
+    let fareAssignedByName: string | null = prev.fare_assigned_by_name ? String(prev.fare_assigned_by_name) : null;
+    let fareAssignedAt: string | null = prev.fare_assigned_at ? String(prev.fare_assigned_at) : null;
+
+    if (normalizedApproval === 'APPROVED' && isFareAssignedCategory) {
+      const candidateFare =
+        fare_assigned_amount !== undefined && fare_assigned_amount !== ''
+          ? Number(fare_assigned_amount)
+          : amount !== undefined && amount !== ''
+          ? Number(amount)
+          : prevAmount;
+      if (Number.isNaN(candidateFare) || candidateFare <= 0) {
+        res.status(400).json({ error: 'Valid Fare Assignment amount (> 0) is required for Parking and Toll approval.' });
+        return;
+      }
+      nextAmount = candidateFare;
+      fareAssignedVal = candidateFare;
+      fareAssignedBy = user.id;
+      fareAssignedByName = user.nickname;
+      fareAssignedAt = new Date().toISOString();
+    } else if (amount !== undefined && amount !== '') {
+      const parsedAmt = Number(amount);
+      if (Number.isNaN(parsedAmt) || parsedAmt <= 0) {
+        res.status(400).json({ error: 'Expense amount must be a positive number' });
+        return;
+      }
+      nextAmount = parsedAmt;
+    }
+
     db.prepare(
       `UPDATE expenses
-       SET amount = ?, description = ?, approval_status = ?, reimbursement_status = ?, updated_at = datetime('now')
+       SET amount = ?,
+           fare_assigned_amount = ?,
+           fare_assigned_by = ?,
+           fare_assigned_by_name = ?,
+           fare_assigned_at = ?,
+           description = ?,
+           approval_status = ?,
+           reimbursement_status = 'NOT_APPLICABLE',
+           updated_at = datetime('now')
        WHERE id = ?`
-    ).run(nextAmount, nextDesc, normalizedApproval, normalizedReimb, id);
+    ).run(
+      nextAmount,
+      fareAssignedVal,
+      fareAssignedBy,
+      fareAssignedByName,
+      fareAssignedAt,
+      nextDesc,
+      normalizedApproval,
+      id
+    );
 
-    // Item #9: Replenish/reimburse driver's Petty Cash float when a PETTY_CASH claim is APPROVED (or refund deduction if REJECTED)
     const expDriverProfileId =
       Number(prev.driver_profile_id || 0) ||
       ((db.prepare('SELECT id FROM driver_profiles WHERE user_id = ?').get(Number(prev.submitted_by)) as { id: number } | undefined)?.id ?? 0);
 
-    if (expDriverProfileId && String(prev.payment_source || 'PETTY_CASH') === 'PETTY_CASH') {
-      const wasApprovedOrRejected = ['APPROVED', 'REJECTED'].includes(String(prev.approval_status).toUpperCase());
-      if (!wasApprovedOrRejected && (normalizedApproval === 'APPROVED' || normalizedApproval === 'REJECTED')) {
-        db.prepare(
-          "UPDATE driver_profiles SET petty_cash_balance = COALESCE(petty_cash_balance, 500000) + ?, updated_at = datetime('now') WHERE id = ?"
-        ).run(nextAmount, expDriverProfileId);
+    // Real Weekly Operational Funds Wallet Accounting:
+    // - On APPROVED: do NOT auto-replenish! Balance stays reduced; only reconcile delta if FM adjusted Fare Assignment.
+    // - On REJECTED: refund the deducted amount back to the driver's Operational Funds wallet.
+    let updatedBalance: number | null = null;
+    if (expDriverProfileId && !['APPROVED', 'REJECTED'].includes(prevApproval)) {
+      if (normalizedApproval === 'REJECTED') {
+        const tx = applyOperationalFundDelta(db, {
+          driverProfileId: expDriverProfileId,
+          txType: 'EXPENSE_REJECTED_REFUND',
+          amountDelta: prevAmount,
+          relatedExpenseId: id,
+          actorUserId: user.id,
+          actorName: user.nickname,
+          note: `Pengembalian saldo klaim ditolak (${prev.category})${reason ? `: ${reason}` : ''}`,
+        });
+        updatedBalance = tx?.balanceAfter ?? null;
+      } else if (normalizedApproval === 'APPROVED' && nextAmount !== prevAmount) {
+        const diffRefundOrExtra = Number((prevAmount - nextAmount).toFixed(2));
+        const tx = applyOperationalFundDelta(db, {
+          driverProfileId: expDriverProfileId,
+          txType: 'FARE_ADJUSTMENT',
+          amountDelta: diffRefundOrExtra,
+          relatedExpenseId: id,
+          actorUserId: user.id,
+          actorName: user.nickname,
+          note: `Penyesuaian Fare Assignment FM (${prev.category}): Rp ${prevAmount.toLocaleString('id-ID')} -> Rp ${nextAmount.toLocaleString('id-ID')}`,
+        });
+        updatedBalance = tx?.balanceAfter ?? null;
       }
     }
 
-    if (approval_status && normalizedApproval !== String(prev.approval_status)) {
+    if (approval_status && normalizedApproval !== prevApproval) {
       db.prepare('INSERT INTO expense_decisions (expense_id, decider_id, decision, reason) VALUES (?, ?, ?, ?)').run(
         id,
-        req.user!.id,
+        user.id,
         normalizedApproval,
-        reason || 'Reviewed by Admin'
+        reason || (isFareAssignedCategory && normalizedApproval === 'APPROVED' ? `FM Approved with Fare Assignment Rp ${nextAmount.toLocaleString('id-ID')}` : 'Reviewed by FM')
       );
+
+      try {
+        sendUserNotification(db, {
+          userId: Number(prev.submitted_by),
+          triggerType: normalizedApproval === 'APPROVED' ? 'OPERATIONAL_EXPENSE_APPROVED' : 'OPERATIONAL_EXPENSE_REJECTED',
+          title:
+            normalizedApproval === 'APPROVED'
+              ? `Dana Operasional Disetujui (${prev.category})`
+              : `Dana Operasional Ditolak (${prev.category})`,
+          body:
+            normalizedApproval === 'APPROVED'
+              ? `${prev.category} Rp ${nextAmount.toLocaleString('id-ID')} disetujui oleh ${user.nickname}${isFareAssignedCategory ? ' (Fare Assignment dikonfirmasi)' : ''}.`
+              : `${prev.category} Rp ${prevAmount.toLocaleString('id-ID')} ditolak oleh ${user.nickname}. Saldo dikembalikan ke Dana Operasional Anda.`,
+          relatedEntityType: 'EXPENSE',
+          relatedEntityId: id,
+        });
+      } catch {}
     }
 
     const updated = db.prepare('SELECT * FROM expenses WHERE id = ?').get(id);
     recordAudit(db, req.user, 'EXPENSE_UPDATED', 'EXPENSE', id, prev, updated);
-    res.json({ expense: updated });
+    res.json({ expense: updated, operational_funds_balance: updatedBalance });
   });
 
   // Head of WS Over-Limit Standby Expense Approval Endpoint
@@ -8186,7 +8528,7 @@ export function createApp() {
       notifyRole(db, 'FM', {
         triggerType: 'EXPENSE_OVER_LIMIT_HWS_APPROVED',
         title: 'Klaim Standby Over-Limit Disetujui Head of WS',
-        body: `Head of WS (${user.nickname}) menyetujui klaim Over-Limit Rp ${Number(prev.amount || 0).toLocaleString('id-ID')} (${prev.standby_purpose || 'Standby'}). FM kini dapat menyelesaikan persetujuan & pemulihan saldo.`,
+        body: `Head of WS (${user.nickname}) menyetujui klaim Over-Limit Rp ${Number(prev.amount || 0).toLocaleString('id-ID')} (${prev.standby_purpose || 'Standby'}). FM kini dapat menyelesaikan persetujuan.`,
         relatedEntityType: 'EXPENSE',
         relatedEntityId: id,
       });
@@ -8203,18 +8545,23 @@ export function createApp() {
         ((db.prepare('SELECT id FROM driver_profiles WHERE user_id = ?').get(Number(prev.submitted_by)) as { id: number } | undefined)?.id ?? 0);
       if (
         expDriverProfileId &&
-        String(prev.payment_source || 'PETTY_CASH') === 'PETTY_CASH' &&
         !['APPROVED', 'REJECTED'].includes(String(prev.approval_status || '').toUpperCase())
       ) {
-        db.prepare(
-          "UPDATE driver_profiles SET petty_cash_balance = COALESCE(petty_cash_balance, 500000) + ?, updated_at = datetime('now') WHERE id = ?"
-        ).run(Number(prev.amount || 0), expDriverProfileId);
+        applyOperationalFundDelta(db, {
+          driverProfileId: expDriverProfileId,
+          txType: 'EXPENSE_REJECTED_REFUND',
+          amountDelta: Number(prev.amount || 0),
+          relatedExpenseId: id,
+          actorUserId: user.id,
+          actorName: user.nickname,
+          note: `Pengembalian saldo Over-Limit ditolak Head of WS${notes ? `: ${notes}` : ''}`,
+        });
       }
       sendUserNotification(db, {
         userId: Number(prev.submitted_by),
         triggerType: 'EXPENSE_OVER_LIMIT_REJECTED',
         title: 'Klaim Standby Over-Limit Ditolak Head of WS',
-        body: `Klaim biaya Over-Limit Rp ${Number(prev.amount || 0).toLocaleString('id-ID')} ditolak oleh Head of WS${notes ? `: ${notes}` : ''}.`,
+        body: `Klaim biaya Over-Limit Rp ${Number(prev.amount || 0).toLocaleString('id-ID')} ditolak oleh Head of WS${notes ? `: ${notes}` : ''}. Saldo dikembalikan ke Dana Operasional.`,
         relatedEntityType: 'EXPENSE',
         relatedEntityId: id,
       });
@@ -8232,7 +8579,7 @@ export function createApp() {
     res.json({ expense: updated });
   });
 
-  // Item #8: Delete receipt photo from an expense or delete a pending expense claim
+  // Delete receipt photo from an expense or delete a pending expense claim
   app.delete('/api/expenses/:id/receipt', requireAuth, (req: Request, res: Response) => {
     const db = getDb();
     const user = req.user!;
@@ -8284,10 +8631,21 @@ export function createApp() {
       Number(prev.driver_profile_id || 0) ||
       ((db.prepare('SELECT id FROM driver_profiles WHERE user_id = ?').get(Number(prev.submitted_by)) as { id: number } | undefined)?.id ?? 0);
 
-    if (expDriverProfileId && String(prev.payment_source || 'PETTY_CASH') === 'PETTY_CASH' && String(prev.approval_status) === 'PENDING') {
-      db.prepare(
-        "UPDATE driver_profiles SET petty_cash_balance = COALESCE(petty_cash_balance, 500000) + ?, updated_at = datetime('now') WHERE id = ?"
-      ).run(Number(prev.amount || 0), expDriverProfileId);
+    // Detach FK reference in ledger before deleting expense row
+    try {
+      db.prepare('UPDATE operational_fund_transactions SET related_expense_id = NULL WHERE related_expense_id = ?').run(id);
+    } catch {}
+
+    if (expDriverProfileId && String(prev.approval_status) === 'PENDING') {
+      applyOperationalFundDelta(db, {
+        driverProfileId: expDriverProfileId,
+        txType: 'EXPENSE_DELETED_REFUND',
+        amountDelta: Number(prev.amount || 0),
+        relatedExpenseId: null,
+        actorUserId: user.id,
+        actorName: user.nickname,
+        note: `Pengembalian saldo klaim dihapus (${prev.category})`,
+      });
     }
 
     if (prev.receipt_document_id) {
@@ -8302,14 +8660,438 @@ export function createApp() {
     res.json({ ok: true, deletedId: id });
   });
 
-  // Item #9: Admin / Fleet PIC Petty Cash Float Top-Up & Adjustment for Drivers
-  app.post('/api/drivers/:id/petty-cash-topup', requireAuth, requireRoles(['ADM', 'FM']), (req: Request, res: Response) => {
+  // ============================================================================
+  // OPERATIONAL FUNDS (DANA OPERASIONAL) — SUMMARY, TOP-UP PROPOSALS, FM DIRECT TOP-UP & LEDGER
+  // ============================================================================
+
+  app.get('/api/operational-funds/summary', requireAuth, (req: Request, res: Response) => {
     const db = getDb();
+    const user = req.user!;
+    if (isPrivilegedRole(user)) {
+      const drvs = db.prepare('SELECT id, full_name, user_id FROM driver_profiles ORDER BY id ASC').all() as Array<{
+        id: number;
+        full_name: string;
+        user_id: number;
+      }>;
+      const summaries = drvs.map((d) => ({
+        full_name: d.full_name,
+        user_id: d.user_id,
+        ...getDriverOperationalSummary(db, d.id),
+      }));
+      res.json({ summaries });
+      return;
+    }
+    const ownDrv = db
+      .prepare('SELECT id, full_name, user_id FROM driver_profiles WHERE user_id = ? OR id = ? LIMIT 1')
+      .get(user.id, user.driver_profile_id ?? -1) as { id: number; full_name: string; user_id: number } | undefined;
+    if (!ownDrv) {
+      res.json({ summaries: [], summary: null });
+      return;
+    }
+    const summary = {
+      full_name: ownDrv.full_name,
+      user_id: ownDrv.user_id,
+      ...getDriverOperationalSummary(db, ownDrv.id),
+    };
+    res.json({ summaries: [summary], summary });
+  });
+
+  app.get('/api/operational-funds/ledger', requireAuth, (req: Request, res: Response) => {
+    const db = getDb();
+    const user = req.user!;
+    const requestedDriverId = req.query.driver_profile_id ? Number(req.query.driver_profile_id) : null;
+
+    if (isPrivilegedRole(user)) {
+      const rows = requestedDriverId
+        ? db
+            .prepare(
+              `SELECT t.*, dp.full_name as driver_name
+               FROM operational_fund_transactions t
+               JOIN driver_profiles dp ON dp.id = t.driver_profile_id
+               WHERE t.driver_profile_id = ?
+               ORDER BY t.id DESC
+               LIMIT 200`
+            )
+            .all(requestedDriverId)
+        : db
+            .prepare(
+              `SELECT t.*, dp.full_name as driver_name
+               FROM operational_fund_transactions t
+               JOIN driver_profiles dp ON dp.id = t.driver_profile_id
+               ORDER BY t.id DESC
+               LIMIT 250`
+            )
+            .all();
+      res.json({ transactions: rows });
+      return;
+    }
+
+    const ownDrv = db
+      .prepare('SELECT id FROM driver_profiles WHERE user_id = ? OR id = ? LIMIT 1')
+      .get(user.id, user.driver_profile_id ?? -1) as { id?: number } | undefined;
+    if (!ownDrv?.id) {
+      res.json({ transactions: [] });
+      return;
+    }
+    const rows = db
+      .prepare(
+        `SELECT t.*, dp.full_name as driver_name
+         FROM operational_fund_transactions t
+         JOIN driver_profiles dp ON dp.id = t.driver_profile_id
+         WHERE t.driver_profile_id = ?
+         ORDER BY t.id DESC
+         LIMIT 200`
+      )
+      .all(ownDrv.id);
+    res.json({ transactions: rows });
+  });
+
+  app.get('/api/operational-funds/topup-requests', requireAuth, (req: Request, res: Response) => {
+    const db = getDb();
+    const user = req.user!;
+    const baseQuery = `
+      SELECT r.*, dp.full_name as driver_name, dp.petty_cash_balance as current_balance,
+             dp.weekly_operational_budget,
+             (SELECT v.registration_plate FROM vehicles v WHERE v.default_driver_id = dp.id ORDER BY v.id ASC LIMIT 1) as vehicle_plate
+      FROM operational_fund_topup_requests r
+      JOIN driver_profiles dp ON dp.id = r.driver_profile_id
+    `;
+    let rows: Array<Record<string, unknown>>;
+    if (isPrivilegedRole(user)) {
+      rows = db.prepare(`${baseQuery} ORDER BY CASE WHEN r.status IN ('PENDING_FM', 'PENDING_HWS') THEN 0 ELSE 1 END, r.id DESC LIMIT 200`).all() as Array<
+        Record<string, unknown>
+      >;
+    } else {
+      const ownDrv = db
+        .prepare('SELECT id FROM driver_profiles WHERE user_id = ? OR id = ? LIMIT 1')
+        .get(user.id, user.driver_profile_id ?? -1) as { id?: number } | undefined;
+      if (!ownDrv?.id) {
+        res.json({ requests: [] });
+        return;
+      }
+      rows = db
+        .prepare(`${baseQuery} WHERE r.driver_profile_id = ? ORDER BY r.id DESC LIMIT 100`)
+        .all(ownDrv.id) as Array<Record<string, unknown>>;
+    }
+    res.json({ requests: rows });
+  });
+
+  // Mechanism 1: Driver Proposes Operational Funds Top-Up -> Requires FM Approval (and Head of WS if > Rp 2.5M/week)
+  app.post('/api/operational-funds/topup-requests', requireAuth, requireRoles(['DRV', 'FM', 'ADM']), (req: Request, res: Response) => {
+    const db = getDb();
+    const user = req.user!;
+    const requestedAmount = Number(req.body?.requested_amount ?? req.body?.amount);
+    const notes = req.body?.notes ? String(req.body.notes).trim() : null;
+
+    if (Number.isNaN(requestedAmount) || requestedAmount <= 0) {
+      res.status(400).json({ error: 'Valid top-up amount (> 0) is required' });
+      return;
+    }
+
+    let driverProfileId = req.body?.driver_profile_id ? Number(req.body.driver_profile_id) : null;
+    if (user.role === 'DRV') {
+      const ownDrv = db
+        .prepare('SELECT id FROM driver_profiles WHERE user_id = ? OR id = ? LIMIT 1')
+        .get(user.id, user.driver_profile_id ?? -1) as { id?: number } | undefined;
+      driverProfileId = ownDrv?.id ?? null;
+    }
+    if (!driverProfileId) {
+      res.status(400).json({ error: 'Driver profile not found' });
+      return;
+    }
+
+    const drv = db.prepare('SELECT id, full_name, user_id, petty_cash_balance, weekly_operational_budget FROM driver_profiles WHERE id = ?').get(driverProfileId) as
+      | { id: number; full_name: string; user_id: number; petty_cash_balance: number; weekly_operational_budget?: number }
+      | undefined;
+    if (!drv) {
+      res.status(404).json({ error: 'Driver profile not found' });
+      return;
+    }
+
+    const summary = getDriverOperationalSummary(db, driverProfileId);
+    const weeklyTopupBefore = summary.weekly_topup_total;
+    const weeklyTopupProjected = weeklyTopupBefore + requestedAmount;
+    const weeklyCap = summary.weekly_operational_budget || DEFAULT_WEEKLY_OPERATIONAL_FUNDS;
+    const requiresHws = weeklyTopupProjected > weeklyCap ? 1 : 0;
+
+    const ins = db
+      .prepare(
+        `INSERT INTO operational_fund_topup_requests (
+          driver_profile_id, requested_by_user_id, requested_by_name, requested_by_role,
+          request_type, mode, requested_amount, notes, status,
+          requires_hws_approval, weekly_topup_before, weekly_topup_projected
+        ) VALUES (?, ?, ?, ?, 'DRIVER_PROPOSAL', 'ADD', ?, ?, 'PENDING_FM', ?, ?, ?)`
+      )
+      .run(
+        driverProfileId,
+        user.id,
+        user.nickname,
+        user.role,
+        requestedAmount,
+        notes,
+        requiresHws,
+        weeklyTopupBefore,
+        weeklyTopupProjected
+      );
+
+    const reqId = Number(ins.lastInsertRowid);
+    const created = db
+      .prepare(
+        `SELECT r.*, dp.full_name as driver_name, dp.petty_cash_balance as current_balance
+         FROM operational_fund_topup_requests r
+         JOIN driver_profiles dp ON dp.id = r.driver_profile_id
+         WHERE r.id = ?`
+      )
+      .get(reqId);
+
+    notifyRole(db, 'FM', {
+      triggerType: 'OPERATIONAL_TOPUP_PROPOSED',
+      title: `Pengajuan Top-Up Dana Operasional: ${drv.full_name}`,
+      body: `${drv.full_name} mengajukan Top-Up Dana Operasional Rp ${requestedAmount.toLocaleString('id-ID')}${notes ? ` (${notes})` : ''}${requiresHws ? ' — Melebihi pagu Rp 2,5 jt/minggu (memerlukan persetujuan Head of WS setelah FM)' : ''}.`,
+      relatedEntityType: 'OPERATIONAL_TOPUP',
+      relatedEntityId: reqId,
+    });
+
+    recordAudit(db, user, 'OPERATIONAL_TOPUP_REQUESTED', 'OPERATIONAL_TOPUP', reqId, null, created);
+    res.status(201).json({ ok: true, request: created, operational_summary: summary });
+  });
+
+  // FM & Head of WS Decision on Operational Funds Top-Up Requests
+  app.post('/api/operational-funds/topup-requests/:id/decision', requireAuth, requireRoles(['FM', 'HWS', 'ADM']), (req: Request, res: Response) => {
+    const db = getDb();
+    const user = req.user!;
+    const reqId = Number(req.params.id);
+    const decision = String(req.body?.decision || '').toUpperCase();
+    const notes = req.body?.notes ? String(req.body.notes).trim() : null;
+    const customAmountRaw = req.body?.approved_amount ?? req.body?.amount;
+
+    if (!['APPROVED', 'REJECTED'].includes(decision)) {
+      res.status(400).json({ error: 'decision must be APPROVED or REJECTED' });
+      return;
+    }
+
+    const existing = db
+      .prepare(
+        `SELECT r.*, dp.full_name as driver_name, dp.user_id as driver_user_id, dp.petty_cash_balance as current_balance
+         FROM operational_fund_topup_requests r
+         JOIN driver_profiles dp ON dp.id = r.driver_profile_id
+         WHERE r.id = ?`
+      )
+      .get(reqId) as Record<string, unknown> | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Top-up request not found' });
+      return;
+    }
+
+    const curStatus = String(existing.status || '').toUpperCase();
+    if (curStatus === 'APPROVED' || curStatus === 'REJECTED') {
+      res.status(409).json({ error: `Pengajuan Top-Up ini sudah berstatus ${curStatus} dan terkunci.` });
+      return;
+    }
+
+    const driverProfileId = Number(existing.driver_profile_id);
+    const driverUserId = Number(existing.driver_user_id);
+    const driverName = String(existing.driver_name || 'Driver');
+    const summary = getDriverOperationalSummary(db, driverProfileId);
+    const weeklyCap = summary.weekly_operational_budget || DEFAULT_WEEKLY_OPERATIONAL_FUNDS;
+    const nowIso = new Date().toISOString();
+
+    const parsedCustom =
+      customAmountRaw !== undefined && customAmountRaw !== '' && !Number.isNaN(Number(customAmountRaw))
+        ? Number(customAmountRaw)
+        : null;
+    const effectiveAmount =
+      parsedCustom !== null
+        ? parsedCustom
+        : existing.approved_amount !== null && existing.approved_amount !== undefined
+        ? Number(existing.approved_amount)
+        : Number(existing.requested_amount);
+
+    if (decision === 'APPROVED' && (Number.isNaN(effectiveAmount) || effectiveAmount <= 0)) {
+      res.status(400).json({ error: 'Valid approved top-up amount (> 0) is required' });
+      return;
+    }
+
+    if (curStatus === 'PENDING_FM') {
+      if (user.role === 'HWS') {
+        res.status(409).json({ error: 'Pengajuan ini masih menunggu persetujuan Tahap 1 dari Fleet Manager.' });
+        return;
+      }
+
+      if (decision === 'REJECTED') {
+        db.prepare(
+          `UPDATE operational_fund_topup_requests
+           SET status = 'REJECTED', fm_user_id = ?, fm_by_name = ?, fm_decided_at = ?, fm_notes = ?, updated_at = datetime('now')
+           WHERE id = ?`
+        ).run(user.id, user.nickname, nowIso, notes, reqId);
+
+        sendUserNotification(db, {
+          userId: driverUserId,
+          triggerType: 'OPERATIONAL_TOPUP_REJECTED',
+          title: 'Pengajuan Top-Up Ditolak FM',
+          body: `Pengajuan Top-Up Dana Operasional Rp ${Number(existing.requested_amount).toLocaleString('id-ID')} ditolak oleh ${user.nickname}${notes ? `: ${notes}` : ''}.`,
+          relatedEntityType: 'OPERATIONAL_TOPUP',
+          relatedEntityId: reqId,
+        });
+      } else {
+        const weeklyTopupBefore = summary.weekly_topup_total;
+        const weeklyTopupProjected = weeklyTopupBefore + effectiveAmount;
+        const exceedsWeeklyCap = weeklyTopupProjected > weeklyCap;
+
+        if (exceedsWeeklyCap && user.role === 'FM') {
+          db.prepare(
+            `UPDATE operational_fund_topup_requests
+             SET status = 'PENDING_HWS',
+                 approved_amount = ?,
+                 requires_hws_approval = 1,
+                 weekly_topup_before = ?,
+                 weekly_topup_projected = ?,
+                 fm_user_id = ?,
+                 fm_by_name = ?,
+                 fm_decided_at = ?,
+                 fm_notes = ?,
+                 updated_at = datetime('now')
+             WHERE id = ?`
+          ).run(effectiveAmount, weeklyTopupBefore, weeklyTopupProjected, user.id, user.nickname, nowIso, notes, reqId);
+
+          notifyRole(db, 'HWS', {
+            triggerType: 'OPERATIONAL_TOPUP_HWS_REQUIRED',
+            title: `Persetujuan Head of WS: Top-Up > Rp 2,5 jt/minggu (${driverName})`,
+            body: `FM (${user.nickname}) menyetujui Top-Up Rp ${effectiveAmount.toLocaleString('id-ID')} untuk ${driverName}. Total Top-Up minggu ini menjadi Rp ${weeklyTopupProjected.toLocaleString('id-ID')} (melebihi pagu Rp 2.500.000/minggu). Menunggu persetujuan Head of WS.`,
+            relatedEntityType: 'OPERATIONAL_TOPUP',
+            relatedEntityId: reqId,
+          });
+        } else {
+          db.prepare(
+            `UPDATE operational_fund_topup_requests
+             SET status = 'APPROVED',
+                 approved_amount = ?,
+                 weekly_topup_before = ?,
+                 weekly_topup_projected = ?,
+                 fm_user_id = ?,
+                 fm_by_name = ?,
+                 fm_decided_at = ?,
+                 fm_notes = ?,
+                 updated_at = datetime('now')
+             WHERE id = ?`
+          ).run(effectiveAmount, weeklyTopupBefore, weeklyTopupProjected, user.id, user.nickname, nowIso, notes, reqId);
+
+          applyOperationalFundDelta(db, {
+            driverProfileId,
+            txType: 'TOPUP_DRIVER_PROPOSAL',
+            amountDelta: effectiveAmount,
+            relatedTopupId: reqId,
+            actorUserId: user.id,
+            actorName: user.nickname,
+            note: `Top-Up pengajuan driver disetujui FM (${user.nickname})${notes ? `: ${notes}` : ''}`,
+          });
+
+          sendUserNotification(db, {
+            userId: driverUserId,
+            triggerType: 'OPERATIONAL_TOPUP_APPROVED',
+            title: 'Top-Up Dana Operasional Disetujui',
+            body: `Top-Up Dana Operasional Rp ${effectiveAmount.toLocaleString('id-ID')} telah disetujui oleh ${user.nickname} dan ditambahkan ke saldo Anda.`,
+            relatedEntityType: 'OPERATIONAL_TOPUP',
+            relatedEntityId: reqId,
+          });
+        }
+      }
+    } else if (curStatus === 'PENDING_HWS') {
+      if (user.role === 'FM') {
+        res.status(403).json({
+          code: 'HWS_TOPUP_APPROVAL_REQUIRED',
+          error: 'Top-Up melebihi Rp 2.500.000/minggu memerlukan persetujuan akhir dari Head of WS.',
+        });
+        return;
+      }
+
+      if (decision === 'REJECTED') {
+        db.prepare(
+          `UPDATE operational_fund_topup_requests
+           SET status = 'REJECTED', hws_user_id = ?, hws_by_name = ?, hws_decided_at = ?, hws_notes = ?, updated_at = datetime('now')
+           WHERE id = ?`
+        ).run(user.id, user.nickname, nowIso, notes, reqId);
+
+        sendUserNotification(db, {
+          userId: driverUserId,
+          triggerType: 'OPERATIONAL_TOPUP_REJECTED',
+          title: 'Top-Up Melebihi Pagu Ditolak Head of WS',
+          body: `Pengajuan Top-Up Rp ${effectiveAmount.toLocaleString('id-ID')} ditolak oleh Head of WS (${user.nickname})${notes ? `: ${notes}` : ''}.`,
+          relatedEntityType: 'OPERATIONAL_TOPUP',
+          relatedEntityId: reqId,
+        });
+      } else {
+        const isSetMode = String(existing.mode || 'ADD').toUpperCase() === 'SET';
+        const isFmDirect = String(existing.request_type || '') === 'FM_DIRECT';
+        db.prepare(
+          `UPDATE operational_fund_topup_requests
+           SET status = 'APPROVED', approved_amount = ?, hws_user_id = ?, hws_by_name = ?, hws_decided_at = ?, hws_notes = ?, updated_at = datetime('now')
+           WHERE id = ?`
+        ).run(effectiveAmount, user.id, user.nickname, nowIso, notes, reqId);
+
+        if (isSetMode) {
+          applyOperationalFundDelta(db, {
+            driverProfileId,
+            txType: 'BALANCE_SET',
+            setExactBalance: Number(existing.requested_amount),
+            relatedTopupId: reqId,
+            actorUserId: user.id,
+            actorName: user.nickname,
+            note: `Penetapan saldo Dana Operasional disetujui Head of WS (${user.nickname})${notes ? `: ${notes}` : ''}`,
+          });
+        } else {
+          applyOperationalFundDelta(db, {
+            driverProfileId,
+            txType: isFmDirect ? 'TOPUP_FM_DIRECT' : 'TOPUP_DRIVER_PROPOSAL',
+            amountDelta: effectiveAmount,
+            relatedTopupId: reqId,
+            actorUserId: user.id,
+            actorName: user.nickname,
+            note: `Top-Up (> Rp 2,5 jt/minggu) disetujui Head of WS (${user.nickname})${notes ? `: ${notes}` : ''}`,
+          });
+        }
+
+        sendUserNotification(db, {
+          userId: driverUserId,
+          triggerType: 'OPERATIONAL_TOPUP_APPROVED',
+          title: 'Top-Up Dana Operasional Disetujui Head of WS',
+          body: `Top-Up Dana Operasional Rp ${effectiveAmount.toLocaleString('id-ID')} telah disetujui Head of WS (${user.nickname}) dan dikreditkan ke saldo Anda.`,
+          relatedEntityType: 'OPERATIONAL_TOPUP',
+          relatedEntityId: reqId,
+        });
+        notifyRole(db, 'FM', {
+          triggerType: 'OPERATIONAL_TOPUP_HWS_APPROVED',
+          title: `Head of WS Menyetujui Top-Up ${driverName}`,
+          body: `Head of WS (${user.nickname}) menyetujui Top-Up Rp ${effectiveAmount.toLocaleString('id-ID')} untuk ${driverName}. Saldo sudah diperbarui.`,
+          relatedEntityType: 'OPERATIONAL_TOPUP',
+          relatedEntityId: reqId,
+        });
+      }
+    }
+
+    const updatedReq = db
+      .prepare(
+        `SELECT r.*, dp.full_name as driver_name, dp.petty_cash_balance as current_balance
+         FROM operational_fund_topup_requests r
+         JOIN driver_profiles dp ON dp.id = r.driver_profile_id
+         WHERE r.id = ?`
+      )
+      .get(reqId);
+    const updatedSummary = getDriverOperationalSummary(db, driverProfileId);
+    recordAudit(db, user, 'OPERATIONAL_TOPUP_DECIDED', 'OPERATIONAL_TOPUP', reqId, existing, updatedReq);
+    res.json({ ok: true, request: updatedReq, operational_summary: updatedSummary });
+  });
+
+  // Mechanism 2: FM / ADM / HWS Directly Assigns or Tops Up Operational Funds by typing custom amount
+  const handleDirectOperationalFundsTopup = (req: Request, res: Response) => {
+    const db = getDb();
+    const user = req.user!;
     const driverId = Number(req.params.id);
-    const { amount, mode } = req.body ?? {};
+    const { amount, mode, notes } = req.body ?? {};
     const numAmount = Number(amount);
-    if (Number.isNaN(numAmount) || numAmount < 0) {
-      res.status(400).json({ error: 'Valid petty cash amount is required' });
+    const cleanNote = notes ? String(notes).trim() : null;
+    if (Number.isNaN(numAmount) || numAmount < 0 || (String(mode || 'ADD').toUpperCase() !== 'SET' && numAmount <= 0)) {
+      res.status(400).json({ error: 'Valid Operational Funds amount is required' });
       return;
     }
 
@@ -8320,18 +9102,131 @@ export function createApp() {
     }
 
     const isSet = String(mode || 'ADD').toUpperCase() === 'SET';
-    if (isSet) {
-      db.prepare("UPDATE driver_profiles SET petty_cash_balance = ?, updated_at = datetime('now') WHERE id = ?").run(numAmount, driverId);
-    } else {
-      db.prepare(
-        "UPDATE driver_profiles SET petty_cash_balance = COALESCE(petty_cash_balance, 500000) + ?, updated_at = datetime('now') WHERE id = ?"
-      ).run(numAmount, driverId);
+    const summary = getDriverOperationalSummary(db, driverId);
+    const currentBal = summary.operational_funds_balance;
+    const effectiveAddedCredit = isSet ? Math.max(0, numAmount - currentBal) : numAmount;
+    const weeklyCap = summary.weekly_operational_budget || DEFAULT_WEEKLY_OPERATIONAL_FUNDS;
+    const weeklyTopupBefore = summary.weekly_topup_total;
+    const weeklyTopupProjected = weeklyTopupBefore + effectiveAddedCredit;
+    const exceedsWeeklyCap = effectiveAddedCredit > 0 && weeklyTopupProjected > weeklyCap;
+    const nowIso = new Date().toISOString();
+
+    // If FM's direct top-up pushes weekly top-ups above Rp 2.500.000/week -> route to Head of WS approval!
+    if (user.role === 'FM' && exceedsWeeklyCap) {
+      const ins = db
+        .prepare(
+          `INSERT INTO operational_fund_topup_requests (
+            driver_profile_id, requested_by_user_id, requested_by_name, requested_by_role,
+            request_type, mode, requested_amount, approved_amount, notes, status,
+            requires_hws_approval, weekly_topup_before, weekly_topup_projected,
+            fm_user_id, fm_by_name, fm_decided_at, fm_notes
+          ) VALUES (?, ?, ?, 'FM', 'FM_DIRECT', ?, ?, ?, ?, 'PENDING_HWS', 1, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          driverId,
+          user.id,
+          user.nickname,
+          isSet ? 'SET' : 'ADD',
+          numAmount,
+          effectiveAddedCredit,
+          cleanNote,
+          weeklyTopupBefore,
+          weeklyTopupProjected,
+          user.id,
+          user.nickname,
+          nowIso,
+          cleanNote
+        );
+      const reqId = Number(ins.lastInsertRowid);
+      const topupReq = db.prepare('SELECT * FROM operational_fund_topup_requests WHERE id = ?').get(reqId);
+
+      notifyRole(db, 'HWS', {
+        triggerType: 'OPERATIONAL_TOPUP_HWS_REQUIRED',
+        title: `Persetujuan Head of WS: Top-Up > Rp 2,5 jt/minggu (${drv.full_name})`,
+        body: `FM (${user.nickname}) mengajukan Top-Up langsung Rp ${effectiveAddedCredit.toLocaleString('id-ID')} untuk ${drv.full_name}. Total Top-Up minggu ini menjadi Rp ${weeklyTopupProjected.toLocaleString('id-ID')} (> Rp 2.500.000/minggu). Menunggu persetujuan Head of WS.`,
+        relatedEntityType: 'OPERATIONAL_TOPUP',
+        relatedEntityId: reqId,
+      });
+
+      recordAudit(db, user, 'OPERATIONAL_TOPUP_HWS_ESCALATED', 'OPERATIONAL_TOPUP', reqId, null, topupReq);
+      res.status(202).json({
+        ok: true,
+        pending_hws_approval: true,
+        message: 'Top-Up melebihi Rp 2.500.000/minggu. Permintaan telah diteruskan ke Head of WS untuk persetujuan.',
+        topup_request: topupReq,
+        driver: drv,
+        operational_summary: summary,
+      });
+      return;
     }
 
+    // Immediate credit (within Rp 2.5M/week cap, or executed by ADM/HWS)
+    const ins = db
+      .prepare(
+        `INSERT INTO operational_fund_topup_requests (
+          driver_profile_id, requested_by_user_id, requested_by_name, requested_by_role,
+          request_type, mode, requested_amount, approved_amount, notes, status,
+          requires_hws_approval, weekly_topup_before, weekly_topup_projected,
+          fm_user_id, fm_by_name, fm_decided_at, fm_notes
+        ) VALUES (?, ?, ?, ?, 'FM_DIRECT', ?, ?, ?, ?, 'APPROVED', 0, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        driverId,
+        user.id,
+        user.nickname,
+        user.role,
+        isSet ? 'SET' : 'ADD',
+        numAmount,
+        effectiveAddedCredit,
+        cleanNote,
+        weeklyTopupBefore,
+        weeklyTopupProjected,
+        user.id,
+        user.nickname,
+        nowIso,
+        cleanNote
+      );
+    const reqId = Number(ins.lastInsertRowid);
+
+    applyOperationalFundDelta(db, {
+      driverProfileId: driverId,
+      txType: isSet ? 'BALANCE_SET' : 'TOPUP_FM_DIRECT',
+      amountDelta: isSet ? undefined : numAmount,
+      setExactBalance: isSet ? numAmount : undefined,
+      relatedTopupId: reqId,
+      actorUserId: user.id,
+      actorName: user.nickname,
+      note: cleanNote || (isSet ? `Penetapan saldo Dana Operasional oleh ${user.nickname}` : `Top-Up langsung Dana Operasional oleh ${user.nickname}`),
+    });
+
+    try {
+      sendUserNotification(db, {
+        userId: Number(drv.user_id),
+        triggerType: 'OPERATIONAL_TOPUP_DIRECT',
+        title: 'Dana Operasional Diisi Ulang',
+        body: isSet
+          ? `${user.nickname} menetapkan saldo Dana Operasional Anda menjadi Rp ${numAmount.toLocaleString('id-ID')}.`
+          : `${user.nickname} menambahkan Top-Up Dana Operasional sebesar Rp ${numAmount.toLocaleString('id-ID')}.`,
+        relatedEntityType: 'DRIVER_PROFILE',
+        relatedEntityId: driverId,
+      });
+    } catch {}
+
     const updated = db.prepare('SELECT * FROM driver_profiles WHERE id = ?').get(driverId);
-    recordAudit(db, req.user, 'DRIVER_PETTY_CASH_TOPUP', 'DRIVER_PROFILE', driverId, drv, updated);
-    res.json({ ok: true, driver: updated });
-  });
+    const updatedSummary = getDriverOperationalSummary(db, driverId);
+    const topupReq = db.prepare('SELECT * FROM operational_fund_topup_requests WHERE id = ?').get(reqId);
+    recordAudit(db, req.user, 'DRIVER_OPERATIONAL_FUNDS_TOPUP', 'DRIVER_PROFILE', driverId, drv, updated);
+    res.json({
+      ok: true,
+      pending_hws_approval: false,
+      driver: { ...(updated as Record<string, unknown>), ...updatedSummary },
+      topup_request: topupReq,
+      operational_summary: updatedSummary,
+    });
+  };
+
+  app.post('/api/drivers/:id/operational-funds-topup', requireAuth, requireRoles(['ADM', 'FM', 'HWS']), handleDirectOperationalFundsTopup);
+  app.post('/api/drivers/:id/petty-cash-topup', requireAuth, requireRoles(['ADM', 'FM', 'HWS']), handleDirectOperationalFundsTopup);
 
   // Protected Documents (DOC-01 to DOC-08)
   app.get('/api/documents', requireAuth, (req: Request, res: Response) => {
@@ -9359,8 +10254,11 @@ export function createApp() {
           db.prepare('DELETE FROM booking_history').run();
           db.prepare('DELETE FROM approval_decisions').run();
           db.prepare('DELETE FROM bookings').run();
+          db.prepare('DELETE FROM operational_fund_transactions').run();
+          db.prepare('DELETE FROM operational_fund_topup_requests').run();
           db.prepare('DELETE FROM expense_decisions').run();
           db.prepare('DELETE FROM expenses').run();
+          db.prepare('DELETE FROM driver_standby_requests').run();
           db.prepare('DELETE FROM fuel_records').run();
           db.prepare('DELETE FROM ev_charging_records').run();
           db.prepare('DELETE FROM maintenance_records').run();
@@ -9382,8 +10280,10 @@ export function createApp() {
             updateVeh.run(newOdo, 'Available', v.id);
           }
 
-          // Reset driver availability
-          db.prepare("UPDATE driver_profiles SET availability_status = 'Active'").run();
+          // Reset driver availability, standby state, and Operational Funds balance to Rp 2,500,000
+          db.prepare(
+            "UPDATE driver_profiles SET availability_status = 'Active', petty_cash_balance = 2500000, is_standby_blocked = 0, standby_purpose = NULL, standby_expense_limit = 0, standby_request_id = NULL, standby_started_at = NULL, standby_until = NULL"
+          ).run();
 
           recordAudit(db, req.user, 'ADMIN_OPERATIONS_RESET', 'SYSTEM', 0, null, {
             mode: 'OPERATIONS_ONLY',
@@ -9396,8 +10296,12 @@ export function createApp() {
           db.prepare('DELETE FROM booking_history').run();
           db.prepare('DELETE FROM approval_decisions').run();
           db.prepare('DELETE FROM bookings').run();
+          db.prepare('DELETE FROM operational_fund_transactions').run();
+          db.prepare('DELETE FROM operational_fund_topup_requests').run();
           db.prepare('DELETE FROM expense_decisions').run();
           db.prepare('DELETE FROM expenses').run();
+          db.prepare('DELETE FROM driver_standby_requests').run();
+          db.prepare('DELETE FROM driver_home_change_requests').run();
           db.prepare('DELETE FROM fuel_records').run();
           db.prepare('DELETE FROM ev_charging_records').run();
           db.prepare('DELETE FROM maintenance_records').run();

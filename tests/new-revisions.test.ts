@@ -2345,9 +2345,10 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         expect(hwsBookingsRes.status).toBe(200);
         expect(hwsBookingsRes.body.can_view_all_schedules).toBe(true);
 
-        // 7. Petty Cash Reimbursement, Auto-Locked Driver Vehicle, & Receipt Photo Delete (Items 7, 8, 9)
+        // 7. Operational Funds (Rp 2.5M/week), Auto-Locked Driver Vehicle, & Receipt Photo Delete
         const beforeDriver = db.prepare('SELECT petty_cash_balance FROM driver_profiles WHERE id = ?').get(drvProfileId) as any;
-        const initialPettyCash = Number(beforeDriver.petty_cash_balance ?? 500000);
+        const initialOpFunds = Number(beforeDriver.petty_cash_balance ?? 2500000);
+        expect(initialOpFunds).toBe(2500000);
         const otherDriverVeh = db.prepare('SELECT id FROM vehicles WHERE default_driver_id IS NOT NULL AND default_driver_id != ? LIMIT 1').get(drvProfileId) as { id: number };
         const validJpegBase64 = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
 
@@ -2358,22 +2359,21 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
             vehicle_id: otherDriverVeh.id, // Even if another driver's vehicle is submitted, server auto-locks to drv_budi's assigned vehicle
             category: 'Parking',
             amount: 25000,
-            payment_source: 'PETTY_CASH',
             description: 'Cash parking at Pacific Place Mall',
             receipt_data_url: validJpegBase64,
             receipt_filename: 'parking-receipt.jpg',
           });
         expect(expCreateRes.status).toBe(201);
         const expenseId = expCreateRes.body.expense.id;
-        expect(expCreateRes.body.petty_cash_balance).toBe(initialPettyCash - 25000);
+        expect(expCreateRes.body.operational_funds_balance).toBe(initialOpFunds - 25000);
 
         const createdExpRow = db.prepare('SELECT vehicle_id, driver_profile_id, payment_source, receipt_data_url FROM expenses WHERE id = ?').get(expenseId) as any;
         expect(createdExpRow.driver_profile_id).toBe(drvProfileId);
         expect(createdExpRow.vehicle_id).not.toBe(otherDriverVeh.id);
-        expect(createdExpRow.payment_source).toBe('PETTY_CASH');
+        expect(createdExpRow.payment_source).toBe('OPERATIONAL_FUNDS');
         expect(createdExpRow.receipt_data_url).toBeTruthy();
 
-        // Delete receipt photo from expense (Item 8)
+        // Delete receipt photo from expense
         const delReceiptRes = await request(testApp)
           .delete(`/api/expenses/${expenseId}/receipt`)
           .set('Authorization', `Bearer ${localDrvToken}`);
@@ -2383,16 +2383,18 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         expect(afterDelReceiptRow.receipt_document_id).toBeNull();
         expect(afterDelReceiptRow.receipt_filename).toBeNull();
 
-        // Approve Petty Cash reimbursement -> replenishes driver's petty_cash_balance (Item 9)
+        // Approve Operational Funds Parking with FM Fare Assignment -> Real Weekly Wallet stays deducted (no auto-replenish, no Reimbursement)
         const approveExpRes = await request(testApp)
           .patch(`/api/expenses/${expenseId}`)
           .set('Authorization', `Bearer ${localFmToken}`)
-          .send({ approval_status: 'APPROVED', reason: 'Cash parking reimbursed to Petty Cash' });
+          .send({ approval_status: 'APPROVED', fare_assigned_amount: 25000, reason: 'Parking fare verified by FM' });
         expect(approveExpRes.status).toBe(200);
-        expect(approveExpRes.body.expense.reimbursement_status).toBe('REIMBURSED');
+        expect(approveExpRes.body.expense.approval_status).toBe('APPROVED');
+        expect(approveExpRes.body.expense.reimbursement_status).toBe('NOT_APPLICABLE');
+        expect(Number(approveExpRes.body.expense.fare_assigned_amount)).toBe(25000);
 
         const afterDriver = db.prepare('SELECT petty_cash_balance FROM driver_profiles WHERE id = ?').get(drvProfileId) as any;
-        expect(Number(afterDriver.petty_cash_balance)).toBe(initialPettyCash);
+        expect(Number(afterDriver.petty_cash_balance)).toBe(initialOpFunds - 25000);
 
         // 8. Verify UI source code for Items 6, 8, 11, 12
         const appTsx = fs.readFileSync(path.resolve(__dirname, '../src/App.tsx'), 'utf8');
@@ -4743,8 +4745,8 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         expect(appTsx).toContain('id="driver-status-home-btn"');
         expect(appTsx).toContain('id="input-driver-home-reason"');
         expect(appTsx).toContain('id="admin-expense-approval-center"');
-        expect(appTsx).toContain('id="admin-expenses-tab-petty-cash"');
-        expect(appTsx).toContain('id="admin-expenses-tab-reimbursement"');
+        expect(appTsx).toContain('id="admin-expenses-tab-operational-funds"');
+        expect(appTsx).toContain('id="admin-expenses-tab-topups"');
         expect(appTsx).toContain('id="admin-expenses-tab-home-locations"');
         const appShellTsx = fs.readFileSync(path.resolve(__dirname, '../src/components/AppShell.tsx'), 'utf-8');
         expect(appShellTsx).toContain('id="admin-nav-expense-approvals"');
@@ -4840,9 +4842,10 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
             standby_mode: true,
             standby_request_id: sbId,
             category: 'Toll',
-            payment_source: 'PETTY_CASH',
             amount: 120000,
             description: 'Tol bandara escort direksi',
+            receipt_data_url: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==',
+            receipt_filename: 'tol-bandara.jpg',
           });
         expect(withinLimitExp.status).toBe(201);
         expect(Number(withinLimitExp.body.expense.standby_request_id)).toBe(sbId);
@@ -4858,7 +4861,6 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
             standby_mode: true,
             standby_request_id: sbId,
             category: 'Parking',
-            payment_source: 'PERSONAL_CASH',
             no_receipt: 1,
             amount: 150000,
             description: 'Parkir VIP & valet hotel',
@@ -4889,7 +4891,7 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         const fmApproveAfterHws = await request(testApp)
           .patch(`/api/expenses/${overExpId}`)
           .set('Authorization', `Bearer ${fmToken}`)
-          .send({ approval_status: 'APPROVED', reimbursement_status: 'PENDING' });
+          .send({ approval_status: 'APPROVED', fare_assigned_amount: 150000 });
         expect(fmApproveAfterHws.status).toBe(200);
         expect(fmApproveAfterHws.body.expense.approval_status).toBe('APPROVED');
 
@@ -4960,6 +4962,266 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         expect(mapViewTsx).toContain('pendingLocateMeRef');
         expect(mapViewTsx).toContain('locateTrigger = 0');
         expect(calTsx).toContain("t('Blocked for Priority Duty')");
+      }, 30000);
+
+      it('implements Operational Funds (Rp 2.5M/week Real Weekly Wallet), removes Reimbursement, keeps Parkir Liar with FM Approval, enforces Fare Assignment only for Parking & Toll, enforces mandatory receipt photos, tracks Low-Balance alerts & Ledger, and supports both Driver Top-Up Proposal & FM Custom Top-Up with Head of WS > Rp 2.5M/week gate', async () => {
+        const fs = await import('fs');
+        const path = await import('path');
+
+        resetDbForTesting(':memory:');
+        const testApp = createApp();
+
+        const fmRes = await request(testApp).post('/api/auth/login').send({ group_username: 'fleetmgr', password: 'Fleet@123' });
+        const hwsRes = await request(testApp).post('/api/auth/login').send({ group_username: 'hws_head', password: 'Hws@123' });
+        const empRes = await request(testApp).post('/api/auth/login').send({ group_username: 'emp_alex', password: 'Emp@123' });
+        const drvRes = await request(testApp).post('/api/auth/login').send({ group_username: 'drv_budi', password: 'Driver@123' });
+        const fmToken = fmRes.body.token;
+        const hwsToken = hwsRes.body.token;
+        const empToken = empRes.body.token;
+        const drvToken = drvRes.body.token;
+        const drvProfileId = Number(drvRes.body.user.driver_profile_id || 1);
+        const validJpg = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
+
+        // 1. Default Operational Funds balance is Rp 2,500,000 / week per driver
+        const initSummaryRes = await request(testApp)
+          .get('/api/operational-funds/summary')
+          .set('Authorization', `Bearer ${drvToken}`);
+        expect(initSummaryRes.status).toBe(200);
+        expect(initSummaryRes.body.summary.operational_funds_balance).toBe(2500000);
+        expect(initSummaryRes.body.summary.weekly_operational_budget).toBe(2500000);
+        expect(initSummaryRes.body.summary.is_low_balance).toBe(false);
+
+        // 2. Mandatory Receipt Photo check: Gas without receipt is rejected (400 RECEIPT_PHOTO_REQUIRED)
+        const gasNoReceipt = await request(testApp)
+          .post('/api/expenses')
+          .set('Authorization', `Bearer ${drvToken}`)
+          .send({
+            category: 'Gas',
+            amount: 350000,
+            description: 'Pertamax tanpa foto',
+          });
+        expect(gasNoReceipt.status).toBe(400);
+        expect(gasNoReceipt.body.code).toBe('RECEIPT_PHOTO_REQUIRED');
+
+        // Also reject no_receipt=1 on Gas (only Parkir Liar allows no_receipt=1)
+        const gasForceNoReceipt = await request(testApp)
+          .post('/api/expenses')
+          .set('Authorization', `Bearer ${drvToken}`)
+          .send({
+            category: 'Gas',
+            no_receipt: 1,
+            amount: 350000,
+            description: 'Gas force no receipt',
+          });
+        expect(gasForceNoReceipt.status).toBe(400);
+
+        // 3. Gas & Maintenance do NOT require a Trip Order / Fare Assignment -> succeed with receipt photo!
+        const gasRes = await request(testApp)
+          .post('/api/expenses')
+          .set('Authorization', `Bearer ${drvToken}`)
+          .send({
+            require_trip_order: true, // Ignored for Gas because Fare/Trip assignment is only for Parking & Toll!
+            category: 'Gas',
+            amount: 400000,
+            description: 'Pertamax Shell Cikarang',
+            receipt_data_url: validJpg,
+            receipt_filename: 'gas-receipt.jpg',
+          });
+        expect(gasRes.status).toBe(201);
+        expect(Number(gasRes.body.expense.fare_assignment_required)).toBe(0);
+        expect(gasRes.body.expense.payment_source).toBe('OPERATIONAL_FUNDS');
+        expect(gasRes.body.operational_funds_balance).toBe(2100000);
+
+        // FM approves Gas -> balance stays at Rp 2.100.000 (Real Weekly Wallet, no auto-replenish!)
+        const approveGas = await request(testApp)
+          .patch(`/api/expenses/${gasRes.body.expense.id}`)
+          .set('Authorization', `Bearer ${fmToken}`)
+          .send({ approval_status: 'APPROVED' });
+        expect(approveGas.status).toBe(200);
+        expect(approveGas.body.expense.approval_status).toBe('APPROVED');
+        expect(approveGas.body.expense.reimbursement_status).toBe('NOT_APPLICABLE');
+
+        // Re-approving/rejecting already finalized expense is blocked (409)
+        const doubleDecision = await request(testApp)
+          .patch(`/api/expenses/${gasRes.body.expense.id}`)
+          .set('Authorization', `Bearer ${fmToken}`)
+          .send({ approval_status: 'REJECTED' });
+        expect(doubleDecision.status).toBe(409);
+
+        // 4. Parking & Toll DO require Trip Assignment + FM Fare Assignment!
+        const parkingWithoutTrip = await request(testApp)
+          .post('/api/expenses')
+          .set('Authorization', `Bearer ${drvToken}`)
+          .send({
+            require_trip_order: true,
+            category: 'Parking',
+            no_receipt: 1,
+            amount: 15000,
+            description: 'Parkir Liar tanpa trip',
+          });
+        expect(parkingWithoutTrip.status).toBe(400);
+
+        // Create a Trip Order for driver's vehicle
+        const vehsRes = await request(testApp).get('/api/vehicles').set('Authorization', `Bearer ${empToken}`);
+        const drvVeh = vehsRes.body.vehicles.find((v: any) => Number(v.default_driver_id) === drvProfileId) || vehsRes.body.vehicles[0];
+        const tripStart = new Date(Date.now() + 2 * 3600_000).toISOString();
+        const tripEnd = new Date(Date.now() + 4 * 3600_000).toISOString();
+        const tripRes = await request(testApp)
+          .post('/api/trips')
+          .set('Authorization', `Bearer ${empToken}`)
+          .send({
+            vehicle_id: drvVeh.id,
+            origin: 'Samsung SEIN-P',
+            destination: 'Plaza Indonesia',
+            purpose: 'Client Visit',
+            passenger_count: 1,
+            passenger_nickname: 'Alex',
+            start_time: tripStart,
+            end_time: tripEnd,
+          });
+        expect(tripRes.status).toBe(201);
+        const tripId = tripRes.body.tripId;
+
+        // Parkir Liar (no_receipt=1) linked to Trip succeeds without receipt photo, requires FM Fare Assignment!
+        const parkirLiarRes = await request(testApp)
+          .post('/api/expenses')
+          .set('Authorization', `Bearer ${drvToken}`)
+          .send({
+            trip_request_id: tripId,
+            require_trip_order: true,
+            category: 'Parking',
+            no_receipt: 1,
+            amount: 25000,
+            description: 'Parkir Liar Pinggir Jalan',
+          });
+        expect(parkirLiarRes.status).toBe(201);
+        expect(Number(parkirLiarRes.body.expense.no_receipt)).toBe(1);
+        expect(Number(parkirLiarRes.body.expense.fare_assignment_required)).toBe(1);
+        expect(parkirLiarRes.body.operational_funds_balance).toBe(2075000);
+
+        // FM approves Parkir Liar with Fare Assignment adjusted from Rp 25.000 -> Rp 15.000 (+Rp 10.000 reconciled back!)
+        const fmFareApprove = await request(testApp)
+          .patch(`/api/expenses/${parkirLiarRes.body.expense.id}`)
+          .set('Authorization', `Bearer ${fmToken}`)
+          .send({ approval_status: 'APPROVED', fare_assigned_amount: 15000, reason: 'Standard street parking fare' });
+        expect(fmFareApprove.status).toBe(200);
+        expect(Number(fmFareApprove.body.expense.amount)).toBe(15000);
+        expect(Number(fmFareApprove.body.expense.fare_assigned_amount)).toBe(15000);
+        expect(Number(fmFareApprove.body.expense.submitted_amount)).toBe(25000);
+        expect(fmFareApprove.body.operational_funds_balance).toBe(2085000);
+
+        // 5. Rejected expense refunds balance back to Operational Funds!
+        const rejectTarget = await request(testApp)
+          .post('/api/expenses')
+          .set('Authorization', `Bearer ${drvToken}`)
+          .send({
+            category: 'Maintenance',
+            amount: 100000,
+            description: 'Duplicate wiper claim',
+            receipt_data_url: validJpg,
+            receipt_filename: 'wiper.jpg',
+          });
+        expect(rejectTarget.status).toBe(201);
+        expect(rejectTarget.body.operational_funds_balance).toBe(1985000);
+
+        const rejectRes = await request(testApp)
+          .patch(`/api/expenses/${rejectTarget.body.expense.id}`)
+          .set('Authorization', `Bearer ${fmToken}`)
+          .send({ approval_status: 'REJECTED', reason: 'Duplicate receipt' });
+        expect(rejectRes.status).toBe(200);
+        expect(rejectRes.body.operational_funds_balance).toBe(2085000);
+
+        // 6. Low-Balance Alert (< Rp 500.000) triggers when Maintenance pushes balance to Rp 385.000
+        const bigMaintRes = await request(testApp)
+          .post('/api/expenses')
+          .set('Authorization', `Bearer ${drvToken}`)
+          .send({
+            category: 'Maintenance',
+            amount: 1700000,
+            description: 'Ganti Ban & Service Berkala',
+            receipt_data_url: validJpg,
+            receipt_filename: 'service.jpg',
+          });
+        expect(bigMaintRes.status).toBe(201);
+        expect(bigMaintRes.body.operational_funds_balance).toBe(385000);
+        expect(bigMaintRes.body.operational_summary.is_low_balance).toBe(true);
+
+        // 7. Mechanism 1: Driver Proposes Top-Up (Rp 600.000) -> FM approves custom amount (Rp 500.000)
+        const driverPropRes = await request(testApp)
+          .post('/api/operational-funds/topup-requests')
+          .set('Authorization', `Bearer ${drvToken}`)
+          .send({ requested_amount: 600000, notes: 'Saldo menipis setelah service' });
+        expect(driverPropRes.status).toBe(201);
+        const propId = driverPropRes.body.request.id;
+        expect(driverPropRes.body.request.status).toBe('PENDING_FM');
+
+        const fmApproveProp = await request(testApp)
+          .post(`/api/operational-funds/topup-requests/${propId}/decision`)
+          .set('Authorization', `Bearer ${fmToken}`)
+          .send({ decision: 'APPROVED', approved_amount: 500000, notes: 'Disetujui Rp 500rb dulu' });
+        expect(fmApproveProp.status).toBe(200);
+        expect(fmApproveProp.body.request.status).toBe('APPROVED');
+        expect(fmApproveProp.body.operational_summary.operational_funds_balance).toBe(885000);
+        expect(fmApproveProp.body.operational_summary.weekly_topup_total).toBe(500000);
+
+        // 8. Mechanism 2: FM Directly Assigns Custom Amount (Rp 1.200.000 -> total weekly topup Rp 1.700.000 <= Rp 2.5M -> immediate!)
+        const fmDirectWithinCap = await request(testApp)
+          .post(`/api/drivers/${drvProfileId}/operational-funds-topup`)
+          .set('Authorization', `Bearer ${fmToken}`)
+          .send({ amount: 1200000, mode: 'ADD', notes: 'Top-up mingguan langsung FM' });
+        expect(fmDirectWithinCap.status).toBe(200);
+        expect(fmDirectWithinCap.body.pending_hws_approval).toBe(false);
+        expect(fmDirectWithinCap.body.operational_summary.operational_funds_balance).toBe(2085000);
+        expect(fmDirectWithinCap.body.operational_summary.weekly_topup_total).toBe(1700000);
+
+        // 9. Head of WS Approval Gate (> Rp 2.500.000/week): FM tries to add another Rp 1.000.000 (total Rp 2.700.000 > Rp 2.5M) -> PENDING_HWS!
+        const fmDirectOverCap = await request(testApp)
+          .post(`/api/drivers/${drvProfileId}/operational-funds-topup`)
+          .set('Authorization', `Bearer ${fmToken}`)
+          .send({ amount: 1000000, mode: 'ADD', notes: 'Tambahan luar kota' });
+        expect(fmDirectOverCap.status).toBe(202);
+        expect(fmDirectOverCap.body.pending_hws_approval).toBe(true);
+        const hwsTopupId = fmDirectOverCap.body.topup_request.id;
+        expect(fmDirectOverCap.body.topup_request.status).toBe('PENDING_HWS');
+
+        // FM cannot self-approve PENDING_HWS (403)
+        const fmCannotSelfHws = await request(testApp)
+          .post(`/api/operational-funds/topup-requests/${hwsTopupId}/decision`)
+          .set('Authorization', `Bearer ${fmToken}`)
+          .send({ decision: 'APPROVED' });
+        expect(fmCannotSelfHws.status).toBe(403);
+
+        // Head of WS approves -> wallet credited +Rp 1.000.000 -> Rp 3.085.000!
+        const hwsApproveTopup = await request(testApp)
+          .post(`/api/operational-funds/topup-requests/${hwsTopupId}/decision`)
+          .set('Authorization', `Bearer ${hwsToken}`)
+          .send({ decision: 'APPROVED', notes: 'Disetujui untuk perjalanan luar kota' });
+        expect(hwsApproveTopup.status).toBe(200);
+        expect(hwsApproveTopup.body.request.status).toBe('APPROVED');
+        expect(hwsApproveTopup.body.operational_summary.operational_funds_balance).toBe(3085000);
+
+        // 10. Operational Funds Ledger records every deduction, fare adjustment, refund, and top-up
+        const ledgerRes = await request(testApp)
+          .get(`/api/operational-funds/ledger?driver_profile_id=${drvProfileId}`)
+          .set('Authorization', `Bearer ${fmToken}`);
+        expect(ledgerRes.status).toBe(200);
+        const txTypes = ledgerRes.body.transactions.map((tx: any) => tx.tx_type);
+        expect(txTypes).toContain('EXPENSE_DEDUCT');
+        expect(txTypes).toContain('FARE_ADJUSTMENT');
+        expect(txTypes).toContain('EXPENSE_REJECTED_REFUND');
+        expect(txTypes).toContain('TOPUP_DRIVER_PROPOSAL');
+        expect(txTypes).toContain('TOPUP_FM_DIRECT');
+
+        // 11. Verify frontend removed Reimbursement tab and includes all Operational Funds UI hooks
+        const appTsx = fs.readFileSync(path.resolve(__dirname, '../src/App.tsx'), 'utf-8');
+        expect(appTsx).not.toContain('id="admin-expenses-tab-reimbursement"');
+        expect(appTsx).toContain('id="admin-expenses-tab-operational-funds"');
+        expect(appTsx).toContain('id="admin-expenses-tab-topups"');
+        expect(appTsx).toContain('id="modal-driver-topup-request"');
+        expect(appTsx).toContain('id="modal-fm-direct-topup"');
+        expect(appTsx).toContain('id="modal-fm-fare-assignment"');
+        expect(appTsx).toContain('id="modal-operational-ledger"');
+        expect(appTsx).toContain('id="driver-low-balance-alert"');
       }, 30000);
     });
   });

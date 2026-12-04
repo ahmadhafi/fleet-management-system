@@ -254,7 +254,8 @@ function initializeSchema(db: AppDatabase) {
       contact_number TEXT NOT NULL,
       availability_status TEXT NOT NULL DEFAULT 'Active' CHECK (availability_status IN ('Active', 'On Leave', 'Inactive')),
       photo_url TEXT,
-      petty_cash_balance REAL NOT NULL DEFAULT 500000,
+      petty_cash_balance REAL NOT NULL DEFAULT 2500000,
+      weekly_operational_budget REAL NOT NULL DEFAULT 2500000,
       home_address TEXT,
       home_lat REAL,
       home_lon REAL,
@@ -460,15 +461,21 @@ function initializeSchema(db: AppDatabase) {
       date_time TEXT NOT NULL,
       category TEXT NOT NULL CHECK (category IN ('Parking', 'Toll', 'Gas', 'Charging', 'Gasoline', 'EV Charging', 'Car Care', 'Maintenance', 'Service', 'Cleaning', 'Accessories', 'Other')),
       amount REAL NOT NULL CHECK (amount > 0),
+      submitted_amount REAL,
+      fare_assigned_amount REAL,
+      fare_assigned_by INTEGER REFERENCES users(id),
+      fare_assigned_by_name TEXT,
+      fare_assigned_at TEXT,
+      fare_assignment_required INTEGER NOT NULL DEFAULT 0,
       description TEXT NOT NULL,
-      payment_source TEXT NOT NULL DEFAULT 'PETTY_CASH',
+      payment_source TEXT NOT NULL DEFAULT 'OPERATIONAL_FUNDS',
       no_receipt INTEGER NOT NULL DEFAULT 0,
       is_scanned INTEGER NOT NULL DEFAULT 0,
       receipt_document_id INTEGER,
       receipt_data_url TEXT,
       receipt_filename TEXT,
       approval_status TEXT NOT NULL DEFAULT 'PENDING' CHECK (approval_status IN ('PENDING', 'APPROVED', 'REJECTED')),
-      reimbursement_status TEXT NOT NULL DEFAULT 'PENDING' CHECK (reimbursement_status IN ('NOT_APPLICABLE', 'PENDING', 'REIMBURSED')),
+      reimbursement_status TEXT NOT NULL DEFAULT 'NOT_APPLICABLE' CHECK (reimbursement_status IN ('NOT_APPLICABLE', 'PENDING', 'REIMBURSED')),
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
@@ -927,12 +934,97 @@ function initializeSchema(db: AppDatabase) {
       db.exec('PRAGMA foreign_keys = ON;');
     } catch {}
   }
+  // Operational Funds (Dana Operasional) — Rp 2,500,000/week per driver, Fare Assignment, Top-Up Requests & Ledger
+  let addedWeeklyBudgetCol = false;
+  try {
+    db.exec('ALTER TABLE driver_profiles ADD COLUMN weekly_operational_budget REAL NOT NULL DEFAULT 2500000;');
+    addedWeeklyBudgetCol = true;
+  } catch {}
+  if (addedWeeklyBudgetCol) {
+    try {
+      // One-time upgrade for existing drivers who still had the legacy Rp 500.000 Petty Cash default
+      db.exec('UPDATE driver_profiles SET petty_cash_balance = 2500000 WHERE petty_cash_balance = 500000;');
+    } catch {}
+  }
+  try {
+    db.exec('ALTER TABLE expenses ADD COLUMN submitted_amount REAL;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE expenses ADD COLUMN fare_assigned_amount REAL;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE expenses ADD COLUMN fare_assigned_by INTEGER REFERENCES users(id);');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE expenses ADD COLUMN fare_assigned_by_name TEXT;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE expenses ADD COLUMN fare_assigned_at TEXT;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE expenses ADD COLUMN fare_assignment_required INTEGER NOT NULL DEFAULT 0;');
+  } catch {}
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS operational_fund_topup_requests (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        driver_profile_id INTEGER NOT NULL REFERENCES driver_profiles(id),
+        requested_by_user_id INTEGER NOT NULL REFERENCES users(id),
+        requested_by_name TEXT NOT NULL,
+        requested_by_role TEXT NOT NULL,
+        request_type TEXT NOT NULL CHECK (request_type IN ('DRIVER_PROPOSAL', 'FM_DIRECT')),
+        mode TEXT NOT NULL DEFAULT 'ADD' CHECK (mode IN ('ADD', 'SET')),
+        requested_amount REAL NOT NULL CHECK (requested_amount >= 0),
+        approved_amount REAL,
+        notes TEXT,
+        status TEXT NOT NULL DEFAULT 'PENDING_FM' CHECK (status IN ('PENDING_FM', 'PENDING_HWS', 'APPROVED', 'REJECTED')),
+        requires_hws_approval INTEGER NOT NULL DEFAULT 0,
+        weekly_topup_before REAL NOT NULL DEFAULT 0,
+        weekly_topup_projected REAL NOT NULL DEFAULT 0,
+        fm_user_id INTEGER REFERENCES users(id),
+        fm_by_name TEXT,
+        fm_decided_at TEXT,
+        fm_notes TEXT,
+        hws_user_id INTEGER REFERENCES users(id),
+        hws_by_name TEXT,
+        hws_decided_at TEXT,
+        hws_notes TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS operational_fund_transactions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        driver_profile_id INTEGER NOT NULL REFERENCES driver_profiles(id),
+        tx_type TEXT NOT NULL CHECK (tx_type IN (
+          'EXPENSE_DEDUCT',
+          'EXPENSE_REJECTED_REFUND',
+          'EXPENSE_DELETED_REFUND',
+          'FARE_ADJUSTMENT',
+          'TOPUP_DRIVER_PROPOSAL',
+          'TOPUP_FM_DIRECT',
+          'BALANCE_SET'
+        )),
+        amount_delta REAL NOT NULL,
+        balance_before REAL NOT NULL,
+        balance_after REAL NOT NULL,
+        related_expense_id INTEGER REFERENCES expenses(id),
+        related_topup_id INTEGER REFERENCES operational_fund_topup_requests(id),
+        actor_user_id INTEGER REFERENCES users(id),
+        actor_name TEXT,
+        note TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+    `);
+  } catch {}
   try {
     db.exec(`
       CREATE INDEX IF NOT EXISTS idx_bookings_vehicle_status_time ON bookings (vehicle_id, status, start_time, end_time);
       CREATE INDEX IF NOT EXISTS idx_assignments_driver_current_time ON assignments (driver_profile_id, is_current, effective_start, effective_end);
       CREATE INDEX IF NOT EXISTS idx_trip_requests_vehicle_status_time ON trip_requests (vehicle_id, status, start_time, end_time);
       CREATE INDEX IF NOT EXISTS idx_notifications_user_read ON notifications (user_id, is_read);
+      CREATE INDEX IF NOT EXISTS idx_opfund_tx_driver ON operational_fund_transactions (driver_profile_id, id DESC);
+      CREATE INDEX IF NOT EXISTS idx_opfund_topup_status ON operational_fund_topup_requests (status, driver_profile_id);
     `);
   } catch {}
 }

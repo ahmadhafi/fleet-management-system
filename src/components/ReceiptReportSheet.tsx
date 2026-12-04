@@ -88,7 +88,6 @@ export const ReceiptReportSheet: React.FC<ReceiptReportSheetProps> = ({
   const [selectedMonth, setSelectedMonth] = useState<string>('ALL');
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [selectedStatus, setSelectedStatus] = useState<string>('ALL');
-  const [selectedSource, setSelectedSource] = useState<string>('ALL');
 
   const availableMonths = useMemo(() => {
     const set = new Set<string>();
@@ -119,16 +118,11 @@ export const ReceiptReportSheet: React.FC<ReceiptReportSheetProps> = ({
         const st = String(ex.approval_status || '').toUpperCase();
         if (selectedStatus === 'APPROVED' && st !== 'APPROVED') return false;
         if (selectedStatus === 'PENDING' && !['PENDING', 'SUBMITTED'].includes(st)) return false;
-        if (selectedStatus === 'PAID' && String(ex.reimbursement_status || '').toUpperCase() !== 'REIMBURSED') return false;
-      }
-      if (selectedSource !== 'ALL') {
-        const src = String(ex.payment_source || 'PETTY_CASH').toUpperCase();
-        if (selectedSource === 'PETTY_CASH' && src !== 'PETTY_CASH') return false;
-        if (selectedSource === 'REIMBURSEMENT' && src === 'PETTY_CASH') return false;
+        if (selectedStatus === 'REJECTED' && st !== 'REJECTED') return false;
       }
       return true;
     });
-  }, [expenses, selectedVehicleId, selectedMonth, selectedCategory, selectedStatus, selectedSource]);
+  }, [expenses, selectedVehicleId, selectedMonth, selectedCategory, selectedStatus]);
 
   const visibleCategories = useMemo(() => {
     return RECEIPT_REPORT_CATEGORIES.filter((cat) => {
@@ -146,22 +140,11 @@ export const ReceiptReportSheet: React.FC<ReceiptReportSheetProps> = ({
       const items = filteredExpenses.filter((ex) => mapExpenseToReportCategory(ex.category) === cat.id);
       const total = items.reduce((acc, ex) => acc + Number(ex.amount || 0), 0);
       const noReceiptCount = items.filter((ex) => Number(ex.no_receipt) === 1).length;
-      const pettyCashTotal = items
-        .filter((ex) => String(ex.payment_source || '').toUpperCase() === 'PETTY_CASH')
-        .reduce((acc, ex) => acc + Number(ex.amount || 0), 0);
-      return { cat, items, total, noReceiptCount, pettyCashTotal };
+      return { cat, items, total, noReceiptCount };
     });
   }, [visibleCategories, filteredExpenses]);
 
   const grandTotal = useMemo(() => groupedByCategory.reduce((acc, g) => acc + g.total, 0), [groupedByCategory]);
-  const totalPettyCash = useMemo(
-    () =>
-      filteredExpenses
-        .filter((ex) => String(ex.payment_source || '').toUpperCase() === 'PETTY_CASH')
-        .reduce((acc, ex) => acc + Number(ex.amount || 0), 0),
-    [filteredExpenses]
-  );
-  const totalPersonalReimb = useMemo(() => grandTotal - totalPettyCash, [grandTotal, totalPettyCash]);
 
   const periodLabel = selectedMonth === 'ALL' ? t('All Periods') : selectedMonth;
   const vehicleLabel = selectedVehicle
@@ -221,16 +204,11 @@ export const ReceiptReportSheet: React.FC<ReceiptReportSheetProps> = ({
               </option>
             ))}
           </select>
-          <select className="gf-select" value={selectedSource} onChange={(e) => setSelectedSource(e.target.value)} aria-label="Payment Source">
-            <option value="ALL">{t('All Funding Sources')}</option>
-            <option value="PETTY_CASH">{t('Petty Cash')}</option>
-            <option value="REIMBURSEMENT">{t('Personal Reimbursement')}</option>
-          </select>
           <select className="gf-select" value={selectedStatus} onChange={(e) => setSelectedStatus(e.target.value)} aria-label="Approval Status">
             <option value="ALL">{t('All Statuses')}</option>
             <option value="APPROVED">{t('Approved')}</option>
-            <option value="PAID">{t('Paid / Reimbursed')}</option>
             <option value="PENDING">{t('Pending')}</option>
+            <option value="REJECTED">{t('Rejected')}</option>
           </select>
         </div>
       </div>
@@ -315,7 +293,7 @@ export const ReceiptReportSheet: React.FC<ReceiptReportSheetProps> = ({
             <tfoot>
               <tr style={{ background: '#f8fafc', borderTop: '2px solid #0f172a' }}>
                 <td colSpan={2} style={{ padding: '10px', fontWeight: 900, fontSize: '13px' }}>
-                  TOTAL KESELURUHAN ({t('Petty Cash')}: {formatRp(totalPettyCash)} • {t('Reimbursement')}: {formatRp(totalPersonalReimb)})
+                  TOTAL KESELURUHAN ({t('Operational Funds')})
                 </td>
                 <td style={{ padding: '10px', textAlign: 'center', fontWeight: 900 }}>{filteredExpenses.length}</td>
                 <td className="mono" style={{ padding: '10px', textAlign: 'right', fontWeight: 900, fontSize: '14px', color: '#005bb5' }}>
@@ -493,7 +471,7 @@ export const ReceiptReportSheet: React.FC<ReceiptReportSheetProps> = ({
                       </div>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '4px', paddingTop: '4px', borderTop: '1px dashed #cbd5e1' }}>
                         <span style={{ fontSize: '10px', fontWeight: 700, color: '#475569' }}>
-                          {String(ex.payment_source || '').toUpperCase() === 'PETTY_CASH' ? 'Petty Cash' : 'Reimburse'}
+                          {t('Operational Funds')}
                         </span>
                         <span className="mono" style={{ fontWeight: 900, fontSize: '11.5px', color: '#0f172a' }}>
                           Tarif: {formatRp(ex.amount)}

@@ -844,10 +844,40 @@ export function App() {
   const [scheduleAuditSearch, setScheduleAuditSearch] = useState<string>('');
   const [selectedAuditRecord, setSelectedAuditRecord] = useState<any | null>(null);
 
-  // Driver Expense Reimbursement & Petty Cash State
+  // Driver Operational Funds (Dana Operasional — Rp 2,500,000/week) State
   const [showDriverExpenseModal, setShowDriverExpenseModal] = useState<boolean>(false);
-  const [driverPettyCashBalance, setDriverPettyCashBalance] = useState<number>(500000);
-  const [adminExpenseViewTab, setAdminExpenseViewTab] = useState<'PETTY_CASH' | 'REIMBURSEMENT' | 'HOME_LOCATIONS' | 'STANDBY' | 'REPORT_SIGNOFF' | 'REPORT'>('PETTY_CASH');
+  const [driverPettyCashBalance, setDriverPettyCashBalance] = useState<number>(2500000);
+  const [driverOperationalSummary, setDriverOperationalSummary] = useState<any | null>(null);
+  const [operationalTopupRequests, setOperationalTopupRequests] = useState<any[]>([]);
+  const [showDriverTopupModal, setShowDriverTopupModal] = useState<boolean>(false);
+  const [driverTopupForm, setDriverTopupForm] = useState<{ amount: string; notes: string }>({ amount: '', notes: '' });
+  const [fmTopupModal, setFmTopupModal] = useState<{
+    driverId: number;
+    driverName: string;
+    currentBalance: number;
+    weeklyBudget: number;
+    weeklyTopupTotal: number;
+    amount: string;
+    mode: 'ADD' | 'SET';
+    notes: string;
+  } | null>(null);
+  const [fareApprovalModal, setFareApprovalModal] = useState<{
+    expense: any;
+    assignedFare: string;
+    reason: string;
+  } | null>(null);
+  const [topupApproveModal, setTopupApproveModal] = useState<{
+    request: any;
+    approvedAmount: string;
+    notes: string;
+  } | null>(null);
+  const [ledgerModal, setLedgerModal] = useState<{
+    driverId: number | null;
+    driverName: string;
+    transactions: any[];
+    loading: boolean;
+  } | null>(null);
+  const [adminExpenseViewTab, setAdminExpenseViewTab] = useState<'OPERATIONAL_FUNDS' | 'TOPUPS' | 'HOME_LOCATIONS' | 'STANDBY' | 'REPORT_SIGNOFF' | 'REPORT'>('OPERATIONAL_FUNDS');
   const [showAdminManualExpenseForm, setShowAdminManualExpenseForm] = useState<boolean>(false);
   const [adminMapExpanded, setAdminMapExpanded] = useState<boolean>(false);
   const [fleetFocusTrigger, setFleetFocusTrigger] = useState<number>(0);
@@ -911,7 +941,7 @@ export function App() {
     vehicle_id: 0,
     trip_request_id: null as number | null,
     category: 'Parking',
-    payment_source: 'PETTY_CASH' as 'PETTY_CASH' | 'DRIVER_ADVANCE',
+    payment_source: 'OPERATIONAL_FUNDS' as 'OPERATIONAL_FUNDS',
     no_receipt: false,
     scan_mode: true,
     amount: '',
@@ -1160,6 +1190,9 @@ export function App() {
         apiRequest('/api/driver/standby-requests')
           .then((res) => setStandbyRequests(res?.requests || []))
           .catch(() => {});
+        apiRequest('/api/operational-funds/topup-requests')
+          .then((res) => setOperationalTopupRequests(res?.requests || []))
+          .catch(() => {});
       }
 
       if (['DRV', 'ADM', 'FM'].includes(currentUser.role)) {
@@ -1195,14 +1228,17 @@ export function App() {
       setEvRecords(evRes.evRecords || []);
       setMaintenanceRecords(mntRes.maintenanceRecords || []);
       setExpenses(expRes.expenses || []);
-      const serverPettyCash =
-        typeof expRes.petty_cash_balance === 'number'
+      const serverOpBalance =
+        typeof expRes.operational_funds_balance === 'number'
+          ? expRes.operational_funds_balance
+          : typeof expRes.petty_cash_balance === 'number'
           ? expRes.petty_cash_balance
-          : typeof expRes.driverPettyCashBalance === 'number'
-          ? expRes.driverPettyCashBalance
           : null;
-      if (serverPettyCash !== null) {
-        setDriverPettyCashBalance(serverPettyCash);
+      if (serverOpBalance !== null) {
+        setDriverPettyCashBalance(serverOpBalance);
+      }
+      if (expRes.operational_summary) {
+        setDriverOperationalSummary(expRes.operational_summary);
       }
       setDocuments(docRes.documents || []);
 
@@ -1882,6 +1918,18 @@ export function App() {
     });
   }, [myCoords]);
 
+  const openOperationalLedger = useCallback(async (driverId: number | null, driverName: string) => {
+    setLedgerModal({ driverId, driverName, transactions: [], loading: true });
+    try {
+      const url = driverId ? `/api/operational-funds/ledger?driver_profile_id=${driverId}` : '/api/operational-funds/ledger';
+      const res = await apiRequest(url);
+      setLedgerModal({ driverId, driverName, transactions: res?.transactions || [], loading: false });
+    } catch (err: any) {
+      setLedgerModal({ driverId, driverName, transactions: [], loading: false });
+      setStatusBanner({ type: 'danger', text: err.message });
+    }
+  }, []);
+
   const openCommuteTollModal = useCallback((commuteTrip: any) => {
     if (!commuteTrip) return;
     const isToFactory = commuteTrip.commute_type === 'COMMUTE_TO_FACTORY';
@@ -1889,7 +1937,7 @@ export function App() {
       vehicle_id: Number(commuteTrip.vehicle_id || 0),
       trip_request_id: Number(commuteTrip.id || commuteTrip.trip_request_id || 0),
       category: 'Toll',
-      payment_source: 'PETTY_CASH',
+      payment_source: 'OPERATIONAL_FUNDS',
       no_receipt: false,
       scan_mode: true,
       amount: '',
@@ -6172,8 +6220,16 @@ export function App() {
             ? 'Parking'
             : driverExpenseForm.category;
         const isNoReceiptParking = effectiveCategory === 'Parking' && driverExpenseForm.no_receipt;
+        const isFareAssignedCategory = effectiveCategory === 'Parking' || effectiveCategory === 'Toll';
 
-        const currentPettyCash = typeof myDrv?.petty_cash_balance === 'number' ? myDrv.petty_cash_balance : driverPettyCashBalance;
+        const currentOpFunds =
+          typeof myDrv?.operational_funds_balance === 'number'
+            ? myDrv.operational_funds_balance
+            : typeof myDrv?.petty_cash_balance === 'number'
+            ? myDrv.petty_cash_balance
+            : driverPettyCashBalance;
+        const weeklyBudgetVal = Number(myDrv?.weekly_operational_budget ?? driverOperationalSummary?.weekly_operational_budget ?? 2500000);
+        const isLowOpBalance = currentOpFunds < 500000;
         const activeStandbyForExpense =
           driverCommuteInfo?.activeStandby ||
           standbyRequests.find(
@@ -6207,10 +6263,10 @@ export function App() {
         };
 
         return (
-          <div className="gf-modal-backdrop" role="dialog" aria-modal="true" aria-label="Upload Expense Receipt">
+          <div className="gf-modal-backdrop" role="dialog" aria-modal="true" aria-label="Operational Funds Claim">
             <div className="gf-modal-card" style={{ maxHeight: '92vh', overflowY: 'auto' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-                <h3 className="type-title" style={{ margin: 0 }}>{t('Expense Claim')}</h3>
+                <h3 className="type-title" style={{ margin: 0 }}>{t('Operational Funds Claim')}</h3>
                 <button
                   type="button"
                   className="gf-btn gf-btn-ghost"
@@ -6224,13 +6280,13 @@ export function App() {
                 </button>
               </div>
 
-              {/* Compact 1-Row Petty Cash Balance Strip */}
+              {/* Compact 1-Row Operational Funds Balance Strip */}
               <div
                 style={{
                   padding: '9px 12px',
                   borderRadius: '10px',
-                  background: '#ebf5ff',
-                  border: '1px solid #bfdbfe',
+                  background: isLowOpBalance ? '#fef3c7' : '#ebf5ff',
+                  border: isLowOpBalance ? '1px solid #f59e0b' : '1px solid #bfdbfe',
                   marginBottom: isStandbyClaimMode ? '8px' : '12px',
                   display: 'flex',
                   justifyContent: 'space-between',
@@ -6238,11 +6294,16 @@ export function App() {
                   gap: '8px',
                 }}
               >
-                <span style={{ fontSize: '12px', fontWeight: 700, color: '#005bb5' }}>
-                  {t('Petty Cash')}
-                </span>
-                <span className="mono" style={{ fontSize: '14.5px', fontWeight: 800, color: '#0072de' }}>
-                  {formatIdr(currentPettyCash)}
+                <div>
+                  <div style={{ fontSize: '12px', fontWeight: 800, color: isLowOpBalance ? '#92400e' : '#005bb5' }}>
+                    {t('Operational Funds')} {isLowOpBalance ? `• ${t('Low Balance')}` : ''}
+                  </div>
+                  <div style={{ fontSize: '10.5px', color: isLowOpBalance ? '#78350f' : '#334155' }}>
+                    {t('Weekly Budget')}: {formatIdr(weeklyBudgetVal)}
+                  </div>
+                </div>
+                <span className="mono" style={{ fontSize: '14.5px', fontWeight: 800, color: isLowOpBalance ? '#b45309' : '#0072de' }}>
+                  {formatIdr(currentOpFunds)}
                 </span>
               </div>
 
@@ -6286,7 +6347,7 @@ export function App() {
                     setStatusBanner({ type: 'danger', text: t('Please select an operational vehicle.') });
                     return;
                   }
-                  if (user?.role === 'DRV' && !effectiveTripId && !isStandbyClaimMode) {
+                  if (user?.role === 'DRV' && isFareAssignedCategory && !effectiveTripId && !isStandbyClaimMode) {
                     setStatusBanner({
                       type: 'danger',
                       text: t('No active or completed trip available.'),
@@ -6297,9 +6358,13 @@ export function App() {
                     setStatusBanner({ type: 'danger', text: t('Please enter a valid expense amount.') });
                     return;
                   }
+                  if (!isNoReceiptParking && !driverExpenseForm.receipt_data_url && !driverExpenseForm.receipt_base64) {
+                    setStatusBanner({ type: 'danger', text: t('Receipt photo is required for this category.') });
+                    return;
+                  }
                   try {
                     const defaultDesc = isNoReceiptParking
-                      ? `Parkir Tanpa Struk${isStandbyClaimMode ? ` — ${activeStandbyForExpense.purpose}` : selectedTripObj?.destination ? ` — ${selectedTripObj.destination}` : ''}`
+                      ? `Parkir Liar (Tanpa Struk)${isStandbyClaimMode ? ` — ${activeStandbyForExpense.purpose}` : selectedTripObj?.destination ? ` — ${selectedTripObj.destination}` : ''}`
                       : `${effectiveCategory}${isStandbyClaimMode ? ` (${activeStandbyForExpense.purpose})` : ''} — ${new Date().toLocaleDateString()}`;
                     const expRes = await apiRequest('/api/expenses', {
                       method: 'POST',
@@ -6308,9 +6373,10 @@ export function App() {
                         trip_request_id: !isStandbyClaimMode && effectiveTripId ? Number(effectiveTripId) : undefined,
                         standby_mode: isStandbyClaimMode || undefined,
                         standby_request_id: isStandbyClaimMode ? Number(activeStandbyForExpense.id) : undefined,
-                        require_trip_order: user?.role === 'DRV' && !isStandbyClaimMode,
+                        require_trip_order: user?.role === 'DRV' && isFareAssignedCategory && !isStandbyClaimMode,
+                        require_receipt: !isNoReceiptParking,
                         category: effectiveCategory,
-                        payment_source: driverExpenseForm.payment_source,
+                        payment_source: 'OPERATIONAL_FUNDS',
                         no_receipt: isNoReceiptParking ? 1 : 0,
                         is_scanned: !isNoReceiptParking && driverExpenseForm.scan_mode && Boolean(driverExpenseForm.receipt_data_url) ? 1 : 0,
                         amount: Number(driverExpenseForm.amount),
@@ -6327,7 +6393,7 @@ export function App() {
                       vehicle_id: effectiveVehicleId,
                       trip_request_id: null,
                       category: 'Parking',
-                      payment_source: 'PETTY_CASH',
+                      payment_source: 'OPERATIONAL_FUNDS',
                       no_receipt: false,
                       scan_mode: true,
                       amount: '',
@@ -6351,55 +6417,174 @@ export function App() {
                 }}
                 style={{ display: 'flex', flexDirection: 'column', gap: '11px' }}
               >
-                {/* Trip Order Selector (hidden / flexible when in Executive Standby Mode) */}
-                {!isStandbyClaimMode && (
+                {/* Category Grid (Clean, Uniform-Height Chips; EV-Aware) */}
                 <div>
-                  <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
-                    {t('Trip Order')} {user?.role === 'DRV' ? '*' : ''}
-                  </label>
-                  {driverLinkedTrips.length > 0 ? (
-                    <select
-                      id="driver-expense-trip-select"
-                      className="gf-select"
-                      required={user?.role === 'DRV'}
-                      value={effectiveTripId ?? ''}
-                      onChange={(e) => {
-                        const tid = e.target.value ? Number(e.target.value) : null;
-                        const matched = driverLinkedTrips.find((tr) => tr.id === tid);
-                        setDriverExpenseForm((prev) => ({
-                          ...prev,
-                          trip_request_id: tid,
-                          vehicle_id: matched?.vehicle_id || prev.vehicle_id,
-                        }));
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', marginBottom: '5px' }}>
+                    <label className="type-caption" style={{ fontWeight: 700, margin: 0 }}>
+                      {t('Category')}
+                    </label>
+                    <span
+                      style={{
+                        fontSize: '10px',
+                        fontWeight: 800,
+                        padding: '2px 7px',
+                        borderRadius: '999px',
+                        background: isFareAssignedCategory ? '#ebf5ff' : '#f1f5f9',
+                        color: isFareAssignedCategory ? '#005bb5' : '#475569',
+                        border: isFareAssignedCategory ? '1px solid #93c5fd' : '1px solid #cbd5e1',
                       }}
                     >
-                      {driverLinkedTrips.map((tr) => {
-                        const dtLabel = tr.start_time
-                          ? new Date(tr.start_time).toLocaleDateString('id-ID', { day: '2-digit', month: 'short' })
-                          : '';
-                        return (
-                          <option key={tr.id} value={tr.id}>
-                            #{tr.id} • {tr.destination || tr.origin} {dtLabel ? `(${dtLabel})` : ''}
-                          </option>
-                        );
-                      })}
-                    </select>
-                  ) : (
-                    <div
+                      {isFareAssignedCategory ? t('Fare Assignment Required') : t('No Fare Assignment Required')}
+                    </span>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '6px' }}>
+                    {visibleCategories.map((cat) => {
+                      const active = effectiveCategory === cat.id;
+                      return (
+                        <button
+                          key={cat.id}
+                          type="button"
+                          className="pressable"
+                          onClick={() =>
+                            setDriverExpenseForm((prev) => ({
+                              ...prev,
+                              category: cat.id,
+                              no_receipt: cat.id === 'Parking' ? prev.no_receipt : false,
+                            }))
+                          }
+                          style={{
+                            padding: '9px 6px',
+                            borderRadius: '10px',
+                            border: active ? '1.5px solid var(--color-samsung-blue)' : '1px solid var(--color-border)',
+                            background: active ? 'var(--color-samsung-blue-tint)' : 'var(--color-bg-surface)',
+                            color: active ? 'var(--color-samsung-blue-text)' : 'var(--color-text-primary)',
+                            fontWeight: 700,
+                            fontSize: '12px',
+                            cursor: 'pointer',
+                            textAlign: 'center',
+                            lineHeight: 1.2,
+                          }}
+                        >
+                          {compactCategoryLabel(cat.id)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Clean Parking Receipt Segmented Toggle (Official Parking vs Parkir Liar — FM Approval Required) */}
+                {effectiveCategory === 'Parking' && (
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '6px' }}>
+                    <button
+                      type="button"
+                      className="pressable"
+                      onClick={() => setDriverExpenseForm((prev) => ({ ...prev, no_receipt: false }))}
                       style={{
                         padding: '8px 10px',
-                        borderRadius: '8px',
-                        background: '#fef2f2',
-                        border: '1px solid #fecaca',
-                        color: '#b91c1c',
+                        borderRadius: '10px',
+                        border: !isNoReceiptParking ? '1.5px solid var(--color-samsung-blue)' : '1px solid var(--color-border)',
+                        background: !isNoReceiptParking ? 'var(--color-samsung-blue-tint)' : 'var(--color-bg-surface)',
+                        color: !isNoReceiptParking ? 'var(--color-samsung-blue-text)' : 'var(--color-text-secondary)',
+                        fontWeight: 700,
                         fontSize: '12px',
-                        fontWeight: 600,
+                        cursor: 'pointer',
                       }}
                     >
-                      {t('No active or completed trip available.')}
-                    </div>
-                  )}
-                </div>
+                      {t('Official Parking')}
+                    </button>
+                    <button
+                      id="btn-parkir-liar-toggle"
+                      type="button"
+                      className="pressable"
+                      onClick={() => {
+                        clearReceiptSelection();
+                        setDriverExpenseForm((prev) => ({
+                          ...prev,
+                          no_receipt: true,
+                          description: prev.description || 'Parkir Liar (Tanpa Struk)',
+                        }));
+                      }}
+                      style={{
+                        padding: '8px 10px',
+                        borderRadius: '10px',
+                        border: isNoReceiptParking ? '1.5px solid #d97706' : '1px solid var(--color-border)',
+                        background: isNoReceiptParking ? '#fef3c7' : 'var(--color-bg-surface)',
+                        color: isNoReceiptParking ? '#92400e' : 'var(--color-text-secondary)',
+                        fontWeight: 700,
+                        fontSize: '12px',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {t('Parkir Liar (No Receipt)')}
+                    </button>
+                  </div>
+                )}
+
+                {/* Trip Assignment Selector (Required ONLY for Parking & Toll unless Standby; Optional for Gas/EV/Maintenance) */}
+                {!isStandbyClaimMode && (
+                  <div>
+                    <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
+                      {t('Trip Order')}{' '}
+                      {isFareAssignedCategory && user?.role === 'DRV' ? '*' : `(${t('Optional for Gas / EV / Maintenance')})`}
+                    </label>
+                    {driverLinkedTrips.length > 0 ? (
+                      <select
+                        id="driver-expense-trip-select"
+                        className="gf-select"
+                        required={isFareAssignedCategory && user?.role === 'DRV'}
+                        value={isFareAssignedCategory ? (effectiveTripId ?? '') : (driverExpenseForm.trip_request_id ?? '')}
+                        onChange={(e) => {
+                          const tid = e.target.value ? Number(e.target.value) : null;
+                          const matched = driverLinkedTrips.find((tr) => tr.id === tid);
+                          setDriverExpenseForm((prev) => ({
+                            ...prev,
+                            trip_request_id: tid,
+                            vehicle_id: matched?.vehicle_id || prev.vehicle_id,
+                          }));
+                        }}
+                      >
+                        {!isFareAssignedCategory && <option value="">— {t('No Fare Assignment Required')} —</option>}
+                        {driverLinkedTrips.map((tr) => {
+                          const dtLabel = tr.start_time
+                            ? new Date(tr.start_time).toLocaleDateString('id-ID', { day: '2-digit', month: 'short' })
+                            : '';
+                          return (
+                            <option key={tr.id} value={tr.id}>
+                              #{tr.id} • {tr.destination || tr.origin} {dtLabel ? `(${dtLabel})` : ''}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    ) : isFareAssignedCategory ? (
+                      <div
+                        style={{
+                          padding: '8px 10px',
+                          borderRadius: '8px',
+                          background: '#fef2f2',
+                          border: '1px solid #fecaca',
+                          color: '#b91c1c',
+                          fontSize: '12px',
+                          fontWeight: 600,
+                        }}
+                      >
+                        {t('No active or completed trip available.')}
+                      </div>
+                    ) : (
+                      <div
+                        style={{
+                          padding: '8px 10px',
+                          borderRadius: '8px',
+                          background: 'var(--color-bg-subtle)',
+                          border: '1px solid var(--color-border)',
+                          color: 'var(--color-text-secondary)',
+                          fontSize: '11.5px',
+                          fontWeight: 600,
+                        }}
+                      >
+                        {t('No Fare Assignment Required')} — {t('FM Approval Required')}
+                      </div>
+                    )}
+                  </div>
                 )}
 
                 {/* Vehicle Info (Auto-Filled) */}
@@ -6448,131 +6633,6 @@ export function App() {
                   )}
                 </div>
 
-                {/* Funding Source */}
-                <div>
-                  <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '5px' }}>
-                    {t('Funding Source')}
-                  </label>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '6px' }}>
-                    {(
-                      [
-                        { id: 'PETTY_CASH', label: t('Petty Cash'), sub: formatIdr(currentPettyCash) },
-                        { id: 'DRIVER_ADVANCE', label: t('Reimburse'), sub: t('Personal') },
-                      ] as const
-                    ).map((src) => {
-                      const active = driverExpenseForm.payment_source === src.id;
-                      return (
-                        <button
-                          key={src.id}
-                          type="button"
-                          className="pressable"
-                          onClick={() => setDriverExpenseForm((prev) => ({ ...prev, payment_source: src.id }))}
-                          style={{
-                            padding: '8px 10px',
-                            borderRadius: '10px',
-                            border: active ? '1.5px solid var(--color-samsung-blue)' : '1px solid var(--color-border)',
-                            background: active ? 'var(--color-samsung-blue-tint)' : 'var(--color-bg-surface)',
-                            color: active ? 'var(--color-samsung-blue-text)' : 'var(--color-text-primary)',
-                            textAlign: 'left',
-                            cursor: 'pointer',
-                          }}
-                        >
-                          <div style={{ fontWeight: 800, fontSize: '12px' }}>{src.label}</div>
-                          <div style={{ fontSize: '10.5px', opacity: 0.78, marginTop: '1px' }}>{src.sub}</div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Category Grid (Clean, Uniform-Height Chips; EV-Aware) */}
-                <div>
-                  <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '5px' }}>
-                    {t('Category')}
-                  </label>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '6px' }}>
-                    {visibleCategories.map((cat) => {
-                      const active = effectiveCategory === cat.id;
-                      return (
-                        <button
-                          key={cat.id}
-                          type="button"
-                          className="pressable"
-                          onClick={() =>
-                            setDriverExpenseForm((prev) => ({
-                              ...prev,
-                              category: cat.id,
-                              no_receipt: cat.id === 'Parking' ? prev.no_receipt : false,
-                            }))
-                          }
-                          style={{
-                            padding: '9px 6px',
-                            borderRadius: '10px',
-                            border: active ? '1.5px solid var(--color-samsung-blue)' : '1px solid var(--color-border)',
-                            background: active ? 'var(--color-samsung-blue-tint)' : 'var(--color-bg-surface)',
-                            color: active ? 'var(--color-samsung-blue-text)' : 'var(--color-text-primary)',
-                            fontWeight: 700,
-                            fontSize: '12px',
-                            cursor: 'pointer',
-                            textAlign: 'center',
-                            lineHeight: 1.2,
-                          }}
-                        >
-                          {compactCategoryLabel(cat.id)}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Clean Parking Receipt Segmented Toggle */}
-                {effectiveCategory === 'Parking' && (
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '6px' }}>
-                    <button
-                      type="button"
-                      className="pressable"
-                      onClick={() => setDriverExpenseForm((prev) => ({ ...prev, no_receipt: false }))}
-                      style={{
-                        padding: '8px 10px',
-                        borderRadius: '10px',
-                        border: !isNoReceiptParking ? '1.5px solid var(--color-samsung-blue)' : '1px solid var(--color-border)',
-                        background: !isNoReceiptParking ? 'var(--color-samsung-blue-tint)' : 'var(--color-bg-surface)',
-                        color: !isNoReceiptParking ? 'var(--color-samsung-blue-text)' : 'var(--color-text-secondary)',
-                        fontWeight: 700,
-                        fontSize: '12px',
-                        cursor: 'pointer',
-                      }}
-                    >
-                      {t('With Receipt')}
-                    </button>
-                    <button
-                      id="btn-parkir-liar-toggle"
-                      type="button"
-                      className="pressable"
-                      onClick={() => {
-                        clearReceiptSelection();
-                        setDriverExpenseForm((prev) => ({
-                          ...prev,
-                          no_receipt: true,
-                          description: prev.description || 'Parkir Tanpa Struk',
-                        }));
-                      }}
-                      style={{
-                        padding: '8px 10px',
-                        borderRadius: '10px',
-                        border: isNoReceiptParking ? '1.5px solid var(--color-samsung-blue)' : '1px solid var(--color-border)',
-                        background: isNoReceiptParking ? 'var(--color-samsung-blue-tint)' : 'var(--color-bg-surface)',
-                        color: isNoReceiptParking ? 'var(--color-samsung-blue-text)' : 'var(--color-text-secondary)',
-                        fontWeight: 700,
-                        fontSize: '12px',
-                        cursor: 'pointer',
-                      }}
-                    >
-                      {t('No Receipt')}
-                    </button>
-                  </div>
-                )}
-
                 {/* Amount Entry + Quick Chips */}
                 <div>
                   <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
@@ -6619,12 +6679,12 @@ export function App() {
                   </div>
                 </div>
 
-                {/* Receipt Upload (Auto Scan Mode) */}
+                {/* Receipt Upload (Mandatory for all categories EXCEPT Parkir Liar) */}
                 {!isNoReceiptParking && (
                   <div>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '5px' }}>
                       <label className="type-caption" style={{ fontWeight: 700, margin: 0 }}>
-                        {t('Receipt Photo')}
+                        {t('Receipt Photo')} *
                       </label>
                       <button
                         type="button"
@@ -6651,6 +6711,7 @@ export function App() {
                       accept="image/png,image/jpeg,image/webp,application/pdf"
                       capture="environment"
                       className="gf-input"
+                      required={!isNoReceiptParking && !driverExpenseForm.receipt_data_url}
                       onChange={async (e) => {
                         const file = e.target.files?.[0];
                         if (!file) {
@@ -6748,7 +6809,7 @@ export function App() {
                   <input
                     type="text"
                     className="gf-input"
-                    placeholder={isNoReceiptParking ? 'Parkir Tanpa Struk' : t('Location or note')}
+                    placeholder={isNoReceiptParking ? 'Parkir Liar (Tanpa Struk)' : t('Location or note')}
                     value={driverExpenseForm.description}
                     onChange={(e) => setDriverExpenseForm({ ...driverExpenseForm, description: e.target.value })}
                   />
@@ -6796,7 +6857,7 @@ export function App() {
                     type="submit"
                     className="gf-btn gf-btn-primary"
                     style={{ flex: 1 }}
-                    disabled={user?.role === 'DRV' && !effectiveTripId && !isStandbyClaimMode}
+                    disabled={user?.role === 'DRV' && isFareAssignedCategory && !effectiveTripId && !isStandbyClaimMode}
                   >
                     {t('Submit Claim')}
                   </button>
@@ -6806,6 +6867,577 @@ export function App() {
           </div>
         );
       })()}
+
+      {/* Mechanism 1: Driver Proposes Operational Funds Top-Up Modal */}
+      {showDriverTopupModal && (
+        <div
+          id="modal-driver-topup-request"
+          className="gf-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('Request Top-Up')}
+        >
+          <div className="gf-modal-card" style={{ maxWidth: '440px', width: '94vw' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+              <h3 className="type-title" style={{ margin: 0 }}>{t('Request Top-Up')}</h3>
+              <button
+                type="button"
+                className="gf-btn gf-btn-ghost"
+                style={{ minHeight: '32px', padding: '0 8px' }}
+                onClick={() => setShowDriverTopupModal(false)}
+              >
+                {t('Cancel')}
+              </button>
+            </div>
+            <div
+              style={{
+                padding: '9px 12px',
+                borderRadius: '10px',
+                background: '#ebf5ff',
+                border: '1px solid #bfdbfe',
+                marginBottom: '12px',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+              }}
+            >
+              <div>
+                <div style={{ fontSize: '11.5px', fontWeight: 700, color: '#005bb5' }}>{t('Operational Funds')}</div>
+                <div style={{ fontSize: '10.5px', color: '#334155' }}>
+                  {t('Weekly Top-Up')}: {formatIdr(Number(driverOperationalSummary?.weekly_topup_total || 0))} / {formatIdr(Number(driverOperationalSummary?.weekly_operational_budget || 2500000))}
+                </div>
+              </div>
+              <div className="mono" style={{ fontSize: '14px', fontWeight: 800, color: '#0072de' }}>
+                {formatIdr(driverPettyCashBalance)}
+              </div>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const amt = Number(driverTopupForm.amount);
+                if (!amt || amt <= 0) {
+                  setStatusBanner({ type: 'danger', text: t('Please enter a valid expense amount.') });
+                  return;
+                }
+                try {
+                  await apiRequest('/api/operational-funds/topup-requests', {
+                    method: 'POST',
+                    body: JSON.stringify({ requested_amount: amt, notes: driverTopupForm.notes.trim() || undefined }),
+                  });
+                  setShowDriverTopupModal(false);
+                  setDriverTopupForm({ amount: '', notes: '' });
+                  setStatusBanner({ type: 'success', text: t('Top-Up request submitted for FM approval.') });
+                  if (user) await loadAllData(user);
+                } catch (err: any) {
+                  setStatusBanner({ type: 'danger', text: err.message });
+                }
+              }}
+              style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}
+            >
+              <div>
+                <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
+                  {t('Top-Up Amount (Rp)')} *
+                </label>
+                <input
+                  id="input-driver-topup-amount"
+                  type="number"
+                  min={1}
+                  required
+                  className="gf-input"
+                  style={{ fontSize: '16px', fontWeight: 800 }}
+                  placeholder="500000"
+                  value={driverTopupForm.amount}
+                  onChange={(e) => setDriverTopupForm((prev) => ({ ...prev, amount: e.target.value }))}
+                />
+                {Number(driverOperationalSummary?.weekly_topup_total || 0) + Number(driverTopupForm.amount || 0) >
+                  Number(driverOperationalSummary?.weekly_operational_budget || 2500000) && (
+                  <div style={{ fontSize: '11px', fontWeight: 700, color: '#92400e', background: '#fef3c7', padding: '6px 8px', borderRadius: '8px', marginTop: '6px', border: '1px solid #fcd34d' }}>
+                    (!) {t('Exceeds Rp 2.5M/week — requires Head of WS approval')}
+                  </div>
+                )}
+              </div>
+              <div>
+                <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
+                  {t('Notes (Optional)')}
+                </label>
+                <input
+                  id="input-driver-topup-notes"
+                  type="text"
+                  className="gf-input"
+                  placeholder="Top-up mingguan BBM, tol & parkir"
+                  value={driverTopupForm.notes}
+                  onChange={(e) => setDriverTopupForm((prev) => ({ ...prev, notes: e.target.value }))}
+                />
+              </div>
+              <div style={{ display: 'flex', gap: '8px', marginTop: '4px' }}>
+                <button type="button" className="gf-btn gf-btn-secondary" style={{ flex: 1 }} onClick={() => setShowDriverTopupModal(false)}>
+                  {t('Cancel')}
+                </button>
+                <button id="btn-submit-driver-topup" type="submit" className="gf-btn gf-btn-primary" style={{ flex: 1 }}>
+                  {t('Submit Top-Up Request')}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Mechanism 2: FM Direct Custom Amount Top-Up / Assign Operational Funds Modal */}
+      {fmTopupModal && (
+        <div
+          id="modal-fm-direct-topup"
+          className="gf-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('Assign Top-Up')}
+        >
+          <div className="gf-modal-card" style={{ maxWidth: '450px', width: '94vw' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+              <div>
+                <h3 className="type-title" style={{ margin: 0 }}>{t('Assign Top-Up')}</h3>
+                <div className="type-caption">{fmTopupModal.driverName}</div>
+              </div>
+              <button
+                type="button"
+                className="gf-btn gf-btn-ghost"
+                style={{ minHeight: '32px', padding: '0 8px' }}
+                onClick={() => setFmTopupModal(null)}
+              >
+                {t('Cancel')}
+              </button>
+            </div>
+            <div
+              style={{
+                padding: '9px 12px',
+                borderRadius: '10px',
+                background: '#ebf5ff',
+                border: '1px solid #bfdbfe',
+                marginBottom: '12px',
+                display: 'grid',
+                gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                gap: '8px',
+              }}
+            >
+              <div>
+                <div style={{ fontSize: '10.5px', color: '#475569', fontWeight: 700 }}>{t('Operational Funds')}</div>
+                <div className="mono" style={{ fontSize: '13.5px', fontWeight: 800, color: '#0072de' }}>
+                  {formatIdr(fmTopupModal.currentBalance)}
+                </div>
+              </div>
+              <div>
+                <div style={{ fontSize: '10.5px', color: '#475569', fontWeight: 700 }}>{t('Weekly Top-Up')}</div>
+                <div className="mono" style={{ fontSize: '13.5px', fontWeight: 800, color: '#0f172a' }}>
+                  {formatIdr(fmTopupModal.weeklyTopupTotal)} / {formatIdr(fmTopupModal.weeklyBudget)}
+                </div>
+              </div>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const amt = Number(fmTopupModal.amount);
+                if (Number.isNaN(amt) || (fmTopupModal.mode === 'ADD' ? amt <= 0 : amt < 0)) {
+                  setStatusBanner({ type: 'danger', text: t('Please enter a valid expense amount.') });
+                  return;
+                }
+                try {
+                  const res = await apiRequest(`/api/drivers/${fmTopupModal.driverId}/operational-funds-topup`, {
+                    method: 'POST',
+                    body: JSON.stringify({
+                      amount: amt,
+                      mode: fmTopupModal.mode,
+                      notes: fmTopupModal.notes.trim() || undefined,
+                    }),
+                  });
+                  setFmTopupModal(null);
+                  setStatusBanner({
+                    type: res?.pending_hws_approval ? 'info' : 'success',
+                    text: res?.pending_hws_approval
+                      ? t('Top-Up exceeds Rp 2.500.000/week — forwarded to Head of WS for approval.')
+                      : t('Top-Up approved & credited to Operational Funds!'),
+                  });
+                  if (user) await loadAllData(user);
+                } catch (err: any) {
+                  setStatusBanner({ type: 'danger', text: err.message });
+                }
+              }}
+              style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}
+            >
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '6px' }}>
+                {(['ADD', 'SET'] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    className="pressable"
+                    onClick={() => setFmTopupModal((prev) => (prev ? { ...prev, mode: m } : null))}
+                    style={{
+                      padding: '8px 10px',
+                      borderRadius: '10px',
+                      border: fmTopupModal.mode === m ? '1.5px solid #0072de' : '1px solid var(--color-border)',
+                      background: fmTopupModal.mode === m ? '#ebf5ff' : 'var(--color-bg-surface)',
+                      color: fmTopupModal.mode === m ? '#005bb5' : 'var(--color-text-secondary)',
+                      fontWeight: 700,
+                      fontSize: '12px',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {m === 'ADD' ? t('Add Amount (+)') : t('Set Balance (=)')}
+                  </button>
+                ))}
+              </div>
+              <div>
+                <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
+                  {fmTopupModal.mode === 'ADD' ? t('Top-Up Amount (Rp)') : t('New Balance (Rp)')} *
+                </label>
+                <input
+                  id="input-fm-direct-topup-amount"
+                  type="number"
+                  min={fmTopupModal.mode === 'ADD' ? 1 : 0}
+                  required
+                  className="gf-input"
+                  style={{ fontSize: '16px', fontWeight: 800 }}
+                  placeholder="2500000"
+                  value={fmTopupModal.amount}
+                  onChange={(e) => setFmTopupModal((prev) => (prev ? { ...prev, amount: e.target.value } : null))}
+                />
+                {(() => {
+                  const typed = Number(fmTopupModal.amount || 0);
+                  const addedCredit =
+                    fmTopupModal.mode === 'SET' ? Math.max(0, typed - fmTopupModal.currentBalance) : Math.max(0, typed);
+                  const projectedTopup = fmTopupModal.weeklyTopupTotal + addedCredit;
+                  const newBalancePreview =
+                    fmTopupModal.mode === 'SET' ? typed : fmTopupModal.currentBalance + typed;
+                  return (
+                    <div style={{ marginTop: '6px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                      {typed > 0 && (
+                        <div className="type-caption">
+                          {t('New Balance (Rp)')}: <strong className="mono">{formatIdr(newBalancePreview)}</strong>
+                        </div>
+                      )}
+                      {user?.role === 'FM' && addedCredit > 0 && projectedTopup > fmTopupModal.weeklyBudget && (
+                        <div style={{ fontSize: '11px', fontWeight: 700, color: '#92400e', background: '#fef3c7', padding: '6px 8px', borderRadius: '8px', border: '1px solid #fcd34d' }}>
+                          (!) {t('Exceeds Rp 2.5M/week — requires Head of WS approval')}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+              </div>
+              <div>
+                <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
+                  {t('Notes (Optional)')}
+                </label>
+                <input
+                  id="input-fm-direct-topup-notes"
+                  type="text"
+                  className="gf-input"
+                  placeholder="Alokasi Dana Operasional mingguan"
+                  value={fmTopupModal.notes}
+                  onChange={(e) => setFmTopupModal((prev) => (prev ? { ...prev, notes: e.target.value } : null))}
+                />
+              </div>
+              <div style={{ display: 'flex', gap: '8px', marginTop: '4px' }}>
+                <button type="button" className="gf-btn gf-btn-secondary" style={{ flex: 1 }} onClick={() => setFmTopupModal(null)}>
+                  {t('Cancel')}
+                </button>
+                <button id="btn-submit-fm-direct-topup" type="submit" className="gf-btn gf-btn-primary" style={{ flex: 1 }}>
+                  {t('Assign Top-Up')}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* FM Fare Assignment & Approval Modal (Required for Parking, Parkir Liar & Toll) */}
+      {fareApprovalModal && (
+        <div
+          id="modal-fm-fare-assignment"
+          className="gf-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('Fare Assignment')}
+        >
+          <div className="gf-modal-card" style={{ maxWidth: '450px', width: '94vw' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+              <div>
+                <h3 className="type-title" style={{ margin: 0 }}>{t('Assign Fare & Approve')}</h3>
+                <div className="type-caption">
+                  {t(fareApprovalModal.expense.category)} • {fareApprovalModal.expense.driver_name || fareApprovalModal.expense.submitted_by_name}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="gf-btn gf-btn-ghost"
+                style={{ minHeight: '32px', padding: '0 8px' }}
+                onClick={() => setFareApprovalModal(null)}
+              >
+                {t('Cancel')}
+              </button>
+            </div>
+            <div
+              style={{
+                padding: '9px 12px',
+                borderRadius: '10px',
+                background: 'var(--color-bg-subtle)',
+                border: '1px solid var(--color-border)',
+                marginBottom: '12px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '4px',
+                fontSize: '12px',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span>{t('Submitted Fare')}:</span>
+                <strong className="mono">{formatIdr(fareApprovalModal.expense.amount)}</strong>
+              </div>
+              {fareApprovalModal.expense.trip_request_id && (
+                <div style={{ color: '#005bb5', fontWeight: 700 }}>
+                  Trip #{fareApprovalModal.expense.trip_request_id} • {fareApprovalModal.expense.trip_destination || fareApprovalModal.expense.description}
+                </div>
+              )}
+              {fareApprovalModal.expense.standby_request_id && (
+                <div style={{ color: '#92400e', fontWeight: 700 }}>
+                  Standby: {fareApprovalModal.expense.standby_purpose}
+                </div>
+              )}
+              {Number(fareApprovalModal.expense.no_receipt) === 1 && (
+                <div style={{ color: '#92400e', fontWeight: 800 }}>
+                  {t('Parkir Liar (No Receipt)')} — {fareApprovalModal.expense.description}
+                </div>
+              )}
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const assignedAmt = Number(fareApprovalModal.assignedFare);
+                if (Number.isNaN(assignedAmt) || assignedAmt <= 0) {
+                  setStatusBanner({ type: 'danger', text: t('Please enter a valid expense amount.') });
+                  return;
+                }
+                try {
+                  await apiRequest(`/api/expenses/${fareApprovalModal.expense.id}`, {
+                    method: 'PATCH',
+                    body: JSON.stringify({
+                      approval_status: 'APPROVED',
+                      fare_assigned_amount: assignedAmt,
+                      reason: fareApprovalModal.reason.trim() || undefined,
+                    }),
+                  });
+                  setFareApprovalModal(null);
+                  setStatusBanner({ type: 'success', text: t('Operational Funds approved!') });
+                  if (user) await loadAllData(user);
+                } catch (err: any) {
+                  setStatusBanner({ type: 'danger', text: err.message });
+                }
+              }}
+              style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}
+            >
+              <div>
+                <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
+                  {t('Assigned Fare (Rp)')} *
+                </label>
+                <input
+                  id="input-fm-assigned-fare"
+                  type="number"
+                  min={1}
+                  required
+                  className="gf-input"
+                  style={{ fontSize: '16px', fontWeight: 800 }}
+                  value={fareApprovalModal.assignedFare}
+                  onChange={(e) => setFareApprovalModal((prev) => (prev ? { ...prev, assignedFare: e.target.value } : null))}
+                />
+              </div>
+              <div>
+                <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
+                  {t('Notes (Optional)')}
+                </label>
+                <input
+                  type="text"
+                  className="gf-input"
+                  placeholder="Verifikasi tarif tol / parkir"
+                  value={fareApprovalModal.reason}
+                  onChange={(e) => setFareApprovalModal((prev) => (prev ? { ...prev, reason: e.target.value } : null))}
+                />
+              </div>
+              <div style={{ display: 'flex', gap: '8px', marginTop: '4px' }}>
+                <button type="button" className="gf-btn gf-btn-secondary" style={{ flex: 1 }} onClick={() => setFareApprovalModal(null)}>
+                  {t('Cancel')}
+                </button>
+                <button id="btn-confirm-fm-fare-assignment" type="submit" className="gf-btn gf-btn-primary" style={{ flex: 1 }}>
+                  {t('Assign Fare & Approve')}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* FM / Head of WS Top-Up Proposal Approval Modal (Editable Amount) */}
+      {topupApproveModal && (
+        <div
+          id="modal-topup-approve"
+          className="gf-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('Top-Up Requests')}
+        >
+          <div className="gf-modal-card" style={{ maxWidth: '430px', width: '94vw' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+              <div>
+                <h3 className="type-title" style={{ margin: 0 }}>{t('Approve')} {t('Top-Up')}</h3>
+                <div className="type-caption">{topupApproveModal.request.driver_name}</div>
+              </div>
+              <button type="button" className="gf-btn gf-btn-ghost" style={{ minHeight: '32px', padding: '0 8px' }} onClick={() => setTopupApproveModal(null)}>
+                {t('Cancel')}
+              </button>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const amt = Number(topupApproveModal.approvedAmount);
+                if (Number.isNaN(amt) || amt <= 0) {
+                  setStatusBanner({ type: 'danger', text: t('Please enter a valid expense amount.') });
+                  return;
+                }
+                try {
+                  const res = await apiRequest(`/api/operational-funds/topup-requests/${topupApproveModal.request.id}/decision`, {
+                    method: 'POST',
+                    body: JSON.stringify({
+                      decision: 'APPROVED',
+                      approved_amount: amt,
+                      notes: topupApproveModal.notes.trim() || undefined,
+                    }),
+                  });
+                  setTopupApproveModal(null);
+                  const movedToHws = String(res?.request?.status || '').toUpperCase() === 'PENDING_HWS';
+                  setStatusBanner({
+                    type: movedToHws ? 'info' : 'success',
+                    text: movedToHws
+                      ? t('Top-Up exceeds Rp 2.500.000/week — forwarded to Head of WS for approval.')
+                      : t('Top-Up approved & credited to Operational Funds!'),
+                  });
+                  if (user) await loadAllData(user);
+                } catch (err: any) {
+                  setStatusBanner({ type: 'danger', text: err.message });
+                }
+              }}
+              style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}
+            >
+              <div>
+                <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
+                  {t('Approved Amount (Rp)')} *
+                </label>
+                <input
+                  id="input-topup-approved-amount"
+                  type="number"
+                  min={1}
+                  required
+                  className="gf-input"
+                  style={{ fontSize: '16px', fontWeight: 800 }}
+                  value={topupApproveModal.approvedAmount}
+                  onChange={(e) => setTopupApproveModal((prev) => (prev ? { ...prev, approvedAmount: e.target.value } : null))}
+                />
+              </div>
+              <div>
+                <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
+                  {t('Notes (Optional)')}
+                </label>
+                <input
+                  type="text"
+                  className="gf-input"
+                  placeholder="Disetujui untuk operasional minggu ini"
+                  value={topupApproveModal.notes}
+                  onChange={(e) => setTopupApproveModal((prev) => (prev ? { ...prev, notes: e.target.value } : null))}
+                />
+              </div>
+              <div style={{ display: 'flex', gap: '8px', marginTop: '4px' }}>
+                <button type="button" className="gf-btn gf-btn-secondary" style={{ flex: 1 }} onClick={() => setTopupApproveModal(null)}>
+                  {t('Cancel')}
+                </button>
+                <button id="btn-confirm-topup-approve" type="submit" className="gf-btn gf-btn-primary" style={{ flex: 1 }}>
+                  {t('Approve')}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Operational Funds Ledger / History Modal */}
+      {ledgerModal && (
+        <div
+          id="modal-operational-ledger"
+          className="gf-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('Operational Funds Ledger')}
+        >
+          <div className="gf-modal-card" style={{ maxWidth: '560px', width: '95vw', maxHeight: '88vh', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+              <div>
+                <h3 className="type-title" style={{ margin: 0 }}>{t('Operational Funds Ledger')}</h3>
+                <div className="type-caption">{ledgerModal.driverName}</div>
+              </div>
+              <button
+                type="button"
+                className="gf-btn gf-btn-ghost"
+                style={{ minHeight: '32px', padding: '0 8px' }}
+                onClick={() => setLedgerModal(null)}
+              >
+                {t('Close')}
+              </button>
+            </div>
+            <div style={{ overflowY: 'auto', flex: 1, display: 'flex', flexDirection: 'column', gap: '8px', paddingRight: '2px' }}>
+              {ledgerModal.loading ? (
+                <div className="type-caption" style={{ textAlign: 'center', padding: '20px' }}>{t('Loading...')}</div>
+              ) : ledgerModal.transactions.length === 0 ? (
+                <EmptyState message={t('No ledger transactions yet.')} />
+              ) : (
+                ledgerModal.transactions.map((tx: any) => {
+                  const delta = Number(tx.amount_delta || 0);
+                  const isCredit = delta >= 0;
+                  return (
+                    <div
+                      key={tx.id}
+                      style={{
+                        padding: '10px 12px',
+                        borderRadius: '10px',
+                        border: '1px solid var(--color-border)',
+                        background: 'var(--color-bg-subtle)',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'flex-start',
+                        gap: '10px',
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontWeight: 700, fontSize: '12.5px', color: 'var(--color-text-primary)' }}>
+                          {tx.tx_type.replace(/_/g, ' ')}
+                        </div>
+                        {tx.note && (
+                          <div className="type-caption" style={{ marginTop: '2px' }}>{tx.note}</div>
+                        )}
+                        <div className="type-caption" style={{ fontSize: '10.5px', marginTop: '3px', opacity: 0.85 }}>
+                          {tx.actor_name || 'System'} • {new Date(tx.created_at).toLocaleString('id-ID', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}
+                        </div>
+                      </div>
+                      <div style={{ textAlign: 'right', flexShrink: 0 }}>
+                        <div className="mono" style={{ fontWeight: 800, fontSize: '13px', color: isCredit ? '#0072de' : '#b91c1c' }}>
+                          {isCredit ? '+' : ''}{formatIdr(delta)}
+                        </div>
+                        <div className="mono type-caption" style={{ fontSize: '10.5px', marginTop: '2px' }}>
+                          {formatIdr(tx.balance_after)}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Executive Standby / Special Driver Block Modal (FM -> Head of WS Approval) */}
       {standbyModalTarget && (
@@ -7840,7 +8472,7 @@ export function App() {
                       <tr>
                         <td><strong>Tollway Operational Fees</strong></td>
                         <td>Receipt Verified</td>
-                        <td>Electronic highway toll card reimbursements</td>
+                        <td>Electronic highway toll operational funds</td>
                         <td className="mono" style={{ textAlign: 'right', fontWeight: 700 }}>{formatIdr(usageAnalytics.expensesBreakdownIdr?.toll_idr || 0)}</td>
                       </tr>
                       <tr>
@@ -9811,27 +10443,17 @@ export function App() {
   if (navSection === 'ADMIN' && isPrivileged) {
     const pendingPasswordResetRequests = passwordResetRequests.filter((r) => r.status === 'PENDING');
     const isPendingStatus = (ex: any) => ['PENDING', 'SUBMITTED'].includes(String(ex.approval_status || '').toUpperCase());
-    const isPettyCashExpense = (ex: any) => String(ex.payment_source || 'PETTY_CASH').toUpperCase() === 'PETTY_CASH';
-    const isUnpaidReimb = (ex: any) =>
-      !isPettyCashExpense(ex) &&
-      String(ex.approval_status || '').toUpperCase() === 'APPROVED' &&
-      String(ex.reimbursement_status || '').toUpperCase() !== 'REIMBURSED';
-
-    const pettyCashExpenses = expenses
-      .filter(isPettyCashExpense)
-      .sort((a, b) => Number(isPendingStatus(b)) - Number(isPendingStatus(a)) || Number(b.id) - Number(a.id));
-    const reimbursementExpenses = expenses
-      .filter((ex) => !isPettyCashExpense(ex))
-      .sort(
-        (a, b) =>
-          Number(isPendingStatus(b) || isUnpaidReimb(b)) - Number(isPendingStatus(a) || isUnpaidReimb(a)) ||
-          Number(b.id) - Number(a.id)
-      );
-
-    const pendingPettyCashItems = pettyCashExpenses.filter(isPendingStatus);
-    const actionReimbItems = reimbursementExpenses.filter((ex) => isPendingStatus(ex) || isUnpaidReimb(ex));
-    const pendingPettyCashTotal = pendingPettyCashItems.reduce((s, ex) => s + Number(ex.amount || 0), 0);
-    const pendingReimbTotal = actionReimbItems.reduce((s, ex) => s + Number(ex.amount || 0), 0);
+    const operationalExpenses = [...expenses].sort(
+      (a, b) => Number(isPendingStatus(b)) - Number(isPendingStatus(a)) || Number(b.id) - Number(a.id)
+    );
+    const pendingOperationalItems = operationalExpenses.filter(isPendingStatus);
+    const pendingOperationalTotal = pendingOperationalItems.reduce((s, ex) => s + Number(ex.amount || 0), 0);
+    const pendingTopupRequests = operationalTopupRequests.filter((r) => {
+      const st = String(r.status || '').toUpperCase();
+      if (user.role === 'FM') return st === 'PENDING_FM';
+      if (user.role === 'HWS') return st === 'PENDING_HWS';
+      return st === 'PENDING_FM' || st === 'PENDING_HWS';
+    });
     const pendingReportSignoffs = reportApprovals.filter((rep) => {
       if (user.role === 'FM') return String(rep.fm_status || '').toUpperCase() === 'PENDING';
       if (user.role === 'HWS') return String(rep.hws_status || '').toUpperCase() === 'PENDING';
@@ -9845,8 +10467,8 @@ export function App() {
     });
     const pendingStandbyRequests = standbyRequests.filter((r) => String(r.status || '').toUpperCase() === 'PENDING_HWS');
     const pendingExpenseCount =
-      pendingPettyCashItems.length +
-      actionReimbItems.length +
+      pendingOperationalItems.length +
+      pendingTopupRequests.length +
       pendingHomeRequests.length +
       pendingStandbyRequests.length +
       pendingReportSignoffs.length;
@@ -9959,18 +10581,25 @@ export function App() {
     };
 
     const handleApproveExpense = async (ex: any) => {
+      const needsFareAssign =
+        Number(ex.fare_assignment_required || 0) === 1 ||
+        ['Parking', 'Toll'].includes(String(ex.category || ''));
+      if (needsFareAssign) {
+        setFareApprovalModal({
+          expense: ex,
+          assignedFare: String(ex.amount || ''),
+          reason: '',
+        });
+        return;
+      }
       try {
-        const isPetty = isPettyCashExpense(ex);
         await apiRequest(`/api/expenses/${ex.id}`, {
           method: 'PATCH',
-          body: JSON.stringify({
-            approval_status: 'APPROVED',
-            reimbursement_status: isPetty ? 'REIMBURSED' : 'PENDING',
-          }),
+          body: JSON.stringify({ approval_status: 'APPROVED' }),
         });
         setStatusBanner({
           type: 'success',
-          text: isPetty ? t('Petty Cash verified & replenished!') : t('Claim approved! Ready for payout.'),
+          text: t('Operational Funds approved!'),
         });
         await loadAllData(user);
       } catch (err: any) {
@@ -9984,20 +10613,37 @@ export function App() {
           method: 'PATCH',
           body: JSON.stringify({ approval_status: 'REJECTED' }),
         });
-        setStatusBanner({ type: 'info', text: t('Claim rejected.') });
+        setStatusBanner({ type: 'info', text: t('Operational Funds claim rejected & balance refunded.') });
         await loadAllData(user);
       } catch (err: any) {
         setStatusBanner({ type: 'danger', text: err.message });
       }
     };
 
-    const handleMarkExpensePaid = async (ex: any) => {
-      try {
-        await apiRequest(`/api/expenses/${ex.id}`, {
-          method: 'PATCH',
-          body: JSON.stringify({ approval_status: 'APPROVED', reimbursement_status: 'REIMBURSED' }),
+    const handleDecideTopupRequest = async (reqItem: any, decision: 'APPROVED' | 'REJECTED') => {
+      if (decision === 'APPROVED' && String(reqItem.status || '').toUpperCase() === 'PENDING_FM') {
+        setTopupApproveModal({
+          request: reqItem,
+          approvedAmount: String(reqItem.requested_amount || ''),
+          notes: '',
         });
-        setStatusBanner({ type: 'success', text: t('Marked as paid!') });
+        return;
+      }
+      try {
+        const res = await apiRequest(`/api/operational-funds/topup-requests/${reqItem.id}/decision`, {
+          method: 'POST',
+          body: JSON.stringify({ decision }),
+        });
+        const movedToHws = String(res?.request?.status || '').toUpperCase() === 'PENDING_HWS';
+        setStatusBanner({
+          type: decision === 'APPROVED' ? (movedToHws ? 'info' : 'success') : 'info',
+          text:
+            decision === 'REJECTED'
+              ? t('Top-Up request rejected.')
+              : movedToHws
+              ? t('Top-Up exceeds Rp 2.500.000/week — forwarded to Head of WS for approval.')
+              : t('Top-Up approved & credited to Operational Funds!'),
+        });
         await loadAllData(user);
       } catch (err: any) {
         setStatusBanner({ type: 'danger', text: err.message });
@@ -10028,13 +10674,15 @@ export function App() {
     };
 
     const renderExpenseApprovalCenter = () => {
-      const activeList = adminExpenseViewTab === 'PETTY_CASH' ? pettyCashExpenses : reimbursementExpenses;
+      const activeList = operationalExpenses;
       const selectedAdminVeh = vehicles.find((v) => v.id === Number(expForm.vehicle_id));
       const adminVehIsEv = !selectedAdminVeh || String(selectedAdminVeh.energy_type || '').toLowerCase() === 'electric';
 
       const renderActionButtons = (ex: any, fullWidthMobile = false) => {
         const expStat = String(ex.approval_status || '').toUpperCase();
-        const isPaid = String(ex.reimbursement_status || '').toUpperCase() === 'REIMBURSED';
+        const needsFareAssign =
+          Number(ex.fare_assignment_required || 0) === 1 ||
+          ['Parking', 'Toll'].includes(String(ex.category || ''));
         const needsHwsOverLimit =
           Number(ex.requires_hws_approval || 0) === 1 &&
           String(ex.hws_approval_status || 'PENDING').toUpperCase() !== 'APPROVED' &&
@@ -10082,7 +10730,7 @@ export function App() {
                 style={{ minHeight: '32px', padding: '0 10px', fontSize: '12px', flex: fullWidthMobile ? 1 : undefined }}
                 onClick={() => handleApproveExpense(ex)}
               >
-                {t('Approve')}
+                {needsFareAssign ? t('Assign Fare & Approve') : t('Approve')}
               </button>
               <button
                 type="button"
@@ -10095,18 +10743,6 @@ export function App() {
             </div>
           );
         }
-        if (expStat === 'APPROVED' && !isPaid) {
-          return (
-            <button
-              type="button"
-              className="gf-btn gf-btn-primary gf-btn-sm pressable"
-              style={{ minHeight: '32px', padding: '0 10px', fontSize: '12px', width: fullWidthMobile ? '100%' : 'auto' }}
-              onClick={() => handleMarkExpensePaid(ex)}
-            >
-              ✓ {t('Mark Paid')}
-            </button>
-          );
-        }
         return <span className="type-caption" style={{ color: 'var(--color-text-secondary)' }}>{t('Completed')}</span>;
       };
 
@@ -10115,7 +10751,7 @@ export function App() {
           {/* Clean Single-Row Header */}
           <div className="gf-no-print" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'nowrap' }}>
             <h2 className="type-section" style={{ margin: 0, fontSize: '17px', whiteSpace: 'nowrap' }}>{t('Approval')}</h2>
-            {(adminExpenseViewTab === 'PETTY_CASH' || adminExpenseViewTab === 'REIMBURSEMENT') && (
+            {adminExpenseViewTab === 'OPERATIONAL_FUNDS' && (
               <button
                 type="button"
                 className="gf-btn gf-btn-secondary gf-btn-sm pressable"
@@ -10128,7 +10764,7 @@ export function App() {
             )}
           </div>
 
-          {/* Single Clean Segmented Pill Tab Bar (Zero Duplication, Zero Text Wrapping) */}
+          {/* Single Clean Segmented Pill Tab Bar */}
           <div
             className="gf-no-print"
             role="tablist"
@@ -10178,31 +10814,31 @@ export function App() {
               return (
                 <>
                   <button
-                    id="admin-expenses-tab-petty-cash"
+                    id="admin-expenses-tab-operational-funds"
                     type="button"
                     role="tab"
-                    aria-selected={adminExpenseViewTab === 'PETTY_CASH'}
+                    aria-selected={adminExpenseViewTab === 'OPERATIONAL_FUNDS'}
                     className="pressable"
-                    onClick={() => setAdminExpenseViewTab('PETTY_CASH')}
-                    style={pillStyle(adminExpenseViewTab === 'PETTY_CASH')}
+                    onClick={() => setAdminExpenseViewTab('OPERATIONAL_FUNDS')}
+                    style={pillStyle(adminExpenseViewTab === 'OPERATIONAL_FUNDS')}
                   >
-                    <span>Petty Cash</span>
-                    {pendingPettyCashItems.length > 0 && (
-                      <span style={badgeStyle(adminExpenseViewTab === 'PETTY_CASH')}>{pendingPettyCashItems.length}</span>
+                    <span>{t('Operational Funds')}</span>
+                    {pendingOperationalItems.length > 0 && (
+                      <span style={badgeStyle(adminExpenseViewTab === 'OPERATIONAL_FUNDS')}>{pendingOperationalItems.length}</span>
                     )}
                   </button>
                   <button
-                    id="admin-expenses-tab-reimbursement"
+                    id="admin-expenses-tab-topups"
                     type="button"
                     role="tab"
-                    aria-selected={adminExpenseViewTab === 'REIMBURSEMENT'}
+                    aria-selected={adminExpenseViewTab === 'TOPUPS'}
                     className="pressable"
-                    onClick={() => setAdminExpenseViewTab('REIMBURSEMENT')}
-                    style={pillStyle(adminExpenseViewTab === 'REIMBURSEMENT')}
+                    onClick={() => setAdminExpenseViewTab('TOPUPS')}
+                    style={pillStyle(adminExpenseViewTab === 'TOPUPS')}
                   >
-                    <span>{t('Reimburse')}</span>
-                    {actionReimbItems.length > 0 && (
-                      <span style={badgeStyle(adminExpenseViewTab === 'REIMBURSEMENT')}>{actionReimbItems.length}</span>
+                    <span>{t('Top-Up')}</span>
+                    {pendingTopupRequests.length > 0 && (
+                      <span style={badgeStyle(adminExpenseViewTab === 'TOPUPS')}>{pendingTopupRequests.length}</span>
                     )}
                   </button>
                   <button
@@ -10264,7 +10900,7 @@ export function App() {
           </div>
 
           {/* Slim 1-Line Contextual Summary Strip */}
-          {(adminExpenseViewTab === 'PETTY_CASH' || adminExpenseViewTab === 'REIMBURSEMENT') && (
+          {adminExpenseViewTab === 'OPERATIONAL_FUNDS' && (
             <div
               className="gf-no-print"
               style={{
@@ -10279,18 +10915,16 @@ export function App() {
               }}
             >
               <span style={{ fontSize: '12px', fontWeight: 700, color: '#005bb5' }}>
-                {adminExpenseViewTab === 'PETTY_CASH'
-                  ? `${pendingPettyCashItems.length} ${t('Pending')}`
-                  : `${actionReimbItems.length} ${t('Pending')}`}
+                {pendingOperationalItems.length} {t('Pending')} • {t('Weekly Budget')}: Rp 2.500.000
               </span>
               <span className="mono" style={{ fontSize: '14px', fontWeight: 800, color: '#0f172a' }}>
-                {formatIdr(adminExpenseViewTab === 'PETTY_CASH' ? pendingPettyCashTotal : pendingReimbTotal)}
+                {formatIdr(pendingOperationalTotal)}
               </span>
             </div>
           )}
 
           {/* Collapsible Manual Entry Form */}
-          {showAdminManualExpenseForm && (adminExpenseViewTab === 'PETTY_CASH' || adminExpenseViewTab === 'REIMBURSEMENT') && (
+          {showAdminManualExpenseForm && adminExpenseViewTab === 'OPERATIONAL_FUNDS' && (
             <form
               className="gf-no-print"
               onSubmit={async (e) => {
@@ -10301,7 +10935,7 @@ export function App() {
                     body: JSON.stringify({
                       vehicle_id: Number(expForm.vehicle_id),
                       category: expForm.category,
-                      payment_source: adminExpenseViewTab === 'REIMBURSEMENT' ? 'DRIVER_ADVANCE' : 'PETTY_CASH',
+                      payment_source: 'OPERATIONAL_FUNDS',
                       amount: Number(expForm.amount),
                       description: expForm.description,
                     }),
@@ -10695,54 +11329,195 @@ export function App() {
                 })}
               </div>
             )
+          ) : adminExpenseViewTab === 'TOPUPS' ? (
+            operationalTopupRequests.length === 0 ? (
+              <EmptyState message={t('No Top-Up requests yet.')} />
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                {operationalTopupRequests.map((reqItem) => {
+                  const st = String(reqItem.status || 'PENDING_FM').toUpperCase();
+                  const isPendingFm = st === 'PENDING_FM';
+                  const isPendingHws = st === 'PENDING_HWS';
+                  const canDecideFm = isPendingFm && (user.role === 'FM' || user.role === 'ADM');
+                  const canDecideHws = isPendingHws && (user.role === 'HWS' || user.role === 'ADM');
+                  const amountShown = Number(reqItem.approved_amount ?? reqItem.requested_amount ?? 0);
+                  return (
+                    <div
+                      key={reqItem.id}
+                      className="gf-proto-card"
+                      style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px' }}>
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontWeight: 800, fontSize: '14px' }}>
+                            {reqItem.driver_name} • <span className="mono">{formatIdr(amountShown)}</span>
+                          </div>
+                          <div className="type-caption" style={{ marginTop: '2px' }}>
+                            {reqItem.request_type === 'FM_DIRECT' ? t('FM Direct') : t('Driver Proposal')} •{' '}
+                            {reqItem.requested_by_name}
+                            {reqItem.vehicle_plate ? ` • ${reqItem.vehicle_plate}` : ''} •{' '}
+                            {new Date(reqItem.created_at).toLocaleDateString()}
+                          </div>
+                        </div>
+                        <StatusBadge
+                          label={
+                            st === 'APPROVED'
+                              ? t('Approved')
+                              : st === 'REJECTED'
+                              ? t('Rejected')
+                              : st === 'PENDING_HWS'
+                              ? t('Awaiting Head of WS (> Rp 2.5M/wk)')
+                              : t('Pending FM')
+                          }
+                          tone={st === 'APPROVED' ? 'green' : st === 'REJECTED' ? 'red' : st === 'PENDING_HWS' ? 'amber' : 'blue'}
+                        />
+                      </div>
+
+                      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', fontSize: '11px' }}>
+                        <span style={{ padding: '2px 7px', borderRadius: '6px', background: '#ebf5ff', color: '#005bb5', fontWeight: 700, border: '1px solid #bfdbfe' }}>
+                          {t('Operational Funds')}: {formatIdr(reqItem.current_balance ?? 0)}
+                        </span>
+                        <span style={{ padding: '2px 7px', borderRadius: '6px', background: '#f1f5f9', color: '#334155', fontWeight: 700, border: '1px solid #cbd5e1' }}>
+                          {t('Weekly Top-Up')}: {formatIdr(reqItem.weekly_topup_projected ?? amountShown)} / {formatIdr(reqItem.weekly_operational_budget ?? 2500000)}
+                        </span>
+                        {Number(reqItem.requires_hws_approval || 0) === 1 && (
+                          <span style={{ padding: '2px 7px', borderRadius: '6px', background: '#fef3c7', color: '#92400e', fontWeight: 800, border: '1px solid #fcd34d' }}>
+                            &gt; Rp 2.5M/wk • HWS
+                          </span>
+                        )}
+                      </div>
+
+                      {reqItem.notes && (
+                        <div className="type-caption" style={{ color: 'var(--color-text-secondary)' }}>
+                          {reqItem.notes}
+                        </div>
+                      )}
+
+                      {(canDecideFm || canDecideHws) ? (
+                        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', paddingTop: '6px', borderTop: '1px solid var(--color-divider)' }}>
+                          <button
+                            id={`btn-approve-topup-${reqItem.id}`}
+                            type="button"
+                            className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                            style={{ flex: 1, minHeight: '32px', fontSize: '12px' }}
+                            onClick={() => handleDecideTopupRequest(reqItem, 'APPROVED')}
+                          >
+                            {canDecideHws ? t('Approve Top-Up (HWS)') : t('Approve')}
+                          </button>
+                          <button
+                            id={`btn-reject-topup-${reqItem.id}`}
+                            type="button"
+                            className="gf-btn gf-btn-outline-danger gf-btn-sm pressable"
+                            style={{ flex: 1, minHeight: '32px', fontSize: '12px' }}
+                            onClick={() => handleDecideTopupRequest(reqItem, 'REJECTED')}
+                          >
+                            {t('Reject')}
+                          </button>
+                        </div>
+                      ) : isPendingHws && user.role === 'FM' ? (
+                        <div style={{ fontSize: '11px', fontWeight: 700, color: '#92400e', background: '#fef3c7', padding: '5px 8px', borderRadius: '6px', border: '1px solid #fcd34d' }}>
+                          {t('Awaiting Head of WS (> Rp 2.5M/wk)')}
+                        </div>
+                      ) : isPendingFm && user.role === 'HWS' ? (
+                        <div className="type-caption">{t('Pending FM')}</div>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            )
           ) : (
             <>
-              {/* Driver Petty Cash Balances Strip (only inside Petty Cash tab) */}
-              {adminExpenseViewTab === 'PETTY_CASH' && drivers.length > 0 && (
+              {/* Driver Operational Funds Balances Strip (Rp 2.5M/week + Utilization Bar + Custom Top-Up & Ledger) */}
+              {drivers.length > 0 && (
                 <div style={{ display: 'flex', gap: '8px', overflowX: 'auto', paddingBottom: '4px' }}>
-                  {drivers.map((d) => (
-                    <div
-                      key={d.id}
-                      style={{
-                        flex: '0 0 auto',
-                        minWidth: '175px',
-                        padding: '8px 10px',
-                        borderRadius: '10px',
-                        border: '1px solid var(--color-border)',
-                        background: 'var(--color-bg-subtle)',
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        gap: '8px',
-                      }}
-                    >
-                      <div>
-                        <div style={{ fontSize: '11.5px', fontWeight: 700 }}>{d.full_name}</div>
-                        <div className="mono" style={{ fontSize: '12.5px', fontWeight: 800, color: '#0072de' }}>
-                          {formatIdr(d.petty_cash_balance ?? 500000)}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        className="gf-btn gf-btn-secondary gf-btn-sm pressable"
-                        style={{ minHeight: '26px', padding: '0 7px', fontSize: '10.5px', fontWeight: 700 }}
-                        onClick={async () => {
-                          try {
-                            await apiRequest(`/api/drivers/${d.id}/petty-cash-topup`, {
-                              method: 'POST',
-                              body: JSON.stringify({ amount: 250000 }),
-                            });
-                            setStatusBanner({ type: 'success', text: `Top up Rp 250.000 — ${d.full_name}` });
-                            await loadAllData(user);
-                          } catch (err: any) {
-                            setStatusBanner({ type: 'danger', text: err.message });
-                          }
+                  {drivers.map((d) => {
+                    const bal = Number(d.operational_funds_balance ?? d.petty_cash_balance ?? 2500000);
+                    const budget = Number(d.weekly_operational_budget ?? 2500000) || 2500000;
+                    const spent = Number(d.weekly_spent ?? 0);
+                    const utilPct = Math.min(100, Math.round((spent / budget) * 100));
+                    const isLow = bal < 500000;
+                    return (
+                      <div
+                        key={d.id}
+                        style={{
+                          flex: '0 0 auto',
+                          minWidth: '220px',
+                          padding: '9px 11px',
+                          borderRadius: '10px',
+                          border: isLow ? '1.5px solid #f59e0b' : '1px solid var(--color-border)',
+                          background: isLow ? '#fffbeb' : 'var(--color-bg-subtle)',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '6px',
                         }}
                       >
-                        +250rb
-                      </button>
-                    </div>
-                  ))}
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px' }}>
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ fontSize: '11.5px', fontWeight: 800, display: 'flex', alignItems: 'center', gap: '5px' }}>
+                              <span>{d.full_name}</span>
+                              {isLow && (
+                                <span style={{ fontSize: '9.5px', fontWeight: 800, padding: '1px 5px', borderRadius: '4px', background: '#fef3c7', color: '#92400e', border: '1px solid #f59e0b' }}>
+                                  {t('Low Balance')}
+                                </span>
+                              )}
+                            </div>
+                            <div className="mono" style={{ fontSize: '13px', fontWeight: 800, color: isLow ? '#b45309' : '#0072de', marginTop: '1px' }}>
+                              {formatIdr(bal)}
+                            </div>
+                          </div>
+                          <div style={{ display: 'flex', gap: '4px', flexShrink: 0 }}>
+                            <button
+                              id={`btn-fm-topup-driver-${d.id}`}
+                              type="button"
+                              className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                              style={{ minHeight: '26px', padding: '0 8px', fontSize: '10.5px', fontWeight: 700 }}
+                              onClick={() =>
+                                setFmTopupModal({
+                                  driverId: Number(d.id),
+                                  driverName: String(d.full_name || 'Driver'),
+                                  currentBalance: bal,
+                                  weeklyBudget: budget,
+                                  weeklyTopupTotal: Number(d.weekly_topup_total || 0),
+                                  amount: '',
+                                  mode: 'ADD',
+                                  notes: '',
+                                })
+                              }
+                            >
+                              {t('Top-Up')}
+                            </button>
+                            <button
+                              id={`btn-fm-ledger-driver-${d.id}`}
+                              type="button"
+                              className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                              style={{ minHeight: '26px', padding: '0 7px', fontSize: '10.5px', fontWeight: 700 }}
+                              onClick={() => openOperationalLedger(Number(d.id), String(d.full_name || 'Driver'))}
+                            >
+                              {t('Ledger')}
+                            </button>
+                          </div>
+                        </div>
+                        <div>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px', color: 'var(--color-text-secondary)', marginBottom: '3px' }}>
+                            <span>{t('Weekly Spent')}: {formatIdr(spent)}</span>
+                            <span className="mono">{utilPct}%</span>
+                          </div>
+                          <div style={{ height: '5px', borderRadius: '999px', background: '#e2e8f0', overflow: 'hidden' }}>
+                            <div
+                              style={{
+                                width: `${utilPct}%`,
+                                height: '100%',
+                                borderRadius: '999px',
+                                background: isLow || utilPct >= 80 ? '#d97706' : '#0072de',
+                                transition: 'width 200ms ease',
+                              }}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
 
@@ -10766,15 +11541,15 @@ export function App() {
                       {activeList.length === 0 ? (
                         <tr>
                           <td colSpan={8} style={{ textAlign: 'center', padding: '20px' }} className="type-caption">
-                            {adminExpenseViewTab === 'PETTY_CASH'
-                              ? t('No Petty Cash claims.')
-                              : t('No Reimbursement claims.')}
+                            {t('No Operational Funds claims yet.')}
                           </td>
                         </tr>
                       ) : (
                         activeList.map((ex) => {
                           const expStat = String(ex.approval_status || '').toUpperCase();
-                          const isPaid = String(ex.reimbursement_status || '').toUpperCase() === 'REIMBURSED';
+                          const needsFareAssign =
+                            Number(ex.fare_assignment_required || 0) === 1 ||
+                            ['Parking', 'Toll'].includes(String(ex.category || ''));
                           return (
                             <tr key={ex.id}>
                               <td className="mono">{new Date(ex.date_time).toLocaleDateString()}</td>
@@ -10782,6 +11557,15 @@ export function App() {
                               <td>
                                 <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
                                   <span style={{ fontWeight: 700 }}>{t(ex.category)}</span>
+                                  {needsFareAssign ? (
+                                    <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', background: '#ebf5ff', color: '#005bb5', border: '1px solid #93c5fd' }}>
+                                      {ex.fare_assigned_amount ? `${t('Fare Confirmed')}` : t('Fare Assignment')}
+                                    </span>
+                                  ) : (
+                                    <span style={{ fontSize: '10px', fontWeight: 700, padding: '1px 6px', borderRadius: '4px', background: '#f1f5f9', color: '#475569', border: '1px solid #cbd5e1' }}>
+                                      {t('No Fare Assignment Required')}
+                                    </span>
+                                  )}
                                   {ex.trip_request_id && (
                                     <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', background: '#f1f5f9', color: '#0f172a', border: '1px solid #cbd5e1' }}>
                                       Trip #{ex.trip_request_id}
@@ -10800,7 +11584,7 @@ export function App() {
                                   )}
                                   {Number(ex.no_receipt) === 1 && (
                                     <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', background: '#fef3c7', color: '#92400e', border: '1px solid #fcd34d' }}>
-                                      {t('No Receipt')}
+                                      {t('Parkir Liar (No Receipt)')}
                                     </span>
                                   )}
                                   {ex.trip_commute_type && (
@@ -10835,7 +11619,14 @@ export function App() {
                                 )}
                               </td>
                               <td>{ex.driver_name || ex.submitted_by_name || 'Driver'}</td>
-                              <td className="mono" style={{ fontWeight: 800 }}>{formatIdr(ex.amount)}</td>
+                              <td>
+                                <div className="mono" style={{ fontWeight: 800 }}>{formatIdr(ex.amount)}</div>
+                                {ex.submitted_amount && Number(ex.submitted_amount) !== Number(ex.amount) && (
+                                  <div className="type-caption mono" style={{ fontSize: '10.5px', textDecoration: 'line-through' }}>
+                                    {formatIdr(ex.submitted_amount)}
+                                  </div>
+                                )}
+                              </td>
                               <td>
                                 {ex.receipt_data_url || ex.receipt_document_id ? (
                                   <button
@@ -10847,7 +11638,7 @@ export function App() {
                                     <FileText size={12} /> {t('View Receipt')}
                                   </button>
                                 ) : Number(ex.no_receipt) === 1 ? (
-                                  <span style={{ fontSize: '11px', fontWeight: 700, color: '#92400e' }}>{t('Digital Voucher')}</span>
+                                  <span style={{ fontSize: '11px', fontWeight: 700, color: '#92400e' }}>{t('Parkir Liar (No Receipt)')}</span>
                                 ) : (
                                   <span className="type-caption">—</span>
                                 )}
@@ -10858,13 +11649,11 @@ export function App() {
                                     label={ex.approval_status}
                                     tone={expStat === 'APPROVED' ? 'green' : expStat === 'REJECTED' ? 'red' : 'blue'}
                                   />
-                                  {isPaid ? (
+                                  {ex.fare_assigned_by_name && (
                                     <span style={{ fontSize: '10px', fontWeight: 700, color: '#005bb5' }}>
-                                      ✓ {isPettyCashExpense(ex) ? t('Replenished') : t('Paid / Reimbursed')}
+                                      FM: {ex.fare_assigned_by_name}
                                     </span>
-                                  ) : expStat === 'APPROVED' ? (
-                                    <span style={{ fontSize: '10px', fontWeight: 700, color: '#d97706' }}>{t('Unpaid')}</span>
-                                  ) : null}
+                                  )}
                                 </div>
                               </td>
                               <td>{renderActionButtons(ex, false)}</td>
@@ -10877,20 +11666,16 @@ export function App() {
                 </div>
               </div>
 
-              {/* Mobile Approval Cards (Clean, 1-Tap Approve/Reject/Mark Paid on Phone) */}
+              {/* Mobile Approval Cards */}
               <div className="gf-mobile-only-cards" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                 {activeList.length === 0 ? (
-                  <EmptyState
-                    message={
-                      adminExpenseViewTab === 'PETTY_CASH'
-                        ? t('No Petty Cash claims.')
-                        : t('No Reimbursement claims.')
-                    }
-                  />
+                  <EmptyState message={t('No Operational Funds claims yet.')} />
                 ) : (
                   activeList.map((ex) => {
                     const expStat = String(ex.approval_status || '').toUpperCase();
-                    const isPaid = String(ex.reimbursement_status || '').toUpperCase() === 'REIMBURSED';
+                    const needsFareAssign =
+                      Number(ex.fare_assignment_required || 0) === 1 ||
+                      ['Parking', 'Toll'].includes(String(ex.category || ''));
                     return (
                       <div key={ex.id} className="gf-proto-card" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px' }}>
@@ -10903,12 +11688,21 @@ export function App() {
                             </div>
                           </div>
                           <StatusBadge
-                            label={isPaid ? t('Reimbursed') : ex.approval_status}
+                            label={ex.approval_status}
                             tone={expStat === 'APPROVED' ? 'green' : expStat === 'REJECTED' ? 'red' : 'blue'}
                           />
                         </div>
 
                         <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap' }}>
+                          {needsFareAssign ? (
+                            <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', background: '#ebf5ff', color: '#005bb5', border: '1px solid #93c5fd' }}>
+                              {ex.fare_assigned_amount ? t('Fare Confirmed') : t('Fare Assignment')}
+                            </span>
+                          ) : (
+                            <span style={{ fontSize: '10px', fontWeight: 700, padding: '1px 6px', borderRadius: '4px', background: '#f1f5f9', color: '#475569', border: '1px solid #cbd5e1' }}>
+                              {t('No Fare Assignment Required')}
+                            </span>
+                          )}
                           {ex.trip_request_id && (
                             <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', background: '#f1f5f9', color: '#0f172a', border: '1px solid #cbd5e1' }}>
                               Trip #{ex.trip_request_id}
@@ -10927,7 +11721,7 @@ export function App() {
                           )}
                           {Number(ex.no_receipt) === 1 && (
                             <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', background: '#fef3c7', color: '#92400e', border: '1px solid #fcd34d' }}>
-                              {t('No Receipt')}
+                              {t('Parkir Liar (No Receipt)')}
                             </span>
                           )}
                           {ex.trip_commute_type && (
@@ -12909,7 +13703,7 @@ export function App() {
                                 <th>Username</th>
                                 <th>Driver Group</th>
                                 <th>Licence</th>
-                                <th>Petty Cash</th>
+                                <th>{t('Operational Funds')}</th>
                                 <th>Status</th>
                                 <th>Toggle Status</th>
                                 <th>Actions</th>
@@ -13010,28 +13804,47 @@ export function App() {
                                     </div>
                                   </td>
                                   <td>
-                                    <div className="mono" style={{ fontWeight: 800, color: '#0072de' }}>
-                                      {formatIdr(d.petty_cash_balance ?? 500000)}
-                                    </div>
-                                    <button
-                                      type="button"
-                                      className="gf-btn gf-btn-secondary"
-                                      style={{ minHeight: '24px', padding: '0 7px', fontSize: '10.5px', marginTop: '3px' }}
-                                      onClick={async () => {
-                                        try {
-                                          await apiRequest(`/api/drivers/${d.id}/petty-cash-topup`, {
-                                            method: 'POST',
-                                            body: JSON.stringify({ amount: 250000 }),
-                                          });
-                                          setStatusBanner({ type: 'success', text: `Topped up Rp 250.000 Petty Cash for ${d.full_name}.` });
-                                          await loadAllData(user);
-                                        } catch (err: any) {
-                                          setStatusBanner({ type: 'danger', text: err.message });
-                                        }
-                                      }}
-                                    >
-                                      + Rp 250k Top Up
-                                    </button>
+                                    {(() => {
+                                      const bal = Number(d.operational_funds_balance ?? d.petty_cash_balance ?? 2500000);
+                                      const budget = Number(d.weekly_operational_budget ?? 2500000) || 2500000;
+                                      const isLow = bal < 500000;
+                                      return (
+                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                                          <div className="mono" style={{ fontWeight: 800, color: isLow ? '#b45309' : '#0072de' }}>
+                                            {formatIdr(bal)}
+                                          </div>
+                                          <div style={{ display: 'flex', gap: '4px' }}>
+                                            <button
+                                              type="button"
+                                              className="gf-btn gf-btn-primary"
+                                              style={{ minHeight: '24px', padding: '0 7px', fontSize: '10.5px' }}
+                                              onClick={() =>
+                                                setFmTopupModal({
+                                                  driverId: Number(d.id),
+                                                  driverName: String(d.full_name || 'Driver'),
+                                                  currentBalance: bal,
+                                                  weeklyBudget: budget,
+                                                  weeklyTopupTotal: Number(d.weekly_topup_total || 0),
+                                                  amount: '',
+                                                  mode: 'ADD',
+                                                  notes: '',
+                                                })
+                                              }
+                                            >
+                                              {t('Top-Up')}
+                                            </button>
+                                            <button
+                                              type="button"
+                                              className="gf-btn gf-btn-secondary"
+                                              style={{ minHeight: '24px', padding: '0 7px', fontSize: '10.5px' }}
+                                              onClick={() => openOperationalLedger(Number(d.id), String(d.full_name || 'Driver'))}
+                                            >
+                                              {t('Ledger')}
+                                            </button>
+                                          </div>
+                                        </div>
+                                      );
+                                    })()}
                                   </td>
                                   <td>
                                     <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-start' }}>
@@ -13208,7 +14021,7 @@ export function App() {
                                 />
                                 <div>
                                   <div style={{ fontWeight: 800, fontSize: '13.5px' }}>{d.full_name}</div>
-                                  <div className="type-caption mono">SIM {d.licence_class}: {d.licence_number} • Petty Cash: {formatIdr(d.petty_cash_balance ?? 500000)}</div>
+                                  <div className="type-caption mono">SIM {d.licence_class}: {d.licence_number} • {t('Operational Funds')}: {formatIdr(d.operational_funds_balance ?? d.petty_cash_balance ?? 2500000)}</div>
                                   <div className="type-caption" style={{ fontSize: '11px', marginTop: '2px' }}>
                                     {d.home_address ? `${t('Home')}: ${d.home_address} (${Number(d.home_verified) === 1 ? t('Verified') : t('Unverified')})` : t('Home not registered')}
                                   </div>
@@ -13338,21 +14151,29 @@ export function App() {
                               <button
                                 type="button"
                                 className="gf-proto-btn gf-proto-btn-s pressable"
-                                style={{ flex: '1 1 110px' }}
-                                onClick={async () => {
-                                  try {
-                                    await apiRequest(`/api/drivers/${d.id}/petty-cash-topup`, {
-                                      method: 'POST',
-                                      body: JSON.stringify({ amount: 250000 }),
-                                    });
-                                    setStatusBanner({ type: 'success', text: `Topped up Rp 250.000 Petty Cash for ${d.full_name}.` });
-                                    await loadAllData(user);
-                                  } catch (err: any) {
-                                    setStatusBanner({ type: 'danger', text: err.message });
-                                  }
-                                }}
+                                style={{ flex: '1 1 95px' }}
+                                onClick={() =>
+                                  setFmTopupModal({
+                                    driverId: Number(d.id),
+                                    driverName: String(d.full_name || 'Driver'),
+                                    currentBalance: Number(d.operational_funds_balance ?? d.petty_cash_balance ?? 2500000),
+                                    weeklyBudget: Number(d.weekly_operational_budget ?? 2500000) || 2500000,
+                                    weeklyTopupTotal: Number(d.weekly_topup_total || 0),
+                                    amount: '',
+                                    mode: 'ADD',
+                                    notes: '',
+                                  })
+                                }
                               >
-                                +Rp 250k Petty Cash
+                                {t('Top-Up')}
+                              </button>
+                              <button
+                                type="button"
+                                className="gf-proto-btn gf-proto-btn-g gf-proto-btn-s pressable"
+                                style={{ flex: '1 1 85px' }}
+                                onClick={() => openOperationalLedger(Number(d.id), String(d.full_name || 'Driver'))}
+                              >
+                                {t('Ledger')}
                               </button>
                               <button
                                 type="button"
@@ -15272,7 +16093,7 @@ export function App() {
                           style={{ minHeight: '34px', fontSize: '12px', fontWeight: 800 }}
                           onClick={() => setShowDriverExpenseModal(true)}
                         >
-                          <Camera size={13} /> + {t('Claim Standby Toll / Parking / Reimburse')}
+                          <Camera size={13} /> + {t('Claim Standby Toll / Parking / Operational Funds')}
                         </button>
                       </div>
                     )}
@@ -15950,11 +16771,11 @@ export function App() {
                                           vehicle_id: Number(d.vehicle_id || 0),
                                           trip_request_id: Number(tripId),
                                           category: 'Parking',
-                                          payment_source: 'PETTY_CASH',
+                                          payment_source: 'OPERATIONAL_FUNDS',
                                           no_receipt: true,
                                           scan_mode: true,
                                           amount: '',
-                                          description: 'Parkir Tanpa Struk',
+                                          description: 'Parkir Liar (Tanpa Struk)',
                                           receipt_name: '',
                                           receipt_base64: '',
                                           receipt_data_url: '',
@@ -15964,7 +16785,7 @@ export function App() {
                                         setShowDriverExpenseModal(true);
                                       }}
                                     >
-                                      + {t('Parking (No Receipt)')}
+                                      + {t('Parkir Liar (No Receipt)')}
                                     </button>
                                     <button
                                       type="button"
@@ -15980,7 +16801,7 @@ export function App() {
                                           vehicle_id: Number(d.vehicle_id || 0),
                                           trip_request_id: Number(tripId),
                                           category: 'Toll',
-                                          payment_source: 'PETTY_CASH',
+                                          payment_source: 'OPERATIONAL_FUNDS',
                                           no_receipt: false,
                                           scan_mode: true,
                                           amount: '',
@@ -16055,67 +16876,165 @@ export function App() {
             );
           })()}
 
-          {/* Driver Expense Claims & Petty Cash Summary */}
+          {/* Driver Operational Funds (Dana Operasional — Rp 2,500,000/week) Summary */}
           <div style={{ marginTop: '16px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-              <h2 className="type-section" style={{ margin: 0 }}>{t('Expense Claims')}</h2>
-              <button
-                id="driver-upload-receipt-btn"
-                type="button"
-                className="gf-btn gf-btn-primary gf-btn-sm pressable"
-                style={{ minHeight: '34px', padding: '0 12px', fontSize: '12px', fontWeight: 700 }}
-                onClick={() => setShowDriverExpenseModal(true)}
-              >
-                <Camera size={14} /> {t('Quick Claim')}
-              </button>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+              <h2 className="type-section" style={{ margin: 0 }}>{t('Operational Funds')}</h2>
+              <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
+                <button
+                  id="btn-driver-request-topup"
+                  type="button"
+                  className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                  style={{ minHeight: '32px', padding: '0 10px', fontSize: '11.5px', fontWeight: 700 }}
+                  onClick={() => setShowDriverTopupModal(true)}
+                >
+                  + {t('Request Top-Up')}
+                </button>
+                <button
+                  id="btn-driver-open-ledger"
+                  type="button"
+                  className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                  style={{ minHeight: '32px', padding: '0 10px', fontSize: '11.5px', fontWeight: 700 }}
+                  onClick={() => openOperationalLedger(null, user?.nickname || 'Driver')}
+                >
+                  {t('Ledger')}
+                </button>
+                <button
+                  id="driver-upload-receipt-btn"
+                  type="button"
+                  className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                  style={{ minHeight: '32px', padding: '0 11px', fontSize: '11.5px', fontWeight: 700 }}
+                  onClick={() => setShowDriverExpenseModal(true)}
+                >
+                  <Camera size={13} /> {t('Driver Claim')}
+                </button>
+              </div>
             </div>
 
-            {/* Petty Cash & Reimbursement Summary Card (3-column mobile-safe grid) */}
+            {/* Operational Funds Wallet Card with Weekly Utilization Bar & Low-Balance Alert */}
             {(() => {
-              const nowM = new Date().getMonth();
-              const nowY = new Date().getFullYear();
+              const weeklyBudget = Number(driverOperationalSummary?.weekly_operational_budget || 2500000);
+              const weeklySpent = Number(driverOperationalSummary?.weekly_spent || 0);
               const pendingTotal = expenses
                 .filter((ex) => ['PENDING', 'SUBMITTED'].includes(String(ex.approval_status || ex.status || '').toUpperCase()))
                 .reduce((sum, ex) => sum + Number(ex.amount || 0), 0);
-              const paidThisMonthTotal = expenses
-                .filter((ex) => {
-                  if (String(ex.reimbursement_status || '').toUpperCase() !== 'REIMBURSED') return false;
-                  const dt = new Date(ex.date_time || ex.created_at || Date.now());
-                  return dt.getMonth() === nowM && dt.getFullYear() === nowY;
-                })
-                .reduce((sum, ex) => sum + Number(ex.amount || 0), 0);
+              const utilPct = Math.min(100, Math.round((weeklySpent / Math.max(1, weeklyBudget)) * 100));
+              const isLowBal = driverPettyCashBalance < 500000;
+              const myPendingTopups = operationalTopupRequests.filter((r) =>
+                ['PENDING_FM', 'PENDING_HWS'].includes(String(r.status || '').toUpperCase())
+              );
               return (
-                <div
-                  style={{
-                    padding: '12px 14px',
-                    borderRadius: 'var(--radius-card)',
-                    background: 'linear-gradient(135deg, #0072de 0%, #005bb5 100%)',
-                    color: '#ffffff',
-                    display: 'grid',
-                    gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
-                    gap: '8px',
-                    width: '100%',
-                    boxSizing: 'border-box',
-                  }}
-                >
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ fontSize: '10.5px', fontWeight: 600, opacity: 0.88, whiteSpace: 'nowrap' }}>{t('Petty Cash')}</div>
-                    <div className="mono" style={{ fontSize: '13.5px', fontWeight: 800, marginTop: '3px', overflowWrap: 'break-word' }}>{formatIdr(driverPettyCashBalance)}</div>
+                <>
+                  <div
+                    id="driver-operational-funds-card"
+                    style={{
+                      padding: '12px 14px',
+                      borderRadius: 'var(--radius-card)',
+                      background: 'linear-gradient(135deg, #0072de 0%, #005bb5 100%)',
+                      color: '#ffffff',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '10px',
+                      width: '100%',
+                      boxSizing: 'border-box',
+                    }}
+                  >
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '8px' }}>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: '10.5px', fontWeight: 600, opacity: 0.88, whiteSpace: 'nowrap' }}>{t('Operational Funds')}</div>
+                        <div className="mono" style={{ fontSize: '13.5px', fontWeight: 800, marginTop: '3px', overflowWrap: 'break-word' }}>{formatIdr(driverPettyCashBalance)}</div>
+                      </div>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: '10.5px', fontWeight: 600, opacity: 0.88, whiteSpace: 'nowrap' }}>{t('Weekly Spent')}</div>
+                        <div className="mono" style={{ fontSize: '13.5px', fontWeight: 800, marginTop: '3px', overflowWrap: 'break-word' }}>{formatIdr(weeklySpent)}</div>
+                      </div>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: '10.5px', fontWeight: 600, opacity: 0.88, whiteSpace: 'nowrap' }}>{t('Pending FM')}</div>
+                        <div className="mono" style={{ fontSize: '13.5px', fontWeight: 800, marginTop: '3px', overflowWrap: 'break-word' }}>{formatIdr(pendingTotal)}</div>
+                      </div>
+                    </div>
+                    <div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10.5px', opacity: 0.92, marginBottom: '4px' }}>
+                        <span>{t('Weekly Budget')}: {formatIdr(weeklyBudget)}</span>
+                        <span className="mono" style={{ fontWeight: 700 }}>{utilPct}%</span>
+                      </div>
+                      <div style={{ height: '6px', borderRadius: '999px', background: 'rgba(255,255,255,0.24)', overflow: 'hidden' }}>
+                        <div
+                          style={{
+                            width: `${utilPct}%`,
+                            height: '100%',
+                            borderRadius: '999px',
+                            background: isLowBal || utilPct >= 80 ? '#fcd34d' : '#ffffff',
+                            transition: 'width 200ms ease',
+                          }}
+                        />
+                      </div>
+                    </div>
                   </div>
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ fontSize: '10.5px', fontWeight: 600, opacity: 0.88, whiteSpace: 'nowrap' }}>{t('Pending')}</div>
-                    <div className="mono" style={{ fontSize: '13.5px', fontWeight: 800, marginTop: '3px', overflowWrap: 'break-word' }}>{formatIdr(pendingTotal)}</div>
-                  </div>
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ fontSize: '10.5px', fontWeight: 600, opacity: 0.88, whiteSpace: 'nowrap' }}>{t('Reimbursed')}</div>
-                    <div className="mono" style={{ fontSize: '13.5px', fontWeight: 800, marginTop: '3px', overflowWrap: 'break-word' }}>{formatIdr(paidThisMonthTotal)}</div>
-                  </div>
-                </div>
+
+                  {isLowBal && (
+                    <div
+                      id="driver-low-balance-alert"
+                      style={{
+                        padding: '9px 12px',
+                        borderRadius: '10px',
+                        background: '#fef3c7',
+                        border: '1px solid #f59e0b',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: '8px',
+                        flexWrap: 'wrap',
+                      }}
+                    >
+                      <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#92400e' }}>
+                        {t('Low Balance')} — {t('Balance below Rp 500.000 — request Top-Up from FM')}
+                      </span>
+                      <button
+                        type="button"
+                        className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                        style={{ minHeight: '28px', padding: '0 10px', fontSize: '11px', fontWeight: 800 }}
+                        onClick={() => setShowDriverTopupModal(true)}
+                      >
+                        {t('Request Top-Up')}
+                      </button>
+                    </div>
+                  )}
+
+                  {myPendingTopups.length > 0 && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                      {myPendingTopups.map((tr) => (
+                        <div
+                          key={tr.id}
+                          style={{
+                            padding: '8px 10px',
+                            borderRadius: '9px',
+                            background: '#ebf5ff',
+                            border: '1px solid #bfdbfe',
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: '8px',
+                            fontSize: '11.5px',
+                          }}
+                        >
+                          <span style={{ fontWeight: 700, color: '#005bb5' }}>
+                            {t('Request Top-Up')}: <strong className="mono">{formatIdr(tr.approved_amount ?? tr.requested_amount)}</strong>
+                          </span>
+                          <StatusBadge
+                            label={String(tr.status).toUpperCase() === 'PENDING_HWS' ? t('Awaiting Head of WS (> Rp 2.5M/wk)') : t('Pending FM')}
+                            tone={String(tr.status).toUpperCase() === 'PENDING_HWS' ? 'amber' : 'blue'}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
               );
             })()}
 
             {expenses.length === 0 ? (
-              <EmptyState message={t('No reimbursement claims submitted yet.')} />
+              <EmptyState message={t('No Operational Funds claims yet.')} />
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                 {expenses.map((ex) => {
@@ -16144,14 +17063,12 @@ export function App() {
                             Trip #{ex.trip_request_id}
                           </span>
                         )}
-                        {ex.payment_source === 'PETTY_CASH' && (
-                          <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', background: '#ebf5ff', color: '#005bb5', border: '1px solid #93c5fd' }}>
-                            {t('Petty Cash')}
-                          </span>
-                        )}
+                        <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', background: '#ebf5ff', color: '#005bb5', border: '1px solid #93c5fd' }}>
+                          {t('Operational Funds')}
+                        </span>
                         {Number(ex.no_receipt) === 1 && (
                           <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', background: '#fef3c7', color: '#92400e', border: '1px solid #fcd34d' }}>
-                            {t('No Receipt')}
+                            {t('Parkir Liar (No Receipt)')}
                           </span>
                         )}
                         {Number(ex.is_scanned) === 1 && (
@@ -16159,9 +17076,9 @@ export function App() {
                             {t('Scan Format')}
                           </span>
                         )}
-                        {ex.reimbursement_status === 'REIMBURSED' && (
+                        {ex.fare_assigned_amount && (
                           <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', background: '#dbeafe', color: '#1e40af' }}>
-                            ✓ {ex.payment_source === 'PETTY_CASH' ? t('Replenished to Petty Cash') : t('Paid / Reimbursed')}
+                            ✓ {t('Fare Confirmed')}: {formatIdr(ex.fare_assigned_amount)}
                           </span>
                         )}
                       </div>
@@ -16230,7 +17147,7 @@ export function App() {
                           onClick={async () => {
                             try {
                               await apiRequest(`/api/expenses/${ex.id}`, { method: 'DELETE' });
-                              setStatusBanner({ type: 'info', text: t('Reimbursement claim removed.') });
+                              setStatusBanner({ type: 'info', text: t('Claim deleted.') });
                               await loadAllData(user);
                             } catch (err: any) {
                               setStatusBanner({ type: 'danger', text: err.message });
@@ -16330,7 +17247,7 @@ export function App() {
               </div>
             </div>
 
-            {/* Subtabs: Completed Trips vs Reimbursements */}
+            {/* Subtabs: Completed Trips vs Operational Funds */}
             <div className="gf-underline-tabs" role="tablist">
               <button
                 type="button"
@@ -16346,7 +17263,7 @@ export function App() {
                 onClick={() => setDriverTripLogTab('EXPENSES')}
               >
                 <Upload size={15} style={{ verticalAlign: 'middle', marginRight: 6 }} />
-                {t('Reimbursements')} ({expenses.length})
+                {t('Operational Funds')} ({expenses.length})
               </button>
             </div>
 
@@ -16459,7 +17376,7 @@ export function App() {
                                     vehicle_id: Number(trip.vehicle_id || 0),
                                     trip_request_id: Number(trip.id),
                                     category: 'Parking',
-                                    payment_source: 'PETTY_CASH',
+                                    payment_source: 'OPERATIONAL_FUNDS',
                                     no_receipt: false,
                                     scan_mode: true,
                                     amount: '',
@@ -16485,65 +17402,125 @@ export function App() {
               )
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-                  <h2 className="type-section" style={{ fontSize: '15px', margin: 0 }}>{t('Expense Claims')}</h2>
-                  <button
-                    id="driver-upload-receipt-btn"
-                    type="button"
-                    className="gf-btn gf-btn-primary gf-btn-sm pressable"
-                    style={{ minHeight: '34px', padding: '0 12px', fontSize: '12px', fontWeight: 700 }}
-                    onClick={() => setShowDriverExpenseModal(true)}
-                  >
-                    <Camera size={14} /> {t('Quick Claim')}
-                  </button>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                  <h2 className="type-section" style={{ fontSize: '15px', margin: 0 }}>{t('Operational Funds')}</h2>
+                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                      style={{ minHeight: '32px', padding: '0 10px', fontSize: '11.5px', fontWeight: 700 }}
+                      onClick={() => setShowDriverTopupModal(true)}
+                    >
+                      + {t('Request Top-Up')}
+                    </button>
+                    <button
+                      type="button"
+                      className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                      style={{ minHeight: '32px', padding: '0 10px', fontSize: '11.5px', fontWeight: 700 }}
+                      onClick={() => openOperationalLedger(null, user?.nickname || 'Driver')}
+                    >
+                      {t('Ledger')}
+                    </button>
+                    <button
+                      id="driver-upload-receipt-btn"
+                      type="button"
+                      className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                      style={{ minHeight: '32px', padding: '0 11px', fontSize: '11.5px', fontWeight: 700 }}
+                      onClick={() => setShowDriverExpenseModal(true)}
+                    >
+                      <Camera size={13} /> {t('Driver Claim')}
+                    </button>
+                  </div>
                 </div>
 
-                {/* Petty Cash & Reimbursement Summary Banner */}
+                {/* Operational Funds Wallet Banner */}
                 {(() => {
-                  const nowM = new Date().getMonth();
-                  const nowY = new Date().getFullYear();
+                  const weeklyBudget = Number(driverOperationalSummary?.weekly_operational_budget || 2500000);
+                  const weeklySpent = Number(driverOperationalSummary?.weekly_spent || 0);
                   const pendingTotal = expenses
                     .filter((ex) => ['PENDING', 'SUBMITTED'].includes(String(ex.approval_status || ex.status || '').toUpperCase()))
                     .reduce((sum, ex) => sum + Number(ex.amount || 0), 0);
-                  const paidThisMonthTotal = expenses
-                    .filter((ex) => {
-                      if (String(ex.reimbursement_status || '').toUpperCase() !== 'REIMBURSED') return false;
-                      const dt = new Date(ex.date_time || ex.created_at || Date.now());
-                      return dt.getMonth() === nowM && dt.getFullYear() === nowY;
-                    })
-                    .reduce((sum, ex) => sum + Number(ex.amount || 0), 0);
+                  const utilPct = Math.min(100, Math.round((weeklySpent / Math.max(1, weeklyBudget)) * 100));
+                  const isLowBal = driverPettyCashBalance < 500000;
                   return (
-                    <div
-                      style={{
-                        padding: '12px 14px',
-                        borderRadius: 'var(--radius-card)',
-                        background: 'linear-gradient(135deg, #0072de 0%, #005bb5 100%)',
-                        color: '#ffffff',
-                        display: 'grid',
-                        gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
-                        gap: '8px',
-                        width: '100%',
-                        boxSizing: 'border-box',
-                      }}
-                    >
-                      <div style={{ minWidth: 0 }}>
-                        <div style={{ fontSize: '10.5px', fontWeight: 600, opacity: 0.88, whiteSpace: 'nowrap' }}>{t('Petty Cash')}</div>
-                        <div className="mono" style={{ fontSize: '13.5px', fontWeight: 800, marginTop: '3px', overflowWrap: 'break-word' }}>{formatIdr(driverPettyCashBalance)}</div>
+                    <>
+                      <div
+                        style={{
+                          padding: '12px 14px',
+                          borderRadius: 'var(--radius-card)',
+                          background: 'linear-gradient(135deg, #0072de 0%, #005bb5 100%)',
+                          color: '#ffffff',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '10px',
+                          width: '100%',
+                          boxSizing: 'border-box',
+                        }}
+                      >
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '8px' }}>
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ fontSize: '10.5px', fontWeight: 600, opacity: 0.88, whiteSpace: 'nowrap' }}>{t('Operational Funds')}</div>
+                            <div className="mono" style={{ fontSize: '13.5px', fontWeight: 800, marginTop: '3px', overflowWrap: 'break-word' }}>{formatIdr(driverPettyCashBalance)}</div>
+                          </div>
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ fontSize: '10.5px', fontWeight: 600, opacity: 0.88, whiteSpace: 'nowrap' }}>{t('Weekly Spent')}</div>
+                            <div className="mono" style={{ fontSize: '13.5px', fontWeight: 800, marginTop: '3px', overflowWrap: 'break-word' }}>{formatIdr(weeklySpent)}</div>
+                          </div>
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ fontSize: '10.5px', fontWeight: 600, opacity: 0.88, whiteSpace: 'nowrap' }}>{t('Pending FM')}</div>
+                            <div className="mono" style={{ fontSize: '13.5px', fontWeight: 800, marginTop: '3px', overflowWrap: 'break-word' }}>{formatIdr(pendingTotal)}</div>
+                          </div>
+                        </div>
+                        <div>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10.5px', opacity: 0.92, marginBottom: '4px' }}>
+                            <span>{t('Weekly Budget')}: {formatIdr(weeklyBudget)}</span>
+                            <span className="mono" style={{ fontWeight: 700 }}>{utilPct}%</span>
+                          </div>
+                          <div style={{ height: '6px', borderRadius: '999px', background: 'rgba(255,255,255,0.24)', overflow: 'hidden' }}>
+                            <div
+                              style={{
+                                width: `${utilPct}%`,
+                                height: '100%',
+                                borderRadius: '999px',
+                                background: isLowBal || utilPct >= 80 ? '#fcd34d' : '#ffffff',
+                              }}
+                            />
+                          </div>
+                        </div>
                       </div>
-                      <div style={{ minWidth: 0 }}>
-                        <div style={{ fontSize: '10.5px', fontWeight: 600, opacity: 0.88, whiteSpace: 'nowrap' }}>{t('Pending')}</div>
-                        <div className="mono" style={{ fontSize: '13.5px', fontWeight: 800, marginTop: '3px', overflowWrap: 'break-word' }}>{formatIdr(pendingTotal)}</div>
-                      </div>
-                      <div style={{ minWidth: 0 }}>
-                        <div style={{ fontSize: '10.5px', fontWeight: 600, opacity: 0.88, whiteSpace: 'nowrap' }}>{t('Reimbursed')}</div>
-                        <div className="mono" style={{ fontSize: '13.5px', fontWeight: 800, marginTop: '3px', overflowWrap: 'break-word' }}>{formatIdr(paidThisMonthTotal)}</div>
-                      </div>
-                    </div>
+                      {isLowBal && (
+                        <div
+                          style={{
+                            padding: '9px 12px',
+                            borderRadius: '10px',
+                            background: '#fef3c7',
+                            border: '1px solid #f59e0b',
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: '8px',
+                            flexWrap: 'wrap',
+                          }}
+                        >
+                          <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#92400e' }}>
+                            {t('Low Balance')} — {t('Balance below Rp 500.000 — request Top-Up from FM')}
+                          </span>
+                          <button
+                            type="button"
+                            className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                            style={{ minHeight: '28px', padding: '0 10px', fontSize: '11px', fontWeight: 800 }}
+                            onClick={() => setShowDriverTopupModal(true)}
+                          >
+                            {t('Request Top-Up')}
+                          </button>
+                        </div>
+                      )}
+                    </>
                   );
                 })()}
 
                 {expenses.length === 0 ? (
-                  <EmptyState message={t('No reimbursement claims submitted yet.')} />
+                  <EmptyState message={t('No Operational Funds claims yet.')} />
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                     {expenses.map((exp) => {
@@ -16572,14 +17549,12 @@ export function App() {
                                 Trip #{exp.trip_request_id}
                               </span>
                             )}
-                            {exp.payment_source === 'PETTY_CASH' && (
-                              <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', background: '#ebf5ff', color: '#005bb5', border: '1px solid #93c5fd' }}>
-                                {t('Petty Cash')}
-                              </span>
-                            )}
+                            <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', background: '#ebf5ff', color: '#005bb5', border: '1px solid #93c5fd' }}>
+                              {t('Operational Funds')}
+                            </span>
                             {Number(exp.no_receipt) === 1 && (
                               <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', background: '#fef3c7', color: '#92400e', border: '1px solid #fcd34d' }}>
-                                {t('No Receipt')}
+                                {t('Parkir Liar (No Receipt)')}
                               </span>
                             )}
                             {Number(exp.is_scanned) === 1 && (
@@ -16587,9 +17562,9 @@ export function App() {
                                 {t('Scan Format')}
                               </span>
                             )}
-                            {exp.reimbursement_status === 'REIMBURSED' && (
+                            {exp.fare_assigned_amount && (
                               <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', background: '#dbeafe', color: '#1e40af' }}>
-                                ✓ {exp.payment_source === 'PETTY_CASH' ? t('Replenished to Petty Cash') : t('Paid / Reimbursed')}
+                                ✓ {t('Fare Confirmed')}: {formatIdr(exp.fare_assigned_amount)}
                               </span>
                             )}
                           </div>
@@ -16624,7 +17599,7 @@ export function App() {
                               onClick={async () => {
                                 try {
                                   await apiRequest(`/api/expenses/${exp.id}`, { method: 'DELETE' });
-                                  setStatusBanner({ type: 'info', text: t('Reimbursement claim removed.') });
+                                  setStatusBanner({ type: 'info', text: t('Claim deleted.') });
                                   await loadAllData(user);
                                 } catch (err: any) {
                                   setStatusBanner({ type: 'danger', text: err.message });
@@ -21584,11 +22559,11 @@ export function App() {
                   </button>
                 </div>
 
-                {/* 6. Trip Log & Petty Cash Row */}
+                {/* 6. Trip Log & Operational Funds Row */}
                 <div className="gf-driver-status-row">
                   <div style={{ minWidth: 0, flex: 1 }}>
                     <div style={{ fontSize: '14px', fontWeight: 700, color: '#0f172a' }}>
-                      {t('Trip Log & Petty Cash')}
+                      {t('Trip Log & Operational Funds')}
                     </div>
                     <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       {t('Fuel, toll & parking receipts')}
