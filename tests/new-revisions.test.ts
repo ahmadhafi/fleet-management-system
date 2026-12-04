@@ -5451,7 +5451,38 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         if (evVeh) {
           const evAvail = availJkt.body.vehicles.find((v: any) => v.id === evVeh.id);
           expect(evAvail.ganjil_genap.status).toBe('EXEMPT_EV');
+          // Even if patched with GANJIL, EV stays strictly Free Ganjil-Genap (EXEMPT)
+          const patchEv = await request(testApp)
+            .patch(`/api/vehicles/${evVeh.id}`)
+            .set('Authorization', `Bearer ${fmToken}`)
+            .send({ ganjil_genap_type: 'GANJIL' });
+          expect(patchEv.status).toBe(200);
+          expect(patchEv.body.vehicle.ganjil_genap_type).toBe('EXEMPT');
         }
+        // FM arranges Gasoline vehicle explicitly as GANJIL -> conflicts with EVEN date 8 (MISMATCH)
+        const setGanjil = await request(testApp)
+          .patch(`/api/vehicles/${gasVeh.id}`)
+          .set('Authorization', `Bearer ${fmToken}`)
+          .send({ ganjil_genap_type: 'GANJIL' });
+        expect(setGanjil.status).toBe(200);
+        expect(setGanjil.body.vehicle.ganjil_genap_type).toBe('GANJIL');
+        const availGanjil = await request(testApp)
+          .get(`/api/availability?start_time=${encodeURIComponent(jktStart)}&end_time=${encodeURIComponent(jktEnd)}&destination=${encodeURIComponent('SCBD Sudirman Jakarta')}`)
+          .set('Authorization', `Bearer ${fmToken}`);
+        expect(availGanjil.body.vehicles.find((v: any) => v.id === gasVeh.id).ganjil_genap.status).toBe('MISMATCH');
+
+        // FM switches same Gasoline vehicle to GENAP -> matches EVEN date 8 (MATCH)
+        const setGenap = await request(testApp)
+          .patch(`/api/vehicles/${gasVeh.id}`)
+          .set('Authorization', `Bearer ${fmToken}`)
+          .send({ ganjil_genap_type: 'GENAP' });
+        expect(setGenap.status).toBe(200);
+        expect(setGenap.body.vehicle.ganjil_genap_type).toBe('GENAP');
+        const availGenap = await request(testApp)
+          .get(`/api/availability?start_time=${encodeURIComponent(jktStart)}&end_time=${encodeURIComponent(jktEnd)}&destination=${encodeURIComponent('SCBD Sudirman Jakarta')}`)
+          .set('Authorization', `Bearer ${fmToken}`);
+        expect(availGenap.body.vehicles.find((v: any) => v.id === gasVeh.id).ganjil_genap.status).toBe('MATCH');
+
         // Non-Jakarta destination -> NOT_RESTRICTED
         const availCkr = await request(testApp)
           .get(`/api/availability?start_time=${encodeURIComponent(jktStart)}&end_time=${encodeURIComponent(jktEnd)}&destination=${encodeURIComponent('Samsung SEIN-P Cikarang')}`)

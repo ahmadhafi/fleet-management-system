@@ -11,7 +11,7 @@ import { checkDriverConflict, checkVehicleConflict } from './conflict.ts';
 import { createRateLimiter } from './rate-limit.ts';
 import { liveEvents, type LiveEvent } from './events.ts';
 import { searchIndonesianPois, reverseGeocodeIndonesianPoi } from './indonesian-pois.ts';
-import { evaluateGanjilGenap } from '../utils/ganjilGenap.ts';
+import { evaluateGanjilGenap, normalizeGanjilGenapMode } from '../utils/ganjilGenap.ts';
 
 function computeDriverTodayDutyHours(
   db: AppDatabase,
@@ -2023,10 +2023,12 @@ export function createApp() {
       return;
     }
 
+    const resolvedGanjilGenap = normalizeGanjilGenapMode(req.body?.ganjil_genap_type, resolvedEnergy);
+
     const result = db
       .prepare(
-        `INSERT INTO vehicles (registration_plate, make, model, car_type, year, vin, energy_type, seats, current_odometer, battery_percent, status, standby_reason, last_parking_spot, default_driver_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO vehicles (registration_plate, make, model, car_type, year, vin, energy_type, seats, current_odometer, battery_percent, status, standby_reason, last_parking_spot, default_driver_id, ganjil_genap_type)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         resolvedPlate,
@@ -2042,7 +2044,8 @@ export function createApp() {
         resolvedStatus,
         resolvedStandby,
         resolvedSpot,
-        resolvedDefaultDriverId
+        resolvedDefaultDriverId,
+        resolvedGanjilGenap
       );
 
     const created = db.prepare('SELECT * FROM vehicles WHERE id = ?').get(Number(result.lastInsertRowid));
@@ -2084,6 +2087,7 @@ export function createApp() {
       next_service_due_date,
       etoll_card_number,
       etoll_balance,
+      ganjil_genap_type,
     } = req.body ?? {};
 
     const nextPlate = registration_plate !== undefined ? String(registration_plate).trim() : String(prev.registration_plate);
@@ -2149,6 +2153,10 @@ export function createApp() {
       etoll_balance !== undefined && etoll_balance !== ''
         ? Math.max(0, Number(etoll_balance))
         : Number(prev.etoll_balance || 0);
+    const nextGanjilGenap = normalizeGanjilGenapMode(
+      ganjil_genap_type !== undefined ? String(ganjil_genap_type) : String(prev.ganjil_genap_type || 'AUTO'),
+      String(nextEnergy)
+    );
 
     db.prepare(
       `UPDATE vehicles
@@ -2174,6 +2182,7 @@ export function createApp() {
            next_service_due_date = ?,
            etoll_card_number = ?,
            etoll_balance = ?,
+           ganjil_genap_type = ?,
            updated_at = datetime('now')
        WHERE id = ?`
     ).run(
@@ -2199,6 +2208,7 @@ export function createApp() {
       optStr(next_service_due_date, prev.next_service_due_date),
       optStr(etoll_card_number, prev.etoll_card_number),
       nextEtollBalance,
+      nextGanjilGenap,
       vehicleId
     );
 
@@ -3801,6 +3811,7 @@ export function createApp() {
         endTime,
         registrationPlate: String(v.registration_plate || ''),
         energyType: String(v.energy_type || ''),
+        ganjilGenapType: String(v.ganjil_genap_type || 'AUTO'),
       });
       return {
         ...v,

@@ -73,7 +73,7 @@ import {
 import { LanguageSwitcher } from './components/LanguageSwitcher';
 import { DisplayModeToggle } from './components/DisplayModeToggle';
 import { useAppLanguage, startDomTranslationObserver, translateDomTree, translateNotificationText, type SupportedLang } from './utils/i18n';
-import { evaluateGanjilGenap } from './utils/ganjilGenap';
+import { evaluateGanjilGenap, resolveEffectivePlateParity } from './utils/ganjilGenap';
 import { SamsungBusLogo } from './components/SamsungBusLogo';
 import { CompanyCarIcon } from './components/CompanyCarIcon';
 import { RouteFields } from './components/RouteFields';
@@ -4220,6 +4220,7 @@ export function App() {
           service_interval_km: editingVehicle.service_interval_km !== undefined && editingVehicle.service_interval_km !== '' ? Number(editingVehicle.service_interval_km) : 10000,
           etoll_card_number: editingVehicle.etoll_card_number || null,
           etoll_balance: editingVehicle.etoll_balance !== undefined && editingVehicle.etoll_balance !== '' ? Number(editingVehicle.etoll_balance) : 0,
+          ganjil_genap_type: editingVehicle.energy_type === 'Electric' ? 'EXEMPT' : (editingVehicle.ganjil_genap_type || 'AUTO'),
         }),
       });
       setEditingVehicle(null);
@@ -5494,6 +5495,36 @@ export function App() {
                     onChange={(e) => setEditingVehicle({ ...editingVehicle, etoll_card_number: e.target.value })}
                   />
                 </div>
+                <div style={{ gridColumn: '1 / -1' }}>
+                  <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '3px' }}>{t('Ganjil / Genap')}</label>
+                  {editingVehicle.energy_type === 'Electric' ? (
+                    <div
+                      style={{
+                        padding: '8px 10px',
+                        borderRadius: '8px',
+                        background: 'rgba(0, 114, 222, 0.1)',
+                        border: '1px solid rgba(0, 114, 222, 0.3)',
+                        color: '#005bb5',
+                        fontSize: '12px',
+                        fontWeight: 700,
+                      }}
+                    >
+                      {t('Free Ganjil-Genap (EV)')}
+                    </div>
+                  ) : (
+                    <select
+                      id="edit-vehicle-ganjil-genap-select"
+                      className="gf-select"
+                      value={editingVehicle.ganjil_genap_type || 'AUTO'}
+                      onChange={(e) => setEditingVehicle({ ...editingVehicle, ganjil_genap_type: e.target.value })}
+                    >
+                      <option value="AUTO">{t('Auto from Plate')}</option>
+                      <option value="GANJIL">{t('Ganjil (Odd)')}</option>
+                      <option value="GENAP">{t('Genap (Even)')}</option>
+                      <option value="EXEMPT">{t('Ganjil-Genap Exempt')}</option>
+                    </select>
+                  )}
+                </div>
               </div>
               <div style={{ display: 'flex', gap: '10px', marginTop: '8px' }}>
                 <button type="button" className="gf-btn gf-btn-secondary" style={{ flex: 1 }} onClick={() => setEditingVehicle(null)}>
@@ -6008,6 +6039,7 @@ export function App() {
                     endTime: dispatchModalTrip?.end_time,
                     registrationPlate: fixedVehicle.registration_plate,
                     energyType: fixedVehicle.energy_type,
+                    ganjilGenapType: fixedVehicle.ganjil_genap_type,
                   })
                 : null;
               const selectedDriverMeta = selectedPair?.driver
@@ -6051,7 +6083,7 @@ export function App() {
                       }}
                     >
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
-                        <span>{t('Jakarta Ganjil-Genap Active')} ({selectedVehicleGg.dateParity})</span>
+                        <span>{t('Jakarta Ganjil-Genap Active')} ({selectedVehicleGg.dateParity === 'ODD' ? 'Ganjil' : 'Genap'})</span>
                         <span style={{ fontSize: '10.5px', fontWeight: 800 }}>
                           {t(selectedVehicleGg.shortLabel)}
                         </span>
@@ -6142,6 +6174,7 @@ export function App() {
                               endTime: dispatchModalTrip?.end_time,
                               registrationPlate: v.registration_plate,
                               energyType: v.energy_type,
+                              ganjilGenapType: v.ganjil_genap_type,
                             });
                             const drvObj = drivers.find((dr) => Number(dr.id) === Number(d.id));
                             const dHrs = Number(drvObj?.today_duty_hours || d.today_duty_hours || 0);
@@ -14818,6 +14851,7 @@ export function App() {
                                 <th>Dedicated Driver</th>
                                 <th>Type</th>
                                 <th>Energy</th>
+                                <th>{t('Ganjil / Genap')}</th>
                                 <th>Odometer</th>
                                 <th>Status</th>
                                 <th>Actions</th>
@@ -14850,6 +14884,41 @@ export function App() {
                                       label={v.energy_type === 'Electric' ? `EV ${v.battery_percent ?? 100}%` : 'Gasoline'}
                                       tone={v.energy_type === 'Electric' ? 'green' : 'neutral'}
                                     />
+                                  </td>
+                                  <td>
+                                    {v.energy_type === 'Electric' ? (
+                                      <StatusBadge label={t('Free Ganjil-Genap (EV)')} tone="blue" />
+                                    ) : (() => {
+                                      const eff = resolveEffectivePlateParity(v.registration_plate, v.energy_type, v.ganjil_genap_type);
+                                      const autoTag = eff.lastDigit !== null ? (eff.lastDigit % 2 === 1 ? 'Ganjil' : 'Genap') : 'Plate';
+                                      return (
+                                        <select
+                                          id={`vehicle-gg-select-${v.id}`}
+                                          aria-label={`Ganjil Genap ${v.registration_plate}`}
+                                          className="gf-select"
+                                          style={{ minHeight: '30px', padding: '2px 8px', fontSize: '11.5px', minWidth: '132px' }}
+                                          value={v.ganjil_genap_type || 'AUTO'}
+                                          onChange={async (e) => {
+                                            const nextVal = e.target.value;
+                                            try {
+                                              await apiRequest(`/api/vehicles/${v.id}`, {
+                                                method: 'PATCH',
+                                                body: JSON.stringify({ ganjil_genap_type: nextVal }),
+                                              });
+                                              setStatusBanner({ type: 'success', text: `${v.registration_plate}: Ganjil/Genap set to ${nextVal}` });
+                                              await loadAllData(user);
+                                            } catch (err: any) {
+                                              setStatusBanner({ type: 'danger', text: err?.message || 'Failed to update Ganjil/Genap' });
+                                            }
+                                          }}
+                                        >
+                                          <option value="AUTO">Auto ({autoTag})</option>
+                                          <option value="GANJIL">{t('Ganjil (Odd)')}</option>
+                                          <option value="GENAP">{t('Genap (Even)')}</option>
+                                          <option value="EXEMPT">{t('Ganjil-Genap Exempt')}</option>
+                                        </select>
+                                      );
+                                    })()}
                                   </td>
                                   <td className="mono">{Number(v.current_odometer || 0).toLocaleString()} km</td>
                                   <td>
@@ -14986,6 +15055,43 @@ export function App() {
                             <div className="type-caption" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
                               <span>Driver: <b>{v.default_driver_name || 'Pool Driver'}</b></span>
                               {v.default_driver_phone && <span className="mono">{v.default_driver_phone}</span>}
+                            </div>
+
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                              <span className="type-caption" style={{ fontWeight: 700 }}>{t('Ganjil / Genap')}:</span>
+                              {v.energy_type === 'Electric' ? (
+                                <StatusBadge label={t('Free Ganjil-Genap (EV)')} tone="blue" />
+                              ) : (() => {
+                                const eff = resolveEffectivePlateParity(v.registration_plate, v.energy_type, v.ganjil_genap_type);
+                                const autoTag = eff.lastDigit !== null ? (eff.lastDigit % 2 === 1 ? 'Ganjil' : 'Genap') : 'Plate';
+                                return (
+                                  <select
+                                    id={`vehicle-gg-mobile-select-${v.id}`}
+                                    aria-label={`Ganjil Genap ${v.registration_plate}`}
+                                    className="gf-select"
+                                    style={{ minHeight: '30px', padding: '2px 8px', fontSize: '11.5px', width: 'auto' }}
+                                    value={v.ganjil_genap_type || 'AUTO'}
+                                    onChange={async (e) => {
+                                      const nextVal = e.target.value;
+                                      try {
+                                        await apiRequest(`/api/vehicles/${v.id}`, {
+                                          method: 'PATCH',
+                                          body: JSON.stringify({ ganjil_genap_type: nextVal }),
+                                        });
+                                        setStatusBanner({ type: 'success', text: `${v.registration_plate}: Ganjil/Genap set to ${nextVal}` });
+                                        await loadAllData(user);
+                                      } catch (err: any) {
+                                        setStatusBanner({ type: 'danger', text: err?.message || 'Failed to update Ganjil/Genap' });
+                                      }
+                                    }}
+                                  >
+                                    <option value="AUTO">Auto ({autoTag})</option>
+                                    <option value="GANJIL">{t('Ganjil (Odd)')}</option>
+                                    <option value="GENAP">{t('Genap (Even)')}</option>
+                                    <option value="EXEMPT">{t('Ganjil-Genap Exempt')}</option>
+                                  </select>
+                                );
+                              })()}
                             </div>
 
                             {(v.standby_reason || v.default_driver_standby_purpose) && (

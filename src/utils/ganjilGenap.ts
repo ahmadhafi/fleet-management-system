@@ -1,4 +1,5 @@
 export type GanjilGenapStatus = 'EXEMPT_EV' | 'MATCH' | 'MISMATCH' | 'NOT_RESTRICTED';
+export type GanjilGenapPlateMode = 'AUTO' | 'GANJIL' | 'GENAP' | 'EXEMPT';
 
 export interface GanjilGenapEvaluation {
   isJakartaZone: boolean;
@@ -6,6 +7,7 @@ export interface GanjilGenapEvaluation {
   dateParity: 'ODD' | 'EVEN';
   plateParity: 'ODD' | 'EVEN' | null;
   lastPlateDigit: number | null;
+  plateMode: GanjilGenapPlateMode;
   status: GanjilGenapStatus;
   shortLabel: string;
   detail: string;
@@ -63,6 +65,32 @@ export function extractLastPlateDigit(plate?: string | null): number | null {
   return Number(digits[digits.length - 1]);
 }
 
+export function normalizeGanjilGenapMode(
+  raw?: string | null,
+  energyType?: string | null
+): GanjilGenapPlateMode {
+  if (String(energyType || '').toLowerCase() === 'electric') return 'EXEMPT';
+  const upper = String(raw || 'AUTO').trim().toUpperCase();
+  if (upper === 'GANJIL' || upper === 'ODD') return 'GANJIL';
+  if (upper === 'GENAP' || upper === 'EVEN') return 'GENAP';
+  if (upper === 'EXEMPT' || upper === 'FREE') return 'EXEMPT';
+  return 'AUTO';
+}
+
+export function resolveEffectivePlateParity(
+  registrationPlate?: string | null,
+  energyType?: string | null,
+  ganjilGenapType?: string | null
+): { mode: GanjilGenapPlateMode; parity: 'ODD' | 'EVEN' | null; lastDigit: number | null } {
+  const mode = normalizeGanjilGenapMode(ganjilGenapType, energyType);
+  const lastDigit = extractLastPlateDigit(registrationPlate);
+  if (mode === 'EXEMPT') return { mode, parity: null, lastDigit };
+  if (mode === 'GANJIL') return { mode, parity: 'ODD', lastDigit };
+  if (mode === 'GENAP') return { mode, parity: 'EVEN', lastDigit };
+  const autoParity = lastDigit === null ? null : lastDigit % 2 === 1 ? 'ODD' : 'EVEN';
+  return { mode: 'AUTO', parity: autoParity, lastDigit };
+}
+
 export function isJakartaGanjilGenapDestination(destination?: string | null): boolean {
   if (!destination) return false;
   const lower = destination.toLowerCase();
@@ -96,6 +124,7 @@ export function evaluateGanjilGenap(params: {
   endTime?: string | Date | null;
   registrationPlate?: string | null;
   energyType?: string | null;
+  ganjilGenapType?: string | null;
 }): GanjilGenapEvaluation {
   const isJakartaZone = isJakartaGanjilGenapDestination(params.destination);
   const startWib = getWibComponents(params.startTime);
@@ -108,11 +137,15 @@ export function evaluateGanjilGenap(params: {
       (endWib ? endWib.dayOfWeek >= 1 && endWib.dayOfWeek <= 5 && isMinutesInRestrictedHours(endWib.minutesOfDay) : false));
 
   const dateParity: 'ODD' | 'EVEN' = startWib.dayOfMonth % 2 === 1 ? 'ODD' : 'EVEN';
-  const lastPlateDigit = extractLastPlateDigit(params.registrationPlate);
-  const plateParity: 'ODD' | 'EVEN' | null =
-    lastPlateDigit === null ? null : lastPlateDigit % 2 === 1 ? 'ODD' : 'EVEN';
-
   const isEv = String(params.energyType || '').toLowerCase() === 'electric';
+  const resolved = resolveEffectivePlateParity(
+    params.registrationPlate,
+    params.energyType,
+    params.ganjilGenapType
+  );
+  const lastPlateDigit = resolved.lastDigit;
+  const plateParity = resolved.parity;
+  const plateMode = resolved.mode;
 
   if (!isRestrictedWindow) {
     return {
@@ -121,24 +154,30 @@ export function evaluateGanjilGenap(params: {
       dateParity,
       plateParity,
       lastPlateDigit,
-      status: isEv && isJakartaZone ? 'EXEMPT_EV' : 'NOT_RESTRICTED',
-      shortLabel: isEv && isJakartaZone ? 'EV Exempt' : 'No Restriction',
-      detail: isJakartaZone
+      plateMode,
+      status: (isEv || plateMode === 'EXEMPT') && isJakartaZone ? 'EXEMPT_EV' : 'NOT_RESTRICTED',
+      shortLabel: isEv ? 'Free Ganjil-Genap (EV)' : plateMode === 'EXEMPT' ? 'Ganjil-Genap Exempt' : 'No Restriction',
+      detail: isEv
+        ? 'Electric Vehicle is always free from Jakarta Ganjil-Genap'
+        : isJakartaZone
         ? 'Outside Ganjil-Genap hours (06:00–10:00 / 16:00–21:00 Mon–Fri)'
         : 'Outside Jakarta Ganjil-Genap zone',
     };
   }
 
-  if (isEv) {
+  if (isEv || plateMode === 'EXEMPT') {
     return {
       isJakartaZone,
       isRestrictedWindow: true,
       dateParity,
-      plateParity,
+      plateParity: null,
       lastPlateDigit,
+      plateMode: 'EXEMPT',
       status: 'EXEMPT_EV',
-      shortLabel: 'EV Exempt',
-      detail: `Electric Vehicle is exempt from Jakarta Ganjil-Genap (${dateParity === 'ODD' ? 'Odd' : 'Even'} date ${startWib.dayOfMonth})`,
+      shortLabel: isEv ? 'Free Ganjil-Genap (EV)' : 'Ganjil-Genap Exempt',
+      detail: isEv
+        ? `Electric Vehicle is free from Jakarta Ganjil-Genap (${dateParity === 'ODD' ? 'Ganjil/Odd' : 'Genap/Even'} date ${startWib.dayOfMonth})`
+        : `Vehicle marked Exempt from Jakarta Ganjil-Genap by Fleet Manager`,
     };
   }
 
@@ -149,11 +188,17 @@ export function evaluateGanjilGenap(params: {
       dateParity,
       plateParity: null,
       lastPlateDigit: null,
+      plateMode,
       status: 'NOT_RESTRICTED',
       shortLabel: 'Check Plate',
-      detail: `Jakarta Ganjil-Genap active (${dateParity === 'ODD' ? 'Odd' : 'Even'} date ${startWib.dayOfMonth})`,
+      detail: `Jakarta Ganjil-Genap active (${dateParity === 'ODD' ? 'Ganjil/Odd' : 'Genap/Even'} date ${startWib.dayOfMonth})`,
     };
   }
+
+  const assignedSource =
+    plateMode === 'GANJIL' || plateMode === 'GENAP'
+      ? `Set as ${plateMode === 'GANJIL' ? 'Ganjil (Odd)' : 'Genap (Even)'} by FM/Admin`
+      : `Plate ends in ${lastPlateDigit} (${plateParity === 'ODD' ? 'Ganjil/Odd' : 'Genap/Even'})`;
 
   if (plateParity === dateParity) {
     return {
@@ -162,9 +207,10 @@ export function evaluateGanjilGenap(params: {
       dateParity,
       plateParity,
       lastPlateDigit,
+      plateMode,
       status: 'MATCH',
-      shortLabel: `${dateParity === 'ODD' ? 'Odd' : 'Even'} Match`,
-      detail: `Plate ends in ${lastPlateDigit} (${plateParity === 'ODD' ? 'Odd' : 'Even'}) — matches date ${startWib.dayOfMonth}`,
+      shortLabel: dateParity === 'ODD' ? 'Ganjil Match' : 'Genap Match',
+      detail: `${assignedSource} — matches date ${startWib.dayOfMonth}`,
     };
   }
 
@@ -174,8 +220,9 @@ export function evaluateGanjilGenap(params: {
     dateParity,
     plateParity,
     lastPlateDigit,
+    plateMode,
     status: 'MISMATCH',
     shortLabel: 'Ganjil-Genap Mismatch',
-    detail: `Plate ends in ${lastPlateDigit} (${plateParity === 'ODD' ? 'Odd' : 'Even'}) conflicts with ${dateParity === 'ODD' ? 'Odd' : 'Even'} date ${startWib.dayOfMonth} (06:00–10:00 / 16:00–21:00 WIB)`,
+    detail: `${assignedSource} conflicts with ${dateParity === 'ODD' ? 'Ganjil (Odd)' : 'Genap (Even)'} date ${startWib.dayOfMonth} (06:00–10:00 / 16:00–21:00 WIB)`,
   };
 }

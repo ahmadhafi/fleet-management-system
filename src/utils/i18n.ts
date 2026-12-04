@@ -1648,6 +1648,14 @@ export const TRANSLATION_ITEMS: TranslationItem[] = [
   { en: 'Emergency alert sent to Fleet Manager & Head of WS!', id: 'Peringatan darurat terkirim ke Fleet Manager & Head of WS!', ko: '차량 관리자 및 Head of WS에 긴급 알림이 전송되었습니다!' },
   { en: 'Thank you for your feedback!', id: 'Terima kasih atas penilaian Anda!', ko: '소중한 평가 감사합니다!' },
   { en: 'Daily pre-trip check saved!', id: 'Cek kendaraan harian tersimpan!', ko: '일일 운행 전 점검이 저장되었습니다!' },
+  { en: 'Free Ganjil-Genap (EV)', id: 'Bebas Ganjil-Genap (EV)', ko: '홀짝제 면제 (전기차 EV)' },
+  { en: 'Ganjil-Genap Exempt', id: 'Bebas Ganjil-Genap', ko: '홀짝제 면제' },
+  { en: 'Ganjil / Genap', id: 'Ganjil / Genap', ko: '홀수 / 짝수' },
+  { en: 'Ganjil (Odd)', id: 'Ganjil (Odd)', ko: '홀수 (Ganjil)' },
+  { en: 'Genap (Even)', id: 'Genap (Even)', ko: '짝수 (Genap)' },
+  { en: 'Auto from Plate', id: 'Otomatis dari Plat', ko: '번호판 자동 인식' },
+  { en: 'Ganjil Match', id: 'Sesuai Ganjil', ko: '홀수 일치' },
+  { en: 'Genap Match', id: 'Sesuai Genap', ko: '짝수 일치' },
 ];
 
 /**

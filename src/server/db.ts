@@ -1095,6 +1095,10 @@ function initializeSchema(db: AppDatabase) {
     db.exec('ALTER TABLE vehicles ADD COLUMN etoll_balance REAL NOT NULL DEFAULT 0;');
   } catch {}
   try {
+    db.exec("ALTER TABLE vehicles ADD COLUMN ganjil_genap_type TEXT NOT NULL DEFAULT 'AUTO';");
+    db.exec("UPDATE vehicles SET ganjil_genap_type = 'EXEMPT' WHERE LOWER(energy_type) = 'electric';");
+  } catch {}
+  try {
     db.exec("ALTER TABLE driver_profiles ADD COLUMN sim_type TEXT NOT NULL DEFAULT 'SIM A';");
   } catch {}
   try {
