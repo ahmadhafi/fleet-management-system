@@ -847,13 +847,16 @@ export function App() {
   // Driver Expense Reimbursement & Petty Cash State
   const [showDriverExpenseModal, setShowDriverExpenseModal] = useState<boolean>(false);
   const [driverPettyCashBalance, setDriverPettyCashBalance] = useState<number>(500000);
-  const [adminExpenseViewTab, setAdminExpenseViewTab] = useState<'PETTY_CASH' | 'REIMBURSEMENT' | 'REPORT_SIGNOFF' | 'REPORT'>('PETTY_CASH');
+  const [adminExpenseViewTab, setAdminExpenseViewTab] = useState<'PETTY_CASH' | 'REIMBURSEMENT' | 'HOME_LOCATIONS' | 'REPORT_SIGNOFF' | 'REPORT'>('PETTY_CASH');
   const [showAdminManualExpenseForm, setShowAdminManualExpenseForm] = useState<boolean>(false);
   const [adminMapExpanded, setAdminMapExpanded] = useState<boolean>(false);
   const [fleetFocusTrigger, setFleetFocusTrigger] = useState<number>(0);
+  const [homeLocationRequests, setHomeLocationRequests] = useState<any[]>([]);
+  const [homeLocationDecisionLoadingId, setHomeLocationDecisionLoadingId] = useState<number | null>(null);
   // Driver Smart Commute (Home <-> Samsung Factory SEIN-P) & Home Base State
   const [driverCommuteInfo, setDriverCommuteInfo] = useState<{
     driver: any;
+    pendingHomeRequest?: any;
     factory: any;
     activeCommute: any;
     todayCommuteIn: any;
@@ -870,10 +873,24 @@ export function App() {
     home_lon: string;
     home_verified: boolean;
     isAdminEdit?: boolean;
+    reason?: string;
+    hasVerifiedHome?: boolean;
   } | null>(null);
   const [homeSearchQuery, setHomeSearchQuery] = useState<string>('');
   const [homeSearchResults, setHomeSearchResults] = useState<GeoPlace[]>([]);
   const [homeSearchLoading, setHomeSearchLoading] = useState<boolean>(false);
+
+  const calcGpsDistanceMeters = (lat1: number, lon1: number, lat2: number, lon2: number): number => {
+    const toRad = (deg: number) => (deg * Math.PI) / 180;
+    const dLat = toRad(lat2 - lat1);
+    const dLon = toRad(lon2 - lon1);
+    const a =
+      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+    return Math.round(6371000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+  };
+  const formatDistanceCompact = (meters: number): string =>
+    meters >= 1000 ? `${(meters / 1000).toFixed(1)} km` : `${meters} m`;
   const driverReceiptInputRef = useRef<HTMLInputElement | null>(null);
   const [showPreBookingConfirmModal, setShowPreBookingConfirmModal] = useState<boolean>(false);
   const [driverExpenseForm, setDriverExpenseForm] = useState({
@@ -1120,6 +1137,12 @@ export function App() {
         if (assignedCar) {
           setDriverExpenseForm((prev) => ({ ...prev, vehicle_id: assignedCar.id }));
         }
+      }
+
+      if (['DRV', 'ADM', 'FM', 'HWS'].includes(currentUser.role)) {
+        apiRequest('/api/driver/home-location-requests')
+          .then((res) => setHomeLocationRequests(res?.requests || []))
+          .catch(() => {});
       }
 
       if (['DRV', 'ADM', 'FM'].includes(currentUser.role)) {
@@ -1869,11 +1892,6 @@ export function App() {
       setCommuteActionLoading(true);
       try {
         const coords = await getCurrentGpsCoordsQuick();
-        setGpsNoticeAccepted(true);
-        setGpsReportingActive(true);
-        try {
-          await sendDriverLocationReport('GRANTED');
-        } catch {}
         const res = await apiRequest('/api/driver/commute/start', {
           method: 'POST',
           body: JSON.stringify({
@@ -1882,6 +1900,11 @@ export function App() {
             lon: coords?.lon,
           }),
         });
+        setGpsNoticeAccepted(true);
+        setGpsReportingActive(true);
+        try {
+          await sendDriverLocationReport('GRANTED');
+        } catch {}
         if (res?.commute?.id) {
           setDriverSelectedTripId(Number(res.commute.id));
         }
@@ -6681,24 +6704,45 @@ export function App() {
                   return;
                 }
                 try {
-                  await apiRequest('/api/driver/home-location', {
-                    method: 'PATCH',
-                    body: JSON.stringify({
-                      driver_id: homeModalTarget.driverId,
-                      home_address: homeModalTarget.home_address.trim(),
-                      home_lat: Number(homeModalTarget.home_lat),
-                      home_lon: Number(homeModalTarget.home_lon),
-                      home_verified: homeModalTarget.isAdminEdit ? homeModalTarget.home_verified : undefined,
-                    }),
-                  });
+                  const isDirectAdmin = Boolean(homeModalTarget.isAdminEdit && user?.role === 'ADM');
+                  if (!isDirectAdmin && homeModalTarget.hasVerifiedHome && !String(homeModalTarget.reason || '').trim()) {
+                    setStatusBanner({
+                      type: 'danger',
+                      text: t('Reason for home location change is required.'),
+                    });
+                    return;
+                  }
+                  if (isDirectAdmin) {
+                    await apiRequest('/api/driver/home-location', {
+                      method: 'PATCH',
+                      body: JSON.stringify({
+                        driver_id: homeModalTarget.driverId,
+                        home_address: homeModalTarget.home_address.trim(),
+                        home_lat: Number(homeModalTarget.home_lat),
+                        home_lon: Number(homeModalTarget.home_lon),
+                        home_verified: homeModalTarget.home_verified,
+                      }),
+                    });
+                  } else {
+                    await apiRequest('/api/driver/home-location-requests', {
+                      method: 'POST',
+                      body: JSON.stringify({
+                        driver_id: homeModalTarget.driverId,
+                        home_address: homeModalTarget.home_address.trim(),
+                        home_lat: Number(homeModalTarget.home_lat),
+                        home_lon: Number(homeModalTarget.home_lon),
+                        reason: String(homeModalTarget.reason || '').trim(),
+                      }),
+                    });
+                  }
                   setHomeModalTarget(null);
                   setHomeSearchQuery('');
                   setHomeSearchResults([]);
                   setStatusBanner({
                     type: 'success',
-                    text: homeModalTarget.isAdminEdit
+                    text: isDirectAdmin
                       ? t('Driver Home Location saved & verified!')
-                      : t('Home Location saved! Ready for Home ↔ Samsung Factory commute routing.'),
+                      : t('Home Base request submitted! Awaiting Fleet Manager (Stage 1) & Head of WS (Stage 2) approval.'),
                   });
                   await loadAllData(user);
                 } catch (err: any) {
@@ -6707,6 +6751,23 @@ export function App() {
               }}
               style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}
             >
+              {!(homeModalTarget.isAdminEdit && user?.role === 'ADM') && (
+                <div
+                  style={{
+                    padding: '9px 11px',
+                    borderRadius: '10px',
+                    background: '#ebf5ff',
+                    border: '1px solid #bfdbfe',
+                    fontSize: '12px',
+                    color: '#005bb5',
+                    fontWeight: 600,
+                    lineHeight: 1.4,
+                  }}
+                >
+                  {t('Requires 2-stage approval: Fleet Manager (Stage 1) → Head of WS (Stage 2).')}
+                </div>
+              )}
+
               {/* 1-Tap Use Current GPS Location */}
               <button
                 id="btn-driver-home-use-gps"
@@ -6870,7 +6931,28 @@ export function App() {
                 </div>
               </div>
 
-              {homeModalTarget.isAdminEdit && (
+              {!(homeModalTarget.isAdminEdit && user?.role === 'ADM') && (
+                <div>
+                  <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
+                    {homeModalTarget.hasVerifiedHome ? `${t('Reason for Location Change')} *` : t('Notes (Optional)')}
+                  </label>
+                  <input
+                    id="input-driver-home-reason"
+                    type="text"
+                    className="gf-input"
+                    required={Boolean(homeModalTarget.hasVerifiedHome)}
+                    placeholder={
+                      homeModalTarget.hasVerifiedHome
+                        ? t('e.g. Moved residence to Cikarang Selatan')
+                        : t('e.g. Permanent home starting point')
+                    }
+                    value={homeModalTarget.reason || ''}
+                    onChange={(e) => setHomeModalTarget({ ...homeModalTarget, reason: e.target.value })}
+                  />
+                </div>
+              )}
+
+              {homeModalTarget.isAdminEdit && user?.role === 'ADM' && (
                 <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', fontWeight: 700, cursor: 'pointer' }}>
                   <input
                     type="checkbox"
@@ -6895,7 +6977,11 @@ export function App() {
                   {t('Cancel')}
                 </button>
                 <button id="btn-save-driver-home" type="submit" className="gf-btn gf-btn-primary" style={{ flex: 1 }}>
-                  {t('Save Home Location')}
+                  {homeModalTarget.isAdminEdit && user?.role === 'ADM'
+                    ? t('Save Home Location')
+                    : homeModalTarget.hasVerifiedHome
+                    ? t('Request Location Change')
+                    : t('Submit for Approval')}
                 </button>
               </div>
             </form>
@@ -9416,7 +9502,41 @@ export function App() {
       if (user.role === 'HWS') return String(rep.hws_status || '').toUpperCase() === 'PENDING';
       return String(rep.overall_status || '').toUpperCase() !== 'APPROVED';
     });
-    const pendingExpenseCount = pendingPettyCashItems.length + actionReimbItems.length + pendingReportSignoffs.length;
+    const pendingHomeRequests = homeLocationRequests.filter((r) => {
+      const ov = String(r.overall_status || '').toUpperCase();
+      if (user.role === 'FM') return ov === 'PENDING_FM';
+      if (user.role === 'HWS') return ov === 'PENDING_HWS';
+      return ov === 'PENDING_FM' || ov === 'PENDING_HWS';
+    });
+    const pendingExpenseCount =
+      pendingPettyCashItems.length +
+      actionReimbItems.length +
+      pendingHomeRequests.length +
+      pendingReportSignoffs.length;
+
+    const handleDecideHomeLocationRequest = async (reqItem: any, decision: 'APPROVED' | 'REJECTED') => {
+      setHomeLocationDecisionLoadingId(Number(reqItem.id));
+      try {
+        await apiRequest(`/api/driver/home-location-requests/${reqItem.id}/decision`, {
+          method: 'POST',
+          body: JSON.stringify({ decision }),
+        });
+        setStatusBanner({
+          type: decision === 'APPROVED' ? 'success' : 'info',
+          text:
+            decision === 'APPROVED'
+              ? user.role === 'FM'
+                ? t('Stage 1 approved! Forwarded to Head of WS for final approval.')
+                : t('Home Base approved & locked for driver!')
+              : t('Home Base request rejected.'),
+        });
+        await loadAllData(user);
+      } catch (err: any) {
+        setStatusBanner({ type: 'danger', text: err.message });
+      } finally {
+        setHomeLocationDecisionLoadingId(null);
+      }
+    };
 
     const handleApproveExpense = async (ex: any) => {
       try {
@@ -9628,6 +9748,20 @@ export function App() {
                     )}
                   </button>
                   <button
+                    id="admin-expenses-tab-home-locations"
+                    type="button"
+                    role="tab"
+                    aria-selected={adminExpenseViewTab === 'HOME_LOCATIONS'}
+                    className="pressable"
+                    onClick={() => setAdminExpenseViewTab('HOME_LOCATIONS')}
+                    style={pillStyle(adminExpenseViewTab === 'HOME_LOCATIONS')}
+                  >
+                    <span>{t('Home Base')}</span>
+                    {pendingHomeRequests.length > 0 && (
+                      <span style={badgeStyle(adminExpenseViewTab === 'HOME_LOCATIONS')}>{pendingHomeRequests.length}</span>
+                    )}
+                  </button>
+                  <button
                     id="admin-expenses-tab-report-signoff"
                     type="button"
                     role="tab"
@@ -9766,6 +9900,122 @@ export function App() {
               vehicles={vehicles}
               onPreviewReceipt={(item) => setViewingReceiptModal(item)}
             />
+          ) : adminExpenseViewTab === 'HOME_LOCATIONS' ? (
+            homeLocationRequests.length === 0 ? (
+              <EmptyState message={t('No driver home base requests yet.')} />
+            ) : (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '10px' }}>
+                {homeLocationRequests.map((reqItem) => {
+                  const ov = String(reqItem.overall_status || '').toUpperCase();
+                  const fmSt = String(reqItem.fm_status || 'PENDING').toUpperCase();
+                  const hwsSt = String(reqItem.hws_status || 'PENDING').toUpperCase();
+                  const canFmAct = (user.role === 'FM' || user.role === 'ADM') && ov === 'PENDING_FM';
+                  const canHwsAct = (user.role === 'HWS' || user.role === 'ADM') && ov === 'PENDING_HWS';
+                  const mapsUrl = `https://www.google.com/maps?q=${reqItem.new_home_lat},${reqItem.new_home_lon}`;
+                  const busy = homeLocationDecisionLoadingId === Number(reqItem.id);
+                  return (
+                    <div key={reqItem.id} className="gf-proto-card" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '6px' }}>
+                        <div style={{ minWidth: 0 }}>
+                          <span style={{ fontSize: '10.5px', fontWeight: 800, color: '#0072de', textTransform: 'uppercase' }}>
+                            {reqItem.request_type === 'CHANGE' ? t('Location Change') : t('Initial Registration')}
+                          </span>
+                          <div style={{ fontWeight: 800, fontSize: '14px', color: 'var(--color-text-primary)' }}>
+                            {reqItem.driver_name}
+                            {reqItem.vehicle_plate ? <span className="mono" style={{ fontSize: '11.5px', color: '#64748b', marginLeft: '6px' }}>{reqItem.vehicle_plate}</span> : null}
+                          </div>
+                        </div>
+                        <StatusBadge
+                          label={
+                            ov === 'APPROVED'
+                              ? t('Approved')
+                              : ov === 'REJECTED'
+                              ? t('Rejected')
+                              : ov === 'PENDING_HWS'
+                              ? 'Pending HWS'
+                              : 'Pending FM'
+                          }
+                          tone={ov === 'APPROVED' ? 'blue' : ov === 'REJECTED' ? 'red' : 'amber'}
+                        />
+                      </div>
+
+                      {reqItem.old_home_address && (
+                        <div style={{ fontSize: '11.5px', color: 'var(--color-text-secondary)', background: 'var(--color-bg-subtle)', padding: '6px 8px', borderRadius: '8px' }}>
+                          <span style={{ fontWeight: 700 }}>{t('Previous')}:</span> {reqItem.old_home_address}
+                          {reqItem.old_distance_to_factory_km != null ? ` (${reqItem.old_distance_to_factory_km} km)` : ''}
+                        </div>
+                      )}
+
+                      <div style={{ fontSize: '12px', color: 'var(--color-text-primary)', background: '#ebf5ff', border: '1px solid #bfdbfe', padding: '8px 10px', borderRadius: '8px' }}>
+                        <div style={{ fontWeight: 800, color: '#005bb5' }}>{reqItem.new_home_address}</div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', marginTop: '4px', fontSize: '11px' }}>
+                          <span className="mono" style={{ color: '#475569' }}>
+                            {Number(reqItem.new_home_lat).toFixed(5)}, {Number(reqItem.new_home_lon).toFixed(5)}
+                            {reqItem.new_distance_to_factory_km != null ? ` • ${reqItem.new_distance_to_factory_km} km → SEIN-P` : ''}
+                          </span>
+                          <a href={mapsUrl} target="_blank" rel="noreferrer" style={{ color: '#0072de', fontWeight: 700, textDecoration: 'none', whiteSpace: 'nowrap' }}>
+                            Maps ↗
+                          </a>
+                        </div>
+                      </div>
+
+                      {reqItem.reason && (
+                        <div className="type-caption" style={{ fontSize: '11.5px' }}>
+                          <strong>{t('Reason')}:</strong> {reqItem.reason}
+                        </div>
+                      )}
+
+                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: '6px', fontSize: '11px', background: 'var(--color-bg-subtle)', padding: '7px 9px', borderRadius: '8px' }}>
+                        <span>
+                          <strong>FM:</strong>{' '}
+                          <span style={{ color: fmSt === 'APPROVED' ? '#0072de' : fmSt === 'REJECTED' ? '#dc2626' : '#92400e', fontWeight: 700 }}>
+                            {fmSt === 'APPROVED' ? `${reqItem.fm_by_name || 'OK'} ✓` : fmSt}
+                          </span>
+                        </span>
+                        <span>
+                          <strong>HWS:</strong>{' '}
+                          <span style={{ color: hwsSt === 'APPROVED' ? '#0072de' : hwsSt === 'REJECTED' ? '#dc2626' : '#92400e', fontWeight: 700 }}>
+                            {hwsSt === 'APPROVED' ? `${reqItem.hws_by_name || 'OK'} ✓` : hwsSt}
+                          </span>
+                        </span>
+                      </div>
+
+                      {canFmAct || canHwsAct ? (
+                        <div style={{ display: 'flex', gap: '6px' }}>
+                          <button
+                            type="button"
+                            className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                            style={{ flex: 2, minHeight: '34px', fontSize: '12px' }}
+                            disabled={busy}
+                            onClick={() => handleDecideHomeLocationRequest(reqItem, 'APPROVED')}
+                          >
+                            <CheckCircle2 size={14} />{' '}
+                            {canHwsAct ? t('Final Approve') : t('Approve')}
+                          </button>
+                          <button
+                            type="button"
+                            className="gf-btn gf-btn-outline-danger gf-btn-sm pressable"
+                            style={{ flex: 1, minHeight: '34px', fontSize: '12px' }}
+                            disabled={busy}
+                            onClick={() => handleDecideHomeLocationRequest(reqItem, 'REJECTED')}
+                          >
+                            {t('Reject')}
+                          </button>
+                        </div>
+                      ) : ov === 'PENDING_HWS' && user.role === 'FM' ? (
+                        <div style={{ fontSize: '11.5px', fontWeight: 700, color: '#005bb5', display: 'flex', alignItems: 'center', gap: '5px' }}>
+                          <Lock size={13} /> {t('Approved by FM • Awaiting Head of WS')}
+                        </div>
+                      ) : ov === 'PENDING_FM' && user.role === 'HWS' ? (
+                        <div style={{ fontSize: '11.5px', fontWeight: 700, color: '#92400e' }}>
+                          {t('Waiting Step 1')} (FM)
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            )
           ) : adminExpenseViewTab === 'REPORT_SIGNOFF' ? (
             reportApprovals.length === 0 ? (
               <EmptyState message={t('No periodic summary reports generated yet.')} />
@@ -14005,8 +14255,44 @@ export function App() {
                 const tollInLogged = Boolean(driverCommuteInfo?.tollInLogged);
                 const tollOutLogged = Boolean(driverCommuteInfo?.tollOutLogged);
                 const hasHomePin = Boolean(commuteDrv?.home_address && commuteDrv?.home_lat != null && commuteDrv?.home_lon != null);
+                const isHomeVerified = Boolean(hasHomePin && Number(commuteDrv?.home_verified) === 1);
+                const pendingHomeReq =
+                  driverCommuteInfo?.pendingHomeRequest ||
+                  homeLocationRequests.find((r: any) => r.overall_status === 'PENDING_FM' || r.overall_status === 'PENDING_HWS') ||
+                  null;
                 const isCommutingToFactory = activeCommute?.commute_type === 'COMMUTE_TO_FACTORY';
                 const isCommutingToHome = activeCommute?.commute_type === 'COMMUTE_TO_HOME';
+                const distToFactoryMeters = myCoords ? calcGpsDistanceMeters(myCoords.lat, myCoords.lon, -6.288812, 107.134738) : null;
+                const distToHomeMeters =
+                  myCoords && hasHomePin
+                    ? calcGpsDistanceMeters(myCoords.lat, myCoords.lon, Number(commuteDrv.home_lat), Number(commuteDrv.home_lon))
+                    : null;
+                const activeTargetDistMeters = isCommutingToFactory ? distToFactoryMeters : distToHomeMeters;
+                const canConfirmArrival = activeTargetDistMeters !== null && activeTargetDistMeters <= 500;
+                const canStartFromHome = isHomeVerified && distToHomeMeters !== null && distToHomeMeters <= 500;
+
+                const openDriverHomeModal = () =>
+                  setHomeModalTarget({
+                    driverId: commuteDrv?.id,
+                    driverName: commuteDrv?.full_name || user?.nickname,
+                    home_address: pendingHomeReq?.new_home_address || commuteDrv?.home_address || '',
+                    home_lat:
+                      pendingHomeReq?.new_home_lat != null
+                        ? String(pendingHomeReq.new_home_lat)
+                        : commuteDrv?.home_lat != null
+                        ? String(commuteDrv.home_lat)
+                        : '',
+                    home_lon:
+                      pendingHomeReq?.new_home_lon != null
+                        ? String(pendingHomeReq.new_home_lon)
+                        : commuteDrv?.home_lon != null
+                        ? String(commuteDrv.home_lon)
+                        : '',
+                    home_verified: isHomeVerified,
+                    hasVerifiedHome: isHomeVerified,
+                    reason: '',
+                    isAdminEdit: false,
+                  });
 
                 return (
                   <div
@@ -14070,7 +14356,6 @@ export function App() {
                               setStatusBanner({ type: 'info', text: t('Status updated to Offline') });
                               await loadAllData(user);
                             } else if (!todayIn && !activeCommute) {
-                              // Morning default: turning Online from Home immediately starts Commute to Samsung Factory (SEIN-P)
                               await handleStartDriverCommute('TO_FACTORY');
                             } else {
                               setGpsNoticeAccepted(true);
@@ -14099,7 +14384,7 @@ export function App() {
                         padding: '8px 10px',
                         borderRadius: '10px',
                         background: 'var(--color-bg-surface)',
-                        border: '1px solid var(--color-border)',
+                        border: isHomeVerified ? '1px solid var(--color-border)' : '1px solid #f59e0b',
                         display: 'flex',
                         justifyContent: 'space-between',
                         alignItems: 'center',
@@ -14107,35 +14392,39 @@ export function App() {
                       }}
                     >
                       <div style={{ minWidth: 0, flex: 1 }}>
-                        <div style={{ fontSize: '10.5px', fontWeight: 700, color: 'var(--color-text-secondary)', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                        <div style={{ fontSize: '10.5px', fontWeight: 700, color: 'var(--color-text-secondary)', display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap' }}>
                           <MapPin size={11} style={{ color: '#0072de', flexShrink: 0 }} />
-                          <span>{t('Home Location')}</span>
-                          {hasHomePin && Number(commuteDrv?.home_verified) === 1 && (
-                            <span style={{ fontSize: '10px', fontWeight: 700, color: '#005bb5' }}>• {t('Verified')}</span>
+                          <span>{t('Starting Point')}</span>
+                          {isHomeVerified && (
+                            <span style={{ fontSize: '10px', fontWeight: 800, color: '#005bb5' }}>• ✓ {t('Locked')}</span>
+                          )}
+                          {pendingHomeReq && (
+                            <span style={{ fontSize: '10px', fontWeight: 800, color: '#92400e' }}>
+                              • {pendingHomeReq.overall_status === 'PENDING_FM' ? t('Pending FM') : t('Pending HWS')}
+                            </span>
                           )}
                         </div>
                         <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--color-text-primary)', marginTop: '1px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {hasHomePin ? commuteDrv.home_address : t('Not set')}
+                          {isHomeVerified
+                            ? commuteDrv.home_address
+                            : pendingHomeReq
+                            ? pendingHomeReq.new_home_address
+                            : t('Not set')}
                         </div>
+                        {isHomeVerified && pendingHomeReq && (
+                          <div style={{ fontSize: '10.5px', color: '#92400e', marginTop: '2px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            → {pendingHomeReq.new_home_address}
+                          </div>
+                        )}
                       </div>
                       <button
                         id="btn-driver-set-home"
                         type="button"
                         className="gf-btn gf-btn-secondary gf-btn-sm pressable"
                         style={{ minHeight: '30px', padding: '0 10px', fontSize: '11.5px', fontWeight: 700, flexShrink: 0 }}
-                        onClick={() =>
-                          setHomeModalTarget({
-                            driverId: commuteDrv?.id,
-                            driverName: commuteDrv?.full_name || user?.nickname,
-                            home_address: commuteDrv?.home_address || '',
-                            home_lat: commuteDrv?.home_lat != null ? String(commuteDrv.home_lat) : '',
-                            home_lon: commuteDrv?.home_lon != null ? String(commuteDrv.home_lon) : '',
-                            home_verified: Number(commuteDrv?.home_verified) === 1,
-                            isAdminEdit: false,
-                          })
-                        }
+                        onClick={openDriverHomeModal}
                       >
-                        <MapPin size={12} /> {hasHomePin ? t('Update Home') : t('Set Home')}
+                        <MapPin size={12} /> {isHomeVerified ? t('Change') : t('Register')}
                       </button>
                     </div>
 
@@ -14155,8 +14444,8 @@ export function App() {
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                           <span style={{ fontSize: '12px', fontWeight: 900, color: '#005bb5' }}>
                             {isCommutingToFactory
-                              ? t('Morning Commute: Home → Samsung Factory (SEIN-P)')
-                              : t('Evening Commute: Samsung Factory (SEIN-P) → Home')}
+                              ? t('Heading to SEIN-P')
+                              : t('Heading Home')}
                           </span>
                           <span className="mono" style={{ fontSize: '11px', fontWeight: 700, color: '#475569' }}>
                             {activeCommute.actual_start_time
@@ -14166,6 +14455,27 @@ export function App() {
                         </div>
                         <div style={{ fontSize: '11.5px', color: '#334155' }}>
                           {activeCommute.origin} → <strong>{activeCommute.destination}</strong>
+                        </div>
+                        <div
+                          style={{
+                            fontSize: '11px',
+                            fontWeight: 700,
+                            padding: '5px 8px',
+                            borderRadius: '8px',
+                            background: canConfirmArrival ? '#ebf5ff' : '#fef3c7',
+                            color: canConfirmArrival ? '#005bb5' : '#92400e',
+                            border: canConfirmArrival ? '1px solid #bfdbfe' : '1px solid #fde68a',
+                          }}
+                        >
+                          {activeTargetDistMeters === null
+                            ? t('Waiting for GPS signal...')
+                            : canConfirmArrival
+                            ? `✓ ${t('Inside 500m radius')} (${formatDistanceCompact(activeTargetDistMeters)})`
+                            : `${formatDistanceCompact(activeTargetDistMeters)} • ${
+                                isCommutingToFactory
+                                  ? t('Must be within 500m of SEIN-P')
+                                  : t('Must be within 500m of Home Base')
+                              }`}
                         </div>
                         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '6px' }}>
                           <button
@@ -14195,8 +14505,8 @@ export function App() {
                             id="btn-commute-confirm-arrival"
                             type="button"
                             className="gf-btn gf-btn-primary gf-btn-sm pressable"
-                            style={{ minHeight: '36px', fontWeight: 800, fontSize: '11.5px' }}
-                            disabled={commuteActionLoading}
+                            style={{ minHeight: '36px', fontWeight: 800, fontSize: '11.5px', opacity: canConfirmArrival ? 1 : 0.55 }}
+                            disabled={commuteActionLoading || !canConfirmArrival}
                             onClick={() => handleConfirmCommuteArrival(activeCommute)}
                           >
                             <CheckCircle2 size={13} />{' '}
@@ -14208,17 +14518,28 @@ export function App() {
                       /* Action Buttons when NOT currently commuting */
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                         {!driverCheckedInReady ? (
-                          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                             <button
                               id="btn-commute-to-factory"
                               type="button"
                               className="gf-btn gf-btn-primary pressable"
-                              style={{ flex: '1 1 200px', minHeight: '38px', fontSize: '12.5px', fontWeight: 800 }}
-                              disabled={commuteActionLoading}
+                              style={{ minHeight: '38px', fontSize: '12.5px', fontWeight: 800, opacity: canStartFromHome ? 1 : 0.6 }}
+                              disabled={commuteActionLoading || !canStartFromHome}
                               onClick={() => handleStartDriverCommute('TO_FACTORY')}
                             >
                               <Navigation size={14} /> {t('Online & Drive to Samsung Factory (SEIN-P)')}
                             </button>
+                            {!canStartFromHome && (
+                              <div className="type-caption" style={{ fontSize: '11px', color: '#92400e', fontWeight: 600 }}>
+                                {!isHomeVerified
+                                  ? pendingHomeReq
+                                    ? `${t('Starting Point')}: ${pendingHomeReq.overall_status === 'PENDING_FM' ? t('Pending FM') : t('Pending HWS')}`
+                                    : t('Home Base Required')
+                                  : distToHomeMeters === null
+                                  ? t('Waiting for GPS signal...')
+                                  : `${formatDistanceCompact(distToHomeMeters)} • ${t('Must be within 500m of Home Base')}`}
+                              </div>
+                            )}
                           </div>
                         ) : (
                           <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
@@ -14229,19 +14550,11 @@ export function App() {
                               style={{ flex: '1 1 170px', minHeight: '36px', fontSize: '12px', fontWeight: 800 }}
                               disabled={commuteActionLoading}
                               onClick={() => {
-                                if (!hasHomePin) {
-                                  setHomeModalTarget({
-                                    driverId: commuteDrv?.id,
-                                    driverName: commuteDrv?.full_name || user?.nickname,
-                                    home_address: '',
-                                    home_lat: '',
-                                    home_lon: '',
-                                    home_verified: false,
-                                    isAdminEdit: false,
-                                  });
+                                if (!isHomeVerified) {
+                                  openDriverHomeModal();
                                   setStatusBanner({
                                     type: 'info',
-                                    text: t('Please register your Home location first before starting Go Home commute.'),
+                                    text: t('Requires 2-stage approval: Fleet Manager (Stage 1) → Head of WS (Stage 2).'),
                                   });
                                   return;
                                 }
@@ -19491,6 +19804,49 @@ export function App() {
               driverCommuteInfo?.activeCommute ||
               dispatches.find((d) => d.commute_type && d.trip_status === 'IN_PROGRESS') ||
               null;
+            const myMapDriverProfile = driverCommuteInfo?.driver || drivers.find((dr: any) => dr.user_id === user?.id) || null;
+            const hasMapHomePin = Boolean(
+              myMapDriverProfile?.home_address &&
+                myMapDriverProfile?.home_lat != null &&
+                myMapDriverProfile?.home_lon != null
+            );
+            const isMapHomeVerified = Boolean(hasMapHomePin && Number(myMapDriverProfile?.home_verified) === 1);
+            const pendingMapHomeReq =
+              driverCommuteInfo?.pendingHomeRequest ||
+              homeLocationRequests.find((r: any) => r.overall_status === 'PENDING_FM' || r.overall_status === 'PENDING_HWS') ||
+              null;
+
+            const openMapDriverHomeModal = () =>
+              setHomeModalTarget({
+                driverId: myMapDriverProfile?.id,
+                driverName: myMapDriverProfile?.full_name || user?.nickname,
+                home_address: pendingMapHomeReq?.new_home_address || myMapDriverProfile?.home_address || '',
+                home_lat:
+                  pendingMapHomeReq?.new_home_lat != null
+                    ? String(pendingMapHomeReq.new_home_lat)
+                    : myMapDriverProfile?.home_lat != null
+                    ? String(myMapDriverProfile.home_lat)
+                    : '',
+                home_lon:
+                  pendingMapHomeReq?.new_home_lon != null
+                    ? String(pendingMapHomeReq.new_home_lon)
+                    : myMapDriverProfile?.home_lon != null
+                    ? String(myMapDriverProfile.home_lon)
+                    : '',
+                home_verified: isMapHomeVerified,
+                hasVerifiedHome: isMapHomeVerified,
+                reason: '',
+                isAdminEdit: false,
+              });
+
+            const mapTargetDistMeters = activeCommuteMapTrip && myCoords
+              ? activeCommuteMapTrip.commute_type === 'COMMUTE_TO_FACTORY'
+                ? calcGpsDistanceMeters(myCoords.lat, myCoords.lon, -6.288812, 107.134738)
+                : hasMapHomePin
+                ? calcGpsDistanceMeters(myCoords.lat, myCoords.lon, Number(myMapDriverProfile.home_lat), Number(myMapDriverProfile.home_lon))
+                : null
+              : null;
+            const canConfirmMapArrival = mapTargetDistMeters !== null && mapTargetDistMeters <= 500;
 
             const handleToggleDriverPower = async () => {
               if (driverActivatingOnline || commuteActionLoading) return;
@@ -19510,10 +19866,6 @@ export function App() {
                 setDriverActivatingOnline(true);
                 detectAndReportUserLocation(true);
                 const coords = await getCurrentGpsCoordsQuick();
-                try {
-                  await sendDriverLocationReport('GRANTED');
-                } catch {}
-                // Automatically direct Driver from Home -> Samsung Factory (SEIN-P) if not yet arrived today
                 let startedMorningCommute = false;
                 if (!driverCommuteInfo?.todayCommuteIn && !activeCommuteMapTrip) {
                   try {
@@ -19525,7 +19877,17 @@ export function App() {
                       setDriverSelectedTripId(Number(cRes.commute.id));
                       startedMorningCommute = true;
                     }
-                  } catch {}
+                  } catch (err: any) {
+                    setDriverActivatingOnline(false);
+                    const errMsg = err?.message || t('Home Base Required');
+                    setStatusBanner({ type: 'danger', text: errMsg });
+                    setDriverActivatingToast(errMsg);
+                    window.setTimeout(() => setDriverActivatingToast(null), 4500);
+                    if (!isMapHomeVerified && !pendingMapHomeReq) {
+                      openMapDriverHomeModal();
+                    }
+                    return;
+                  }
                 } else {
                   try {
                     await apiRequest('/api/driver/commute/status', {
@@ -19534,6 +19896,9 @@ export function App() {
                     });
                   } catch {}
                 }
+                try {
+                  await sendDriverLocationReport('GRANTED');
+                } catch {}
                 window.setTimeout(() => {
                   setDriverActivatingOnline(false);
                   setGpsNoticeAccepted(true);
@@ -19709,7 +20074,7 @@ export function App() {
                       right: '64px',
                       zIndex: 470,
                       background: 'rgba(255, 255, 255, 0.96)',
-                      border: '1.5px solid #0072de',
+                      border: canConfirmMapArrival ? '1.5px solid #0072de' : '1.5px solid #f59e0b',
                       borderRadius: '14px',
                       padding: '8px 10px',
                       boxShadow: '0 6px 20px rgba(0, 0, 0, 0.16)',
@@ -19723,25 +20088,83 @@ export function App() {
                     <div style={{ minWidth: 0, flex: '1 1 130px' }}>
                       <div style={{ fontSize: '11px', fontWeight: 900, color: '#005bb5', lineHeight: 1.2 }}>
                         {activeCommuteMapTrip.commute_type === 'COMMUTE_TO_FACTORY'
-                          ? t('Heading to Samsung Factory (SEIN-P)')
-                          : t('Heading Home (Go Home)')}
+                          ? t('Heading to SEIN-P')
+                          : t('Heading Home')}
                       </div>
-                      <div style={{ fontSize: '10.5px', color: '#475569', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {activeCommuteMapTrip.destination}
+                      <div style={{ fontSize: '10.5px', color: canConfirmMapArrival ? '#005bb5' : '#92400e', fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: '2px' }}>
+                        {mapTargetDistMeters === null
+                          ? t('Waiting for GPS signal...')
+                          : canConfirmMapArrival
+                          ? `✓ ${t('Inside 500m radius')} (${formatDistanceCompact(mapTargetDistMeters)})`
+                          : `${formatDistanceCompact(mapTargetDistMeters)} • ${
+                              activeCommuteMapTrip.commute_type === 'COMMUTE_TO_FACTORY'
+                                ? t('Must be within 500m of SEIN-P')
+                                : t('Must be within 500m of Home Base')
+                            }`}
                       </div>
                     </div>
                     <button
                       id="driver-map-confirm-arrival-btn"
                       type="button"
                       className="gf-btn gf-btn-primary gf-btn-sm pressable"
-                      style={{ minHeight: '32px', padding: '0 10px', fontSize: '11.5px', fontWeight: 800, whiteSpace: 'nowrap' }}
-                      disabled={commuteActionLoading}
+                      style={{
+                        minHeight: '32px',
+                        padding: '0 10px',
+                        fontSize: '11.5px',
+                        fontWeight: 800,
+                        whiteSpace: 'nowrap',
+                        opacity: canConfirmMapArrival ? 1 : 0.55,
+                      }}
+                      disabled={commuteActionLoading || !canConfirmMapArrival}
                       onClick={() => handleConfirmCommuteArrival(activeCommuteMapTrip)}
                     >
                       <CheckCircle2 size={13} />{' '}
                       {activeCommuteMapTrip.commute_type === 'COMMUTE_TO_FACTORY'
                         ? t('Confirm Arrival at SEIN-P')
                         : t('Confirm Arrived Home')}
+                    </button>
+                  </div>
+                )}
+
+                {/* Driver Home Base Registration Prompt Banner when Starting Point is not yet approved */}
+                {isDriverFullMap && !activeCommuteMapTrip && !driverActivatingOnline && !isMapHomeVerified && (
+                  <div
+                    id="driver-home-register-banner"
+                    style={{
+                      position: 'absolute',
+                      top: 'calc(72px + var(--safe-top, 0px))',
+                      left: '12px',
+                      right: '64px',
+                      zIndex: 470,
+                      background: 'rgba(255, 255, 255, 0.96)',
+                      border: '1.5px solid #f59e0b',
+                      borderRadius: '14px',
+                      padding: '8px 10px',
+                      boxShadow: '0 6px 20px rgba(0, 0, 0, 0.14)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '8px',
+                    }}
+                  >
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ fontSize: '11.5px', fontWeight: 800, color: '#92400e', lineHeight: 1.25 }}>
+                        {pendingMapHomeReq
+                          ? `${t('Starting Point')}: ${pendingMapHomeReq.overall_status === 'PENDING_FM' ? t('Pending FM') : t('Pending HWS')}`
+                          : t('Home Base Required')}
+                      </div>
+                      <div style={{ fontSize: '10.5px', color: '#475569', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {pendingMapHomeReq ? pendingMapHomeReq.new_home_address : t('Starting Point')}
+                      </div>
+                    </div>
+                    <button
+                      id="driver-map-register-home-btn"
+                      type="button"
+                      className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                      style={{ minHeight: '30px', padding: '0 10px', fontSize: '11px', fontWeight: 800, whiteSpace: 'nowrap', flexShrink: 0 }}
+                      onClick={openMapDriverHomeModal}
+                    >
+                      <MapPin size={12} /> {pendingMapHomeReq ? t('Change') : t('Register')}
                     </button>
                   </div>
                 )}
@@ -19869,9 +20292,21 @@ export function App() {
         const activeJobsCount = dispatches.filter(
           (d) => d.trip_status !== 'COMPLETED' && d.trip_status !== 'REJECTED'
         ).length;
+        const sheetDriverProfile = driverCommuteInfo?.driver || drivers.find((dr: any) => dr.user_id === user?.id) || null;
+        const hasSheetHomePin = Boolean(
+          sheetDriverProfile?.home_address &&
+            sheetDriverProfile?.home_lat != null &&
+            sheetDriverProfile?.home_lon != null
+        );
+        const isSheetHomeVerified = Boolean(hasSheetHomePin && Number(sheetDriverProfile?.home_verified) === 1);
+        const pendingSheetHomeReq =
+          driverCommuteInfo?.pendingHomeRequest ||
+          homeLocationRequests.find((r: any) => r.overall_status === 'PENDING_FM' || r.overall_status === 'PENDING_HWS') ||
+          null;
 
         return (
           <div
+            id="driver-status-sheet"
             className="gf-driver-status-sheet-backdrop"
             role="dialog"
             aria-modal="true"
@@ -19893,18 +20328,18 @@ export function App() {
               </button>
 
               <div className="gf-driver-status-sheet-body">
-                {/* 1. Today's Summary (Poin hari ini -> Today's Trips) */}
-                <div style={{ padding: '14px 0', borderBottom: '1px solid #f1f5f9' }}>
-                  <div style={{ fontSize: '12.5px', color: '#878787', fontWeight: 500 }}>
+                {/* 1. Today's Summary */}
+                <div style={{ padding: '12px 0', borderBottom: '1px solid #f1f5f9' }}>
+                  <div style={{ fontSize: '12px', color: '#64748b', fontWeight: 600 }}>
                     {t('Trips Completed')}
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '4px' }}>
-                    <Award size={22} style={{ color: '#E25C09' }} />
-                    <span style={{ fontSize: '26px', fontWeight: 800, color: '#1f1f1f', lineHeight: 1 }}>
+                    <Award size={20} style={{ color: '#E25C09' }} />
+                    <span style={{ fontSize: '24px', fontWeight: 800, color: '#0f172a', lineHeight: 1 }}>
                       {completedCount}
                     </span>
                   </div>
-                  <div style={{ fontSize: '12.5px', color: '#878787', marginTop: '4px' }}>
+                  <div style={{ fontSize: '12px', color: '#64748b', marginTop: '4px' }}>
                     {completedCount} / {Math.max(completedCount, myDriverTrips.length)} {t('Trips Completed')}
                   </div>
                 </div>
@@ -19915,46 +20350,46 @@ export function App() {
                     display: 'grid',
                     gridTemplateColumns: '1fr 1fr',
                     gap: '12px',
-                    padding: '14px 0',
+                    padding: '12px 0',
                     borderBottom: '1px solid #f1f5f9',
                   }}
                 >
                   <div>
-                    <div style={{ fontSize: '12px', color: '#878787', marginBottom: '4px' }}>
+                    <div style={{ fontSize: '11.5px', color: '#64748b', marginBottom: '4px' }}>
                       {t('Dispatch Acceptance')}
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <CheckCircle2 size={18} style={{ color: '#E25C09' }} />
-                      <span style={{ fontSize: '22px', fontWeight: 800, color: '#1f1f1f' }}>100%</span>
-                      <Info size={14} style={{ color: '#94a3b8' }} />
+                      <CheckCircle2 size={16} style={{ color: '#E25C09' }} />
+                      <span style={{ fontSize: '20px', fontWeight: 800, color: '#0f172a' }}>100%</span>
+                      <Info size={13} style={{ color: '#94a3b8' }} />
                     </div>
                   </div>
                   <div>
-                    <div style={{ fontSize: '12px', color: '#878787', marginBottom: '4px' }}>
+                    <div style={{ fontSize: '11.5px', color: '#64748b', marginBottom: '4px' }}>
                       {t('Trip Completion')}
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <CheckCircle2 size={18} style={{ color: '#E25C09' }} />
-                      <span style={{ fontSize: '22px', fontWeight: 800, color: '#1f1f1f' }}>100%</span>
-                      <Info size={14} style={{ color: '#94a3b8' }} />
+                      <CheckCircle2 size={16} style={{ color: '#E25C09' }} />
+                      <span style={{ fontSize: '20px', fontWeight: 800, color: '#0f172a' }}>100%</span>
+                      <Info size={13} style={{ color: '#94a3b8' }} />
                     </div>
                   </div>
                 </div>
 
                 {/* 3. Assigned Dedicated Vehicle Row */}
                 <div className="gf-driver-status-row">
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0, flex: 1 }}>
                     <img
                       src={getVehiclePhotoIconUrl(dedicatedCar ? `${dedicatedCar.make} ${dedicatedCar.model}` : 'Stargazer', dedicatedCar?.energy_type)}
                       alt={dedicatedCar ? `${dedicatedCar.make} ${dedicatedCar.model}` : 'Assigned Car'}
-                      style={{ width: '42px', height: '42px', objectFit: 'contain', flexShrink: 0, borderRadius: '10px', background: '#f8fafc', padding: '2px', border: '1px solid #e2e8f0' }}
+                      style={{ width: '40px', height: '40px', objectFit: 'contain', flexShrink: 0, borderRadius: '10px', background: '#f8fafc', padding: '2px', border: '1px solid #e2e8f0' }}
                     />
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontSize: '15px', fontWeight: 700, color: '#1f1f1f' }}>
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ fontSize: '14px', fontWeight: 700, color: '#0f172a', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                         {dedicatedCar ? `${dedicatedCar.make} ${dedicatedCar.model}` : t('Assigned Dedicated Car')}
                       </div>
-                      <div style={{ fontSize: '12.5px', color: '#878787', marginTop: '2px' }}>
-                        {dedicatedCar ? `${dedicatedCar.registration_plate} • Odo ${dedicatedCar.current_odometer} km` : t('Ready for Duty')}
+                      <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {dedicatedCar ? `${dedicatedCar.registration_plate} • ${dedicatedCar.current_odometer} km` : t('Ready for Duty')}
                       </div>
                     </div>
                   </div>
@@ -19971,13 +20406,73 @@ export function App() {
                   </button>
                 </div>
 
+                {/* 3b. Fixed Starting Point / Driver Home Base Row */}
+                <div className="gf-driver-status-row">
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div style={{ fontSize: '14px', fontWeight: 700, color: '#0f172a', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                      <span>{t('Starting Point')}</span>
+                      {isSheetHomeVerified ? (
+                        <span style={{ fontSize: '10.5px', fontWeight: 800, color: '#005bb5', background: '#ebf5ff', padding: '1px 6px', borderRadius: '9999px' }}>
+                          ✓ {t('Locked')}
+                        </span>
+                      ) : pendingSheetHomeReq ? (
+                        <span style={{ fontSize: '10.5px', fontWeight: 800, color: '#92400e', background: '#fef3c7', padding: '1px 6px', borderRadius: '9999px' }}>
+                          {pendingSheetHomeReq.overall_status === 'PENDING_FM' ? t('Pending FM') : t('Pending HWS')}
+                        </span>
+                      ) : (
+                        <span style={{ fontSize: '10.5px', fontWeight: 800, color: '#92400e', background: '#fef3c7', padding: '1px 6px', borderRadius: '9999px' }}>
+                          {t('Not set')}
+                        </span>
+                      )}
+                    </div>
+                    <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {isSheetHomeVerified
+                        ? sheetDriverProfile.home_address
+                        : pendingSheetHomeReq
+                        ? pendingSheetHomeReq.new_home_address
+                        : t('Home Base Required')}
+                    </div>
+                  </div>
+                  <button
+                    id="driver-status-home-btn"
+                    type="button"
+                    className="gf-driver-outlined-pill pressable"
+                    onClick={() => {
+                      setDriverStatusSheetOpen(false);
+                      setHomeModalTarget({
+                        driverId: sheetDriverProfile?.id,
+                        driverName: sheetDriverProfile?.full_name || user?.nickname,
+                        home_address: pendingSheetHomeReq?.new_home_address || sheetDriverProfile?.home_address || '',
+                        home_lat:
+                          pendingSheetHomeReq?.new_home_lat != null
+                            ? String(pendingSheetHomeReq.new_home_lat)
+                            : sheetDriverProfile?.home_lat != null
+                            ? String(sheetDriverProfile.home_lat)
+                            : '',
+                        home_lon:
+                          pendingSheetHomeReq?.new_home_lon != null
+                            ? String(pendingSheetHomeReq.new_home_lon)
+                            : sheetDriverProfile?.home_lon != null
+                            ? String(sheetDriverProfile.home_lon)
+                            : '',
+                        home_verified: isSheetHomeVerified,
+                        hasVerifiedHome: isSheetHomeVerified,
+                        reason: '',
+                        isAdminEdit: false,
+                      });
+                    }}
+                  >
+                    {isSheetHomeVerified ? t('Change') : t('Register')}
+                  </button>
+                </div>
+
                 {/* 4. Active Dispatches Row */}
                 <div className="gf-driver-status-row">
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ fontSize: '15px', fontWeight: 700, color: '#1f1f1f' }}>
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div style={{ fontSize: '14px', fontWeight: 700, color: '#0f172a' }}>
                       {t('Duty & Trips')}
                     </div>
-                    <div style={{ fontSize: '12.5px', color: '#878787', marginTop: '2px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px', display: 'flex', alignItems: 'center', gap: '6px' }}>
                       <span>{t('Active Dispatches')}:</span>
                       <span
                         style={{
@@ -20006,13 +20501,13 @@ export function App() {
                   </button>
                 </div>
 
-                {/* 5. Operational Schedule Row (Pilihan operasional -> Atur) */}
+                {/* 5. Operational Schedule Row */}
                 <div className="gf-driver-status-row">
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ fontSize: '15px', fontWeight: 700, color: '#1f1f1f' }}>
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div style={{ fontSize: '14px', fontWeight: 700, color: '#0f172a' }}>
                       {t('Car Timetable & Schedule')}
                     </div>
-                    <div style={{ fontSize: '12.5px', color: '#878787', marginTop: '2px' }}>
+                    <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       {t('View your assigned shift & bookings')}
                     </div>
                   </div>
@@ -20032,11 +20527,11 @@ export function App() {
 
                 {/* 6. Trip Log & Petty Cash Row */}
                 <div className="gf-driver-status-row">
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ fontSize: '15px', fontWeight: 700, color: '#1f1f1f' }}>
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div style={{ fontSize: '14px', fontWeight: 700, color: '#0f172a' }}>
                       {t('Trip Log & Petty Cash')}
                     </div>
-                    <div style={{ fontSize: '12.5px', color: '#878787', marginTop: '2px' }}>
+                    <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       {t('Fuel, toll & parking receipts')}
                     </div>
                   </div>

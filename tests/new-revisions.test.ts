@@ -4502,43 +4502,77 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
 
         const admRes = await request(testApp).post('/api/auth/login').send({ group_username: 'admin', password: 'Admin@123' });
         const empRes = await request(testApp).post('/api/auth/login').send({ group_username: 'emp_alex', password: 'Emp@123' });
+        const fmRes = await request(testApp).post('/api/auth/login').send({ group_username: 'fleetmgr', password: 'Fleet@123' });
+        const hwsRes = await request(testApp).post('/api/auth/login').send({ group_username: 'hws_head', password: 'Hws@123' });
         const drvRes = await request(testApp).post('/api/auth/login').send({ group_username: 'drv_budi', password: 'Driver@123' });
         expect(admRes.status).toBe(200);
         expect(empRes.status).toBe(200);
+        expect(fmRes.status).toBe(200);
+        expect(hwsRes.status).toBe(200);
         expect(drvRes.status).toBe(200);
 
         const localAdmToken = admRes.body.token;
         const localEmpToken = empRes.body.token;
+        const localFmToken = fmRes.body.token;
+        const localHwsToken = hwsRes.body.token;
         const localDrvToken = drvRes.body.token;
         const drvProfileId = Number(drvRes.body.user.driver_profile_id || 1);
 
-        // 1. Register Driver Home Location (Driver registers, Admin verifies)
+        // 1. Register Driver Home Base (Fixed Starting Point) -> requires 2-stage FM (Stage 1) -> Head of WS (Stage 2) approval
         const homeLat = -6.241234;
         const homeLon = 107.001234;
         const drvHomeRes = await request(testApp)
-          .patch('/api/driver/home-location')
+          .post('/api/driver/home-location-requests')
           .set('Authorization', `Bearer ${localDrvToken}`)
           .send({
             home_address: 'Perumahan Harapan Indah, Bekasi Barat',
             home_lat: homeLat,
             home_lon: homeLon,
           });
-        expect(drvHomeRes.status).toBe(200);
-        expect(drvHomeRes.body.driver.home_address).toContain('Harapan Indah');
-        expect(Number(drvHomeRes.body.driver.home_verified)).toBe(0);
+        expect(drvHomeRes.status).toBe(201);
+        const regReqId = drvHomeRes.body.request.id;
+        expect(drvHomeRes.body.request.request_type).toBe('REGISTER');
+        expect(drvHomeRes.body.request.overall_status).toBe('PENDING_FM');
 
-        const admVerifyRes = await request(testApp)
-          .patch('/api/driver/home-location')
-          .set('Authorization', `Bearer ${localAdmToken}`)
-          .send({
-            driver_id: drvProfileId,
-            home_address: 'Perumahan Harapan Indah, Bekasi Barat',
-            home_lat: homeLat,
-            home_lon: homeLon,
-            home_verified: true,
-          });
-        expect(admVerifyRes.status).toBe(200);
-        expect(Number(admVerifyRes.body.driver.home_verified)).toBe(1);
+        // Driver CANNOT start morning commute before FM + HWS approve Home Base
+        const blockedBeforeApprove = await request(testApp)
+          .post('/api/driver/commute/start')
+          .set('Authorization', `Bearer ${localDrvToken}`)
+          .send({ direction: 'TO_FACTORY', lat: homeLat, lon: homeLon });
+        expect(blockedBeforeApprove.status).toBe(400);
+        expect(blockedBeforeApprove.body.code).toBe('HOME_BASE_NOT_APPROVED');
+
+        // Stage order lock: Head of WS CANNOT approve Stage 2 before FM approves Stage 1 (409)
+        const earlyHws = await request(testApp)
+          .post(`/api/driver/home-location-requests/${regReqId}/decision`)
+          .set('Authorization', `Bearer ${localHwsToken}`)
+          .send({ decision: 'APPROVED' });
+        expect(earlyHws.status).toBe(409);
+
+        // Stage 1: Fleet Manager approves -> status becomes PENDING_HWS
+        const fmApproveHome = await request(testApp)
+          .post(`/api/driver/home-location-requests/${regReqId}/decision`)
+          .set('Authorization', `Bearer ${localFmToken}`)
+          .send({ decision: 'APPROVED' });
+        expect(fmApproveHome.status).toBe(200);
+        expect(fmApproveHome.body.request.overall_status).toBe('PENDING_HWS');
+
+        // Locked decision: FM cannot re-approve or reject after Stage 1 approval (409)
+        const fmReDecide = await request(testApp)
+          .post(`/api/driver/home-location-requests/${regReqId}/decision`)
+          .set('Authorization', `Bearer ${localFmToken}`)
+          .send({ decision: 'REJECTED' });
+        expect(fmReDecide.status).toBe(409);
+
+        // Stage 2: Head of WS approves -> Home Base becomes active & locked (home_verified = 1)
+        const hwsApproveHome = await request(testApp)
+          .post(`/api/driver/home-location-requests/${regReqId}/decision`)
+          .set('Authorization', `Bearer ${localHwsToken}`)
+          .send({ decision: 'APPROVED' });
+        expect(hwsApproveHome.status).toBe(200);
+        expect(hwsApproveHome.body.request.overall_status).toBe('APPROVED');
+        expect(Number(hwsApproveHome.body.driver.home_verified)).toBe(1);
+        expect(hwsApproveHome.body.driver.home_address).toContain('Harapan Indah');
 
         // Privacy check: general Employee cannot read Driver's Home address/coords in GET /api/drivers
         const empDriversRes = await request(testApp).get('/api/drivers').set('Authorization', `Bearer ${localEmpToken}`);
@@ -4546,7 +4580,15 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         const budiForEmp = empDriversRes.body.drivers.find((d: any) => d.id === drvProfileId);
         expect(budiForEmp.home_address).toBeNull();
 
-        // 2. Morning Commute: Driver turns Online at Home -> directed to Samsung Factory (SEIN-P)
+        // 2. Strict 500m GPS check on Morning Commute Start: >500m away from Home Base MUST be rejected (400)
+        const farStartRes = await request(testApp)
+          .post('/api/driver/commute/start')
+          .set('Authorization', `Bearer ${localDrvToken}`)
+          .send({ direction: 'TO_FACTORY', lat: -6.265, lon: 107.05 });
+        expect(farStartRes.status).toBe(400);
+        expect(farStartRes.body.code).toBe('OUTSIDE_HOME_GEOFENCE');
+
+        // Morning Commute within 500m of Home Base -> succeeds (201)
         const startInRes = await request(testApp)
           .post('/api/driver/commute/start')
           .set('Authorization', `Bearer ${localDrvToken}`)
@@ -4557,7 +4599,15 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         expect(startInRes.body.commute.destination).toContain('SEIN-P');
         expect(startInRes.body.commute_status).toBe('COMMUTING_TO_FACTORY');
 
-        // Confirm Arrival at Samsung Factory (SEIN-P: -6.288812, 107.134738)
+        // Strict 500m GPS check on Factory Arrival: Driver STILL at Home (>500m from SEIN-P) CANNOT confirm arrival!
+        const farArriveFactoryRes = await request(testApp)
+          .post(`/api/driver/commute/${commuteInId}/confirm-arrival`)
+          .set('Authorization', `Bearer ${localDrvToken}`)
+          .send({ lat: homeLat, lon: homeLon });
+        expect(farArriveFactoryRes.status).toBe(400);
+        expect(farArriveFactoryRes.body.code).toBe('OUTSIDE_FACTORY_GEOFENCE');
+
+        // Confirm Arrival within 500m of Samsung Factory (SEIN-P: -6.288812, 107.134738) -> succeeds (200)
         const arriveInRes = await request(testApp)
           .post(`/api/driver/commute/${commuteInId}/confirm-arrival`)
           .set('Authorization', `Bearer ${localDrvToken}`)
@@ -4609,7 +4659,15 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         expect(startOutRes.body.commute.commute_type).toBe('COMMUTE_TO_HOME');
         expect(startOutRes.body.commute.destination).toContain('Harapan Indah');
 
-        // Confirm Arrival at Home -> automatically Offline + GPS Verified
+        // Strict 500m GPS check on Home Arrival: Still at SEIN-P (>500m from Home) MUST be rejected (400)
+        const farArriveHomeRes = await request(testApp)
+          .post(`/api/driver/commute/${commuteOutId}/confirm-arrival`)
+          .set('Authorization', `Bearer ${localDrvToken}`)
+          .send({ lat: -6.2889, lon: 107.1348 });
+        expect(farArriveHomeRes.status).toBe(400);
+        expect(farArriveHomeRes.body.code).toBe('OUTSIDE_HOME_GEOFENCE');
+
+        // Confirm Arrival within 500m of Home -> automatically Offline + GPS Verified
         const arriveOutRes = await request(testApp)
           .post(`/api/driver/commute/${commuteOutId}/confirm-arrival`)
           .set('Authorization', `Bearer ${localDrvToken}`)
@@ -4617,6 +4675,30 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         expect(arriveOutRes.status).toBe(200);
         expect(arriveOutRes.body.next_status).toBe('OFFLINE');
         expect(Number(arriveOutRes.body.gps_verified)).toBe(1);
+
+        // 4b. Subsequent Home Base Change requires mandatory reason + 2-stage FM & HWS approval (old home stays active until approved)
+        const changeNoReason = await request(testApp)
+          .post('/api/driver/home-location-requests')
+          .set('Authorization', `Bearer ${localDrvToken}`)
+          .send({
+            home_address: 'Grand Wisata, Tambun Selatan',
+            home_lat: -6.2785,
+            home_lon: 107.0435,
+          });
+        expect(changeNoReason.status).toBe(400);
+
+        const changeWithReason = await request(testApp)
+          .post('/api/driver/home-location-requests')
+          .set('Authorization', `Bearer ${localDrvToken}`)
+          .send({
+            home_address: 'Grand Wisata, Tambun Selatan',
+            home_lat: -6.2785,
+            home_lon: 107.0435,
+            reason: 'Pindah kontrakan dekat pintu tol Tambun',
+          });
+        expect(changeWithReason.status).toBe(201);
+        expect(changeWithReason.body.request.request_type).toBe('CHANGE');
+        expect(changeWithReason.body.request.overall_status).toBe('PENDING_FM');
 
         // 5. Log Flexible Evening Toll with a DIFFERENT amount (e.g. Rp 18.000 — proves toll fare is NOT locked/fixed!)
         const tollOutRes = await request(testApp)
@@ -4649,7 +4731,7 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         expect(calRes.status).toBe(200);
         expect(calRes.body.scheduleTrips.some((t: any) => Number(t.id) === commuteInId || Number(t.id) === commuteOutId)).toBe(false);
 
-        // 7. Verify frontend UI hooks for Smart Commute & Home Registration
+        // 7. Verify frontend UI hooks for Smart Commute, 2-Stage Home Base Approval & Strict GPS Lock
         const appTsx = fs.readFileSync(path.resolve(__dirname, '../src/App.tsx'), 'utf-8');
         expect(appTsx).toContain('id="driver-smart-commute-card"');
         expect(appTsx).toContain('id="btn-commute-to-factory"');
@@ -4657,9 +4739,13 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         expect(appTsx).toContain('id="btn-commute-go-home"');
         expect(appTsx).toContain('id="btn-driver-set-home"');
         expect(appTsx).toContain('id="driver-map-commute-banner"');
+        expect(appTsx).toContain('id="driver-home-register-banner"');
+        expect(appTsx).toContain('id="driver-status-home-btn"');
+        expect(appTsx).toContain('id="input-driver-home-reason"');
         expect(appTsx).toContain('id="admin-expense-approval-center"');
         expect(appTsx).toContain('id="admin-expenses-tab-petty-cash"');
         expect(appTsx).toContain('id="admin-expenses-tab-reimbursement"');
+        expect(appTsx).toContain('id="admin-expenses-tab-home-locations"');
         const appShellTsx = fs.readFileSync(path.resolve(__dirname, '../src/components/AppShell.tsx'), 'utf-8');
         expect(appShellTsx).toContain('id="admin-nav-expense-approvals"');
         expect(appShellTsx).toContain("'EXPENSE_APPROVALS'");

@@ -2354,11 +2354,90 @@ export function createApp() {
     res.json({ driver: updated });
   });
 
-  // Driver Home Base Registration (Accessible by Driver themselves, ADM, or FM)
+  // Helper: create a Driver Home Base registration/change approval request (requires FM -> Head of WS 2-stage approval)
+  const createDriverHomeLocationRequest = (
+    db: AppDatabase,
+    actor: NonNullable<Request['user']>,
+    targetDriverId: number,
+    cleanAddr: string,
+    numLat: number,
+    numLon: number,
+    reasonRaw?: string
+  ) => {
+    const dp = db.prepare('SELECT * FROM driver_profiles WHERE id = ?').get(targetDriverId) as any;
+    if (!dp) return null;
+
+    const alreadyVerified = Number(dp.home_verified || 0) === 1 && dp.home_lat != null && dp.home_lon != null;
+    const requestType = alreadyVerified ? 'CHANGE' : 'REGISTER';
+    const cleanReason = String(reasonRaw || '').trim() || (requestType === 'REGISTER' ? 'Pendaftaran titik rumah awal' : '');
+
+    // Supersede any existing unapproved pending request for the same driver so only 1 active request stays in queue
+    db.prepare(
+      `UPDATE driver_home_change_requests
+       SET overall_status = 'REJECTED',
+           fm_notes = COALESCE(fm_notes, 'Digantikan oleh pengajuan titik rumah terbaru'),
+           updated_at = datetime('now')
+       WHERE driver_profile_id = ? AND overall_status IN ('PENDING_FM', 'PENDING_HWS')`
+    ).run(targetDriverId);
+
+    const ins = db
+      .prepare(
+        `INSERT INTO driver_home_change_requests (
+          driver_profile_id, requested_by_user_id, request_type,
+          old_home_address, old_home_lat, old_home_lon,
+          new_home_address, new_home_lat, new_home_lon,
+          reason, fm_status, hws_status, overall_status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 'PENDING', 'PENDING_FM')`
+      )
+      .run(
+        targetDriverId,
+        actor.id,
+        requestType,
+        dp.home_address ?? null,
+        dp.home_lat ?? null,
+        dp.home_lon ?? null,
+        cleanAddr,
+        numLat,
+        numLon,
+        cleanReason
+      );
+
+    const reqId = Number(ins.lastInsertRowid);
+    const createdReq = db
+      .prepare(
+        `SELECT r.*, dp.full_name as driver_name, dp.contact_number as driver_phone
+         FROM driver_home_change_requests r
+         JOIN driver_profiles dp ON dp.id = r.driver_profile_id
+         WHERE r.id = ?`
+      )
+      .get(reqId) as any;
+
+    notifyRole(db, 'FM', {
+      triggerType: 'DRIVER_HOME_REQUEST_PENDING',
+      title: requestType === 'CHANGE' ? 'Permintaan Ubah Titik Rumah Driver' : 'Pendaftaran Titik Rumah Driver Baru',
+      body: `${dp.full_name} mengajukan titik rumah: ${cleanAddr}${cleanReason ? ` (Alasan: ${cleanReason})` : ''}. Memerlukan persetujuan Tahap 1 Fleet Manager dan Tahap 2 Head of WS.`,
+      relatedEntityType: 'DRIVER_HOME_REQUEST',
+      relatedEntityId: reqId,
+    });
+
+    recordAudit(db, actor, 'DRIVER_HOME_CHANGE_REQUESTED', 'DRIVER_HOME_REQUEST', reqId, null, {
+      driver_profile_id: targetDriverId,
+      request_type: requestType,
+      old_home_address: dp.home_address ?? null,
+      new_home_address: cleanAddr,
+      new_home_lat: numLat,
+      new_home_lon: numLon,
+      reason: cleanReason,
+    });
+
+    return createdReq;
+  };
+
+  // Driver Home Base Registration / Change Request Endpoint (2-Stage FM -> Head of WS approval for drivers; Admin direct override preserved)
   app.patch('/api/driver/home-location', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), (req: Request, res: Response) => {
     const db = getDb();
     const user = req.user!;
-    const { driver_id, home_address, home_lat, home_lon, home_verified } = req.body ?? {};
+    const { driver_id, home_address, home_lat, home_lon, home_verified, reason } = req.body ?? {};
 
     let targetDriverId: number | null = null;
     if (user.role === 'ADM' || user.role === 'FM') {
@@ -2383,9 +2462,75 @@ export function createApp() {
       return;
     }
 
-    const isPrivileged = user.role === 'ADM' || user.role === 'FM';
-    const verifiedVal = isPrivileged ? (home_verified !== undefined ? (home_verified ? 1 : 0) : 1) : 0;
+    const existingDp = db.prepare('SELECT * FROM driver_profiles WHERE id = ?').get(targetDriverId) as any;
+    if (!existingDp) {
+      res.status(404).json({ error: 'Driver profile not found' });
+      return;
+    }
 
+    // Drivers CANNOT self-approve or directly overwrite their Home Base — always routed to FM -> Head of WS 2-stage approval
+    if (user.role === 'DRV') {
+      const alreadyVerified = Number(existingDp.home_verified || 0) === 1 && existingDp.home_lat != null && existingDp.home_lon != null;
+      if (alreadyVerified && !String(reason || '').trim()) {
+        res.status(400).json({ error: 'Alasan perubahan titik rumah wajib diisi.' });
+        return;
+      }
+      const pendingRequest = createDriverHomeLocationRequest(db, user, targetDriverId, cleanAddr, numLat, numLon, reason);
+      const currentDriver = db
+        .prepare(
+          `SELECT dp.*, u.nickname, u.group_username, u.is_active, u.department_id, d.name as department_name
+           FROM driver_profiles dp
+           JOIN users u ON u.id = dp.user_id
+           LEFT JOIN departments d ON d.id = u.department_id
+           WHERE dp.id = ?`
+        )
+        .get(targetDriverId);
+      res.json({
+        driver: currentDriver,
+        pendingRequest,
+        requiresApproval: true,
+        message: 'Pengajuan titik rumah terkirim. Menunggu persetujuan Fleet Manager (Tahap 1) & Head of WS (Tahap 2).',
+      });
+      return;
+    }
+
+    // Admin direct override (used for initial fleet administration); FM edits still create HWS-pending request unless Admin overrides
+    if (user.role === 'FM') {
+      const pendingRequest = createDriverHomeLocationRequest(db, user, targetDriverId, cleanAddr, numLat, numLon, reason || 'Diajukan oleh Fleet Manager');
+      if (pendingRequest) {
+        const nowIso = new Date().toISOString();
+        db.prepare(
+          `UPDATE driver_home_change_requests
+           SET fm_status = 'APPROVED', fm_user_id = ?, fm_by_name = ?, fm_decided_at = ?, fm_notes = ?, overall_status = 'PENDING_HWS', updated_at = datetime('now')
+           WHERE id = ?`
+        ).run(user.id, user.nickname, nowIso, 'Disetujui Tahap 1 oleh Fleet Manager', pendingRequest.id);
+        notifyRole(db, 'HWS', {
+          triggerType: 'DRIVER_HOME_REQUEST_HWS',
+          title: 'Persetujuan Akhir Titik Rumah Driver (Tahap 2)',
+          body: `Fleet Manager (${user.nickname}) menyetujui titik rumah ${existingDp.full_name}: ${cleanAddr}. Menunggu persetujuan akhir Head of WS.`,
+          relatedEntityType: 'DRIVER_HOME_REQUEST',
+          relatedEntityId: pendingRequest.id,
+        });
+      }
+      const currentDriver = db
+        .prepare(
+          `SELECT dp.*, u.nickname, u.group_username, u.is_active, u.department_id, d.name as department_name
+           FROM driver_profiles dp
+           JOIN users u ON u.id = dp.user_id
+           LEFT JOIN departments d ON d.id = u.department_id
+           WHERE dp.id = ?`
+        )
+        .get(targetDriverId);
+      res.json({
+        driver: currentDriver,
+        pendingRequest,
+        requiresApproval: true,
+        message: 'Disetujui Tahap 1 oleh FM — menunggu persetujuan akhir Head of WS.',
+      });
+      return;
+    }
+
+    const verifiedVal = home_verified !== undefined ? (home_verified ? 1 : 0) : 1;
     db.prepare(
       `UPDATE driver_profiles
        SET home_address = ?, home_lat = ?, home_lon = ?, home_verified = ?, updated_at = datetime('now')
@@ -2409,6 +2554,262 @@ export function createApp() {
       home_verified: verifiedVal,
     });
     res.json({ driver: updated });
+  });
+
+  // List Driver Home Base Registration / Change Requests (DRV sees own; FM, HWS, ADM see all)
+  app.get('/api/driver/home-location-requests', requireAuth, requireRoles(['DRV', 'FM', 'HWS', 'ADM']), (req: Request, res: Response) => {
+    const db = getDb();
+    const user = req.user!;
+    const baseQuery = `
+      SELECT r.*,
+             dp.full_name as driver_name,
+             dp.contact_number as driver_phone,
+             dp.home_address as current_home_address,
+             dp.home_verified as current_home_verified,
+             v.registration_plate as vehicle_plate,
+             v.make as vehicle_make,
+             v.model as vehicle_model
+      FROM driver_home_change_requests r
+      JOIN driver_profiles dp ON dp.id = r.driver_profile_id
+      LEFT JOIN vehicles v ON v.id = dp.assigned_vehicle_id
+    `;
+    let rows: any[] = [];
+    if (user.role === 'DRV') {
+      const dpId =
+        user.driver_profile_id ??
+        (db.prepare('SELECT id FROM driver_profiles WHERE user_id = ?').get(user.id) as { id: number } | undefined)?.id ??
+        0;
+      rows = db.prepare(`${baseQuery} WHERE r.driver_profile_id = ? ORDER BY r.id DESC`).all(dpId) as any[];
+    } else {
+      rows = db
+        .prepare(
+          `${baseQuery}
+           ORDER BY CASE WHEN r.overall_status IN ('PENDING_FM', 'PENDING_HWS') THEN 0 ELSE 1 END, r.id DESC`
+        )
+        .all() as any[];
+    }
+
+    const toRad = (deg: number) => (deg * Math.PI) / 180;
+    const calcKmToFactory = (lat: number | null, lon: number | null) => {
+      if (lat == null || lon == null || Number.isNaN(Number(lat)) || Number.isNaN(Number(lon))) return null;
+      const dLat = toRad(-6.288812 - Number(lat));
+      const dLon = toRad(107.134738 - Number(lon));
+      const a =
+        Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+        Math.cos(toRad(Number(lat))) * Math.cos(toRad(-6.288812)) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+      return Number((6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))).toFixed(1));
+    };
+
+    const enriched = rows.map((r) => ({
+      ...r,
+      old_distance_to_factory_km: calcKmToFactory(r.old_home_lat, r.old_home_lon),
+      new_distance_to_factory_km: calcKmToFactory(r.new_home_lat, r.new_home_lon),
+    }));
+
+    res.json({ requests: enriched });
+  });
+
+  // Submit a new Driver Home Base Registration or Location Change Request (2-stage FM -> Head of WS approval)
+  app.post('/api/driver/home-location-requests', requireAuth, requireRoles(['DRV', 'FM', 'ADM']), (req: Request, res: Response) => {
+    const db = getDb();
+    const user = req.user!;
+    const { driver_id, home_address, home_lat, home_lon, reason } = req.body ?? {};
+
+    let targetDriverId: number | null = null;
+    if (user.role === 'ADM' || user.role === 'FM') {
+      targetDriverId = driver_id ? Number(driver_id) : (user.driver_profile_id ?? null);
+    } else {
+      targetDriverId = user.driver_profile_id ?? null;
+    }
+    if (!targetDriverId) {
+      const dp = db.prepare('SELECT id FROM driver_profiles WHERE user_id = ?').get(user.id) as { id: number } | undefined;
+      targetDriverId = dp?.id ?? null;
+    }
+    if (!targetDriverId) {
+      res.status(404).json({ error: 'Driver profile not found' });
+      return;
+    }
+
+    const cleanAddr = String(home_address || '').trim();
+    const numLat = Number(home_lat);
+    const numLon = Number(home_lon);
+    if (!cleanAddr || Number.isNaN(numLat) || Number.isNaN(numLon) || numLat < -90 || numLat > 90 || numLon < -180 || numLon > 180) {
+      res.status(400).json({ error: 'Alamat rumah dan koordinat GPS (lat, lon) yang valid wajib diisi.' });
+      return;
+    }
+
+    const dp = db.prepare('SELECT * FROM driver_profiles WHERE id = ?').get(targetDriverId) as any;
+    if (!dp) {
+      res.status(404).json({ error: 'Driver profile not found' });
+      return;
+    }
+
+    const alreadyVerified = Number(dp.home_verified || 0) === 1 && dp.home_lat != null && dp.home_lon != null;
+    if (alreadyVerified && !String(reason || '').trim()) {
+      res.status(400).json({ error: 'Alasan perubahan titik rumah wajib diisi.' });
+      return;
+    }
+
+    const created = createDriverHomeLocationRequest(db, user, targetDriverId, cleanAddr, numLat, numLon, reason);
+    res.status(201).json({ request: created });
+  });
+
+  // 2-Stage Decision Endpoint: Stage 1 Fleet Manager (FM) -> Stage 2 Head of WS (HWS)
+  app.post('/api/driver/home-location-requests/:id/decision', requireAuth, requireRoles(['FM', 'HWS', 'ADM']), (req: Request, res: Response) => {
+    const db = getDb();
+    const user = req.user!;
+    const reqId = Number(req.params.id);
+    const decision = String(req.body?.decision || '').toUpperCase();
+    const notes = String(req.body?.notes || '').trim();
+
+    if (!Number.isInteger(reqId) || reqId <= 0) {
+      res.status(400).json({ error: 'Invalid home location request ID' });
+      return;
+    }
+    if (decision !== 'APPROVED' && decision !== 'REJECTED') {
+      res.status(400).json({ error: 'decision must be APPROVED or REJECTED' });
+      return;
+    }
+
+    const existing = db
+      .prepare(
+        `SELECT r.*, dp.user_id as driver_user_id, dp.full_name as driver_name
+         FROM driver_home_change_requests r
+         JOIN driver_profiles dp ON dp.id = r.driver_profile_id
+         WHERE r.id = ?`
+      )
+      .get(reqId) as any;
+    if (!existing) {
+      res.status(404).json({ error: 'Home location request not found' });
+      return;
+    }
+
+    if (existing.overall_status === 'APPROVED' || existing.overall_status === 'REJECTED') {
+      res.status(409).json({ error: 'Pengajuan titik rumah ini sudah diputuskan dan terkunci.' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+
+    // Determine which stage this approver is acting on
+    const actingStage: 'FM' | 'HWS' =
+      user.role === 'FM'
+        ? 'FM'
+        : user.role === 'HWS'
+        ? 'HWS'
+        : existing.fm_status === 'PENDING'
+        ? 'FM'
+        : 'HWS';
+
+    if (actingStage === 'FM') {
+      if (existing.fm_status === 'APPROVED') {
+        res.status(409).json({ error: 'Tahap 1 sudah disetujui Fleet Manager dan terkunci. Menunggu persetujuan Head of WS.' });
+        return;
+      }
+      const nextOverall = decision === 'APPROVED' ? 'PENDING_HWS' : 'REJECTED';
+      db.prepare(
+        `UPDATE driver_home_change_requests
+         SET fm_status = ?, fm_user_id = ?, fm_by_name = ?, fm_decided_at = ?, fm_notes = ?,
+             overall_status = ?, updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(decision, user.id, user.nickname, nowIso, notes || null, nextOverall, reqId);
+
+      if (decision === 'APPROVED') {
+        notifyRole(db, 'HWS', {
+          triggerType: 'DRIVER_HOME_REQUEST_HWS',
+          title: 'Persetujuan Akhir Titik Rumah Driver (Tahap 2)',
+          body: `FM (${user.nickname}) menyetujui titik rumah ${existing.driver_name}: ${existing.new_home_address}. Menunggu persetujuan akhir Head of WS.`,
+          relatedEntityType: 'DRIVER_HOME_REQUEST',
+          relatedEntityId: reqId,
+        });
+        sendUserNotification(db, {
+          userId: Number(existing.driver_user_id),
+          triggerType: 'DRIVER_HOME_FM_APPROVED',
+          title: 'Titik Rumah Disetujui FM (Tahap 1)',
+          body: `Pengajuan titik rumah (${existing.new_home_address}) disetujui oleh Fleet Manager. Menunggu persetujuan akhir Head of WS.`,
+          relatedEntityType: 'DRIVER_HOME_REQUEST',
+          relatedEntityId: reqId,
+        });
+      } else {
+        sendUserNotification(db, {
+          userId: Number(existing.driver_user_id),
+          triggerType: 'DRIVER_HOME_REJECTED',
+          title: 'Pengajuan Titik Rumah Ditolak',
+          body: `Pengajuan titik rumah (${existing.new_home_address}) ditolak oleh Fleet Manager${notes ? `: ${notes}` : ''}.`,
+          relatedEntityType: 'DRIVER_HOME_REQUEST',
+          relatedEntityId: reqId,
+        });
+      }
+    } else {
+      // Stage 2: Head of WS
+      if (existing.fm_status !== 'APPROVED') {
+        res.status(409).json({ error: 'Menunggu persetujuan Tahap 1 Fleet Manager terlebih dahulu.' });
+        return;
+      }
+      if (existing.hws_status === 'APPROVED') {
+        res.status(409).json({ error: 'Tahap 2 sudah disetujui Head of WS dan terkunci.' });
+        return;
+      }
+      const nextOverall = decision === 'APPROVED' ? 'APPROVED' : 'REJECTED';
+      db.prepare(
+        `UPDATE driver_home_change_requests
+         SET hws_status = ?, hws_user_id = ?, hws_by_name = ?, hws_decided_at = ?, hws_notes = ?,
+             overall_status = ?, updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(decision, user.id, user.nickname, nowIso, notes || null, nextOverall, reqId);
+
+      if (decision === 'APPROVED') {
+        db.prepare(
+          `UPDATE driver_profiles
+           SET home_address = ?, home_lat = ?, home_lon = ?, home_verified = 1, updated_at = datetime('now')
+           WHERE id = ?`
+        ).run(existing.new_home_address, existing.new_home_lat, existing.new_home_lon, existing.driver_profile_id);
+
+        sendUserNotification(db, {
+          userId: Number(existing.driver_user_id),
+          triggerType: 'DRIVER_HOME_APPROVED',
+          title: 'Titik Rumah (Starting Point) Disetujui & Aktif',
+          body: `Titik rumah Anda (${existing.new_home_address}) telah disetujui oleh FM & Head of WS dan kini aktif terkunci.`,
+          relatedEntityType: 'DRIVER_HOME_REQUEST',
+          relatedEntityId: reqId,
+        });
+      } else {
+        sendUserNotification(db, {
+          userId: Number(existing.driver_user_id),
+          triggerType: 'DRIVER_HOME_REJECTED',
+          title: 'Pengajuan Titik Rumah Ditolak Head of WS',
+          body: `Pengajuan titik rumah (${existing.new_home_address}) ditolak oleh Head of WS${notes ? `: ${notes}` : ''}.`,
+          relatedEntityType: 'DRIVER_HOME_REQUEST',
+          relatedEntityId: reqId,
+        });
+      }
+    }
+
+    const updated = db
+      .prepare(
+        `SELECT r.*, dp.full_name as driver_name, dp.home_address as current_home_address, dp.home_verified as current_home_verified
+         FROM driver_home_change_requests r
+         JOIN driver_profiles dp ON dp.id = r.driver_profile_id
+         WHERE r.id = ?`
+      )
+      .get(reqId);
+
+    recordAudit(db, user, 'DRIVER_HOME_REQUEST_DECISION', 'DRIVER_HOME_REQUEST', reqId, {
+      fm_status: existing.fm_status,
+      hws_status: existing.hws_status,
+      overall_status: existing.overall_status,
+    }, {
+      actingStage,
+      decision,
+      notes,
+      overall_status: (updated as any)?.overall_status,
+    });
+
+    const updatedDriver = db
+      .prepare('SELECT id, user_id, full_name, home_address, home_lat, home_lon, home_verified FROM driver_profiles WHERE id = ?')
+      .get(existing.driver_profile_id);
+
+    res.json({ request: updated, driver: updatedDriver });
   });
 
   // Dedicated Driver Profile Photo Upload Endpoint (Accessible by Driver themselves, FM, or ADM)
@@ -5586,9 +5987,12 @@ export function createApp() {
     address: 'Jl. Jababeka Raya Blok F. 29 No.31, Harja Mekar, Kec. Cikarang Utara, Kabupaten Bekasi, Jawa Barat 17530',
     lat: -6.288812,
     lon: 107.134738,
-    geofenceRadiusMeters: 650,
+    geofenceRadiusMeters: 500,
   };
   const HOME_GEOFENCE_RADIUS_METERS = 500;
+
+  const formatDistLabel = (meters: number) =>
+    meters >= 1000 ? `${(meters / 1000).toFixed(1)} km` : `${meters} m`;
 
   const haversineMeters = (lat1: number, lon1: number, lat2: number, lon2: number): number => {
     const toRad = (deg: number) => (deg * Math.PI) / 180;
@@ -5686,6 +6090,14 @@ export function createApp() {
       return Boolean(row);
     };
 
+    const pendingHomeRequest = db
+      .prepare(
+        `SELECT * FROM driver_home_change_requests
+         WHERE driver_profile_id = ? AND overall_status IN ('PENDING_FM', 'PENDING_HWS')
+         ORDER BY id DESC LIMIT 1`
+      )
+      .get(dp.id) || null;
+
     res.json({
       driver: {
         id: dp.id,
@@ -5698,6 +6110,7 @@ export function createApp() {
         last_commute_in_at: dp.last_commute_in_at || null,
         last_commute_out_at: dp.last_commute_out_at || null,
       },
+      pendingHomeRequest,
       factory: SAMSUNG_FACTORY_SEINP,
       activeCommute,
       todayCommuteIn,
@@ -5749,19 +6162,44 @@ export function createApp() {
     }
 
     const hasHomePin = dp.home_lat != null && dp.home_lon != null && !Number.isNaN(Number(dp.home_lat)) && !Number.isNaN(Number(dp.home_lon));
-    if (normDir === 'TO_HOME' && !hasHomePin) {
-      res.status(400).json({ error: 'Lokasi Rumah Driver belum didaftarkan. Silakan atur alamat & pin GPS rumah terlebih dahulu.' });
+    const isHomeApproved = hasHomePin && Number(dp.home_verified || 0) === 1;
+    if (!isHomeApproved) {
+      res.status(400).json({
+        error: 'Titik Rumah (Starting Point) Anda belum disetujui FM & Head of WS. Silakan daftarkan titik rumah terlebih dahulu.',
+        code: 'HOME_BASE_NOT_APPROVED',
+      });
       return;
     }
 
     const startLat = lat !== undefined && lat !== null && !Number.isNaN(Number(lat)) ? Number(lat) : null;
     const startLon = lon !== undefined && lon !== null && !Number.isNaN(Number(lon)) ? Number(lon) : null;
 
+    // Strict 500m GPS check when departing from Home Base (TO_FACTORY)
+    if (normDir === 'TO_FACTORY') {
+      if (startLat == null || startLon == null) {
+        res.status(400).json({
+          error: 'GPS aktif wajib menyala untuk mulai berangkat dari titik rumah terdaftar.',
+          code: 'GPS_REQUIRED',
+        });
+        return;
+      }
+      const distFromHome = haversineMeters(startLat, startLon, Number(dp.home_lat), Number(dp.home_lon));
+      if (distFromHome > HOME_GEOFENCE_RADIUS_METERS) {
+        res.status(400).json({
+          error: `Lokasi GPS Anda masih ${formatDistLabel(distFromHome)} dari titik rumah terdaftar. Berangkat kerja hanya bisa dimulai dalam radius ${HOME_GEOFENCE_RADIUS_METERS}m dari titik rumah.`,
+          code: 'OUTSIDE_HOME_GEOFENCE',
+          distance_meters: distFromHome,
+          max_radius_meters: HOME_GEOFENCE_RADIUS_METERS,
+        });
+        return;
+      }
+    }
+
     const homeLabel = dp.home_address ? `Rumah Driver (${dp.home_address})` : `Rumah Driver (${dp.full_name})`;
     const originName = normDir === 'TO_FACTORY' ? homeLabel : SAMSUNG_FACTORY_SEINP.name;
     const destName = normDir === 'TO_FACTORY' ? SAMSUNG_FACTORY_SEINP.name : homeLabel;
-    const origLat = normDir === 'TO_FACTORY' ? (hasHomePin ? Number(dp.home_lat) : startLat) : SAMSUNG_FACTORY_SEINP.lat;
-    const origLon = normDir === 'TO_FACTORY' ? (hasHomePin ? Number(dp.home_lon) : startLon) : SAMSUNG_FACTORY_SEINP.lon;
+    const origLat = normDir === 'TO_FACTORY' ? Number(dp.home_lat) : SAMSUNG_FACTORY_SEINP.lat;
+    const origLon = normDir === 'TO_FACTORY' ? Number(dp.home_lon) : SAMSUNG_FACTORY_SEINP.lon;
     const destLat = normDir === 'TO_FACTORY' ? SAMSUNG_FACTORY_SEINP.lat : Number(dp.home_lat);
     const destLon = normDir === 'TO_FACTORY' ? SAMSUNG_FACTORY_SEINP.lon : Number(dp.home_lon);
 
@@ -5887,11 +6325,47 @@ export function createApp() {
     const arrLat = lat !== undefined && lat !== null && !Number.isNaN(Number(lat)) ? Number(lat) : null;
     const arrLon = lon !== undefined && lon !== null && !Number.isNaN(Number(lon)) ? Number(lon) : null;
 
+    if (arrLat == null || arrLon == null) {
+      res.status(400).json({
+        error: 'GPS aktif wajib menyala untuk konfirmasi tiba.',
+        code: 'GPS_REQUIRED',
+      });
+      return;
+    }
+
     const isToFactory = trip.commute_type === 'COMMUTE_TO_FACTORY';
     const hasHomePin = dp && dp.home_lat != null && dp.home_lon != null;
 
+    if (isToFactory) {
+      const dEnd = haversineMeters(arrLat, arrLon, SAMSUNG_FACTORY_SEINP.lat, SAMSUNG_FACTORY_SEINP.lon);
+      if (dEnd > SAMSUNG_FACTORY_SEINP.geofenceRadiusMeters) {
+        res.status(400).json({
+          error: `Lokasi GPS Anda masih ${formatDistLabel(dEnd)} dari Samsung Factory (SEIN-P). Konfirmasi tiba hanya dapat dilakukan setelah GPS berada di area Samsung Factory (radius ${SAMSUNG_FACTORY_SEINP.geofenceRadiusMeters}m).`,
+          code: 'OUTSIDE_FACTORY_GEOFENCE',
+          distance_meters: dEnd,
+          max_radius_meters: SAMSUNG_FACTORY_SEINP.geofenceRadiusMeters,
+        });
+        return;
+      }
+    } else {
+      if (!hasHomePin) {
+        res.status(400).json({ error: 'Titik rumah driver belum terdaftar.', code: 'HOME_BASE_NOT_APPROVED' });
+        return;
+      }
+      const dEnd = haversineMeters(arrLat, arrLon, Number(dp.home_lat), Number(dp.home_lon));
+      if (dEnd > HOME_GEOFENCE_RADIUS_METERS) {
+        res.status(400).json({
+          error: `Lokasi GPS Anda masih ${formatDistLabel(dEnd)} dari titik rumah terdaftar. Konfirmasi tiba pulang hanya dapat dilakukan setelah GPS berada di titik rumah (radius ${HOME_GEOFENCE_RADIUS_METERS}m).`,
+          code: 'OUTSIDE_HOME_GEOFENCE',
+          distance_meters: dEnd,
+          max_radius_meters: HOME_GEOFENCE_RADIUS_METERS,
+        });
+        return;
+      }
+    }
+
     let startOk = false;
-    let endOk = false;
+    let endOk = true;
     const notes: string[] = [];
 
     if (trip.commute_start_lat != null && trip.commute_start_lon != null) {
@@ -5911,25 +6385,18 @@ export function createApp() {
       }
     }
 
-    if (arrLat != null && arrLon != null) {
-      if (isToFactory) {
-        const dEnd = haversineMeters(arrLat, arrLon, SAMSUNG_FACTORY_SEINP.lat, SAMSUNG_FACTORY_SEINP.lon);
-        endOk = dEnd <= SAMSUNG_FACTORY_SEINP.geofenceRadiusMeters;
-        notes.push(`Tiba: ${dEnd}m dari SEIN-P`);
-      } else if (hasHomePin) {
-        const dEnd = haversineMeters(arrLat, arrLon, Number(dp.home_lat), Number(dp.home_lon));
-        endOk = dEnd <= HOME_GEOFENCE_RADIUS_METERS;
-        notes.push(`Tiba: ${dEnd}m dari Rumah`);
-      }
-    } else {
-      notes.push('GPS tiba tidak aktif');
+    if (isToFactory) {
+      const dEnd = haversineMeters(arrLat, arrLon, SAMSUNG_FACTORY_SEINP.lat, SAMSUNG_FACTORY_SEINP.lon);
+      endOk = dEnd <= SAMSUNG_FACTORY_SEINP.geofenceRadiusMeters;
+      notes.push(`Tiba: ${dEnd}m dari SEIN-P`);
+    } else if (hasHomePin) {
+      const dEnd = haversineMeters(arrLat, arrLon, Number(dp.home_lat), Number(dp.home_lon));
+      endOk = dEnd <= HOME_GEOFENCE_RADIUS_METERS;
+      notes.push(`Tiba: ${dEnd}m dari Rumah`);
     }
 
-    const gpsVerified = endOk && (startOk || trip.commute_start_lat == null) ? 1 : 0;
-    const gpsNote =
-      gpsVerified === 1
-        ? `GPS Terverifikasi ✓ (${notes.join(' → ')})`
-        : `Di Luar Radius / Cek GPS (!) (${notes.join(' → ')})`;
+    const gpsVerified = endOk && (startOk || trip.commute_start_lat == null || !isToFactory) ? 1 : 0;
+    const gpsNote = `GPS Terverifikasi ✓ (${notes.join(' → ')})`;
 
     const arrivalIso = new Date().toISOString();
     db.prepare(

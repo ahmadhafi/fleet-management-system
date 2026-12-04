@@ -773,6 +773,36 @@ function initializeSchema(db: AppDatabase) {
   try {
     db.exec('ALTER TABLE expenses ADD COLUMN is_scanned INTEGER NOT NULL DEFAULT 0;');
   } catch {}
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS driver_home_change_requests (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        driver_profile_id INTEGER NOT NULL REFERENCES driver_profiles(id),
+        requested_by_user_id INTEGER NOT NULL REFERENCES users(id),
+        request_type TEXT NOT NULL DEFAULT 'REGISTER' CHECK (request_type IN ('REGISTER', 'CHANGE')),
+        old_home_address TEXT,
+        old_home_lat REAL,
+        old_home_lon REAL,
+        new_home_address TEXT NOT NULL,
+        new_home_lat REAL NOT NULL,
+        new_home_lon REAL NOT NULL,
+        reason TEXT,
+        fm_status TEXT NOT NULL DEFAULT 'PENDING' CHECK (fm_status IN ('PENDING', 'APPROVED', 'REJECTED')),
+        fm_user_id INTEGER REFERENCES users(id),
+        fm_by_name TEXT,
+        fm_decided_at TEXT,
+        fm_notes TEXT,
+        hws_status TEXT NOT NULL DEFAULT 'PENDING' CHECK (hws_status IN ('PENDING', 'APPROVED', 'REJECTED')),
+        hws_user_id INTEGER REFERENCES users(id),
+        hws_by_name TEXT,
+        hws_decided_at TEXT,
+        hws_notes TEXT,
+        overall_status TEXT NOT NULL DEFAULT 'PENDING_FM' CHECK (overall_status IN ('PENDING_FM', 'PENDING_HWS', 'APPROVED', 'REJECTED')),
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+    `);
+  } catch {}
   // Safely widen expenses.category CHECK constraint on existing databases to support Car Care & Maintenance
   try {
     const expTableDef = db
