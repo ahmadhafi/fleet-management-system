@@ -5410,8 +5410,301 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         expect(appTsx).toContain('id="audit-trip-stops"');
       }, 30000);
     });
+
+    describe('5 Enterprise Fleet Features (Ganjil-Genap, Compliance/Pre-Trip, e-Toll & Dept Cost CSV, Driver Overtime, SOS & Ratings)', () => {
+      it('verifies all 5 enterprise features end-to-end across APIs, CSV exports, and UI hooks', async () => {
+        resetDbForTesting(':memory:');
+        const testApp = createApp();
+
+        const fmRes = await request(testApp).post('/api/auth/login').send({ group_username: 'fleetmgr', password: 'Fleet@123' });
+        const hwsRes = await request(testApp).post('/api/auth/login').send({ group_username: 'hws_head', password: 'Hws@123' });
+        const empRes = await request(testApp).post('/api/auth/login').send({ group_username: 'emp_alex', password: 'Emp@123' });
+        const drvRes = await request(testApp).post('/api/auth/login').send({ group_username: 'drv_budi', password: 'Driver@123' });
+        const fmToken = fmRes.body.token;
+        const hwsToken = hwsRes.body.token;
+        const empToken = empRes.body.token;
+        const drvToken = drvRes.body.token;
+        const drvProfileId = Number(drvRes.body.user.driver_profile_id || 1);
+        const validJpg = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
+
+        const vehsRes = await request(testApp).get('/api/vehicles').set('Authorization', `Bearer ${fmToken}`);
+        const vehiclesList: any[] = vehsRes.body.vehicles || [];
+        const gasVeh = vehiclesList.find((v) => v.energy_type === 'Gasoline') || vehiclesList[0];
+        const evVeh = vehiclesList.find((v) => v.energy_type === 'Electric');
+        expect(gasVeh).toBeTruthy();
+
+        // -------------------------------------------------------------------
+        // 1. Jakarta Ganjil-Genap Smart Dispatch
+        // -------------------------------------------------------------------
+        // Pick a guaranteed weekday morning restricted window in WIB: 2026-12-08 (Tuesday, EVEN date 8) 08:00–09:30 WIB
+        const jktStart = '2026-12-08T08:00:00+07:00';
+        const jktEnd = '2026-12-08T09:30:00+07:00';
+        const availJkt = await request(testApp)
+          .get(`/api/availability?start_time=${encodeURIComponent(jktStart)}&end_time=${encodeURIComponent(jktEnd)}&destination=${encodeURIComponent('SCBD Sudirman Jakarta')}`)
+          .set('Authorization', `Bearer ${fmToken}`);
+        expect(availJkt.status).toBe(200);
+        const gasAvail = availJkt.body.vehicles.find((v: any) => v.id === gasVeh.id);
+        expect(gasAvail.ganjil_genap.isJakartaZone).toBe(true);
+        expect(gasAvail.ganjil_genap.isRestrictedWindow).toBe(true);
+        expect(gasAvail.ganjil_genap.dateParity).toBe('EVEN');
+        expect(['MATCH', 'MISMATCH']).toContain(gasAvail.ganjil_genap.status);
+        if (evVeh) {
+          const evAvail = availJkt.body.vehicles.find((v: any) => v.id === evVeh.id);
+          expect(evAvail.ganjil_genap.status).toBe('EXEMPT_EV');
+        }
+        // Non-Jakarta destination -> NOT_RESTRICTED
+        const availCkr = await request(testApp)
+          .get(`/api/availability?start_time=${encodeURIComponent(jktStart)}&end_time=${encodeURIComponent(jktEnd)}&destination=${encodeURIComponent('Samsung SEIN-P Cikarang')}`)
+          .set('Authorization', `Bearer ${fmToken}`);
+        expect(availCkr.body.vehicles[0].ganjil_genap.isRestrictedWindow).toBe(false);
+
+        // -------------------------------------------------------------------
+        // 2. Compliance & Preventive Maintenance Watchdog + Daily Pre-Trip Check
+        // -------------------------------------------------------------------
+        const in5Days = new Date(Date.now() + 5 * 86400_000).toISOString().slice(0, 10);
+        const past3Days = new Date(Date.now() - 3 * 86400_000).toISOString().slice(0, 10);
+        const patchVehComp = await request(testApp)
+          .patch(`/api/vehicles/${gasVeh.id}`)
+          .set('Authorization', `Bearer ${fmToken}`)
+          .send({
+            stnk_expiry_date: in5Days,
+            current_odometer: 19850,
+            last_service_odometer: 10000,
+            service_interval_km: 10000,
+          });
+        expect(patchVehComp.status).toBe(200);
+
+        const patchDrvSim = await request(testApp)
+          .patch(`/api/drivers/${drvProfileId}`)
+          .set('Authorization', `Bearer ${fmToken}`)
+          .send({ sim_type: 'SIM A', sim_expiry_date: past3Days });
+        expect(patchDrvSim.status).toBe(200);
+
+        const watchdogRes = await request(testApp)
+          .get('/api/compliance/watchdog')
+          .set('Authorization', `Bearer ${fmToken}`);
+        expect(watchdogRes.status).toBe(200);
+        const alertCats = watchdogRes.body.alerts.map((a: any) => a.category);
+        expect(alertCats).toContain('STNK');
+        expect(alertCats).toContain('SERVICE_KM');
+        expect(alertCats).toContain('SIM');
+        expect(watchdogRes.body.summary.expired).toBeGreaterThanOrEqual(1);
+
+        // Renew driver SIM so driver is legally eligible for dispatch in subsequent steps
+        await request(testApp)
+          .patch(`/api/drivers/${drvProfileId}`)
+          .set('Authorization', `Bearer ${fmToken}`)
+          .send({ sim_type: 'SIM A', sim_expiry_date: '2028-12-31' });
+
+        // Driver submits 15-second Daily Pre-Trip Check with an AC issue flagged
+        const pretripRes = await request(testApp)
+          .post('/api/driver/pretrip-check')
+          .set('Authorization', `Bearer ${drvToken}`)
+          .send({
+            vehicle_id: gasVeh.id,
+            tires_ok: true,
+            lights_ok: true,
+            brakes_ok: true,
+            ac_clean_ok: false,
+            etoll_ready: true,
+            notes: 'AC blower weak in rear row',
+            issue_photo_data_url: validJpg,
+            issue_photo_filename: 'ac-check.jpg',
+          });
+        expect(pretripRes.status).toBe(201);
+        expect(pretripRes.body.check.overall_status).toBe('ISSUE_FLAGGED');
+
+        const todayCheckRes = await request(testApp)
+          .get('/api/driver/pretrip-check/today')
+          .set('Authorization', `Bearer ${drvToken}`);
+        expect(todayCheckRes.status).toBe(200);
+        expect(todayCheckRes.body.check.id).toBe(pretripRes.body.check.id);
+
+        // -------------------------------------------------------------------
+        // 3. Per-Car e-Toll Tracking + Fuel Efficiency + Monthly Dept Cost Allocation CSV
+        // -------------------------------------------------------------------
+        const etollTopup = await request(testApp)
+          .post(`/api/vehicles/${gasVeh.id}/etoll`)
+          .set('Authorization', `Bearer ${fmToken}`)
+          .send({ tx_type: 'TOPUP', amount: 200000, etoll_card_number: '6032-9911-0001', notes: 'Initial e-Toll top-up' });
+        expect(etollTopup.status).toBe(201);
+        expect(etollTopup.body.etoll_balance).toBe(200000);
+
+        const etollUse = await request(testApp)
+          .post(`/api/vehicles/${gasVeh.id}/etoll`)
+          .set('Authorization', `Bearer ${drvToken}`)
+          .send({ tx_type: 'TOLL_USAGE', amount: 45000, notes: 'Tol Cikampek MBZ' });
+        expect(etollUse.status).toBe(201);
+        expect(etollUse.body.etoll_balance).toBe(155000);
+
+        const etollGet = await request(testApp)
+          .get(`/api/vehicles/${gasVeh.id}/etoll`)
+          .set('Authorization', `Bearer ${fmToken}`);
+        expect(etollGet.status).toBe(200);
+        expect(etollGet.body.transactions.length).toBe(2);
+
+        // Create, approve, start, and complete a trip (50 km driven) + log heavy fuel (15L -> 3.33 km/L -> LOW_EFFICIENCY!)
+        const curMonth = new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 7);
+        const tStart = new Date(Date.now() + 60 * 60_000).toISOString();
+        const tEnd = new Date(Date.now() + 3 * 60 * 60_000).toISOString();
+        const tripCreate = await request(testApp)
+          .post('/api/trips')
+          .set('Authorization', `Bearer ${empToken}`)
+          .send({
+            vehicle_id: gasVeh.id,
+            origin: 'Samsung SEIN-P Factory',
+            destination: 'Plaza Indonesia Jakarta',
+            purpose: 'Executive Meeting',
+            passenger_count: 1,
+            passenger_nickname: 'Alex',
+            start_time: tStart,
+            end_time: tEnd,
+          });
+        expect(tripCreate.status).toBe(201);
+        const tripId = tripCreate.body.tripId;
+
+        await request(testApp)
+          .post(`/api/trips/${tripId}/decision`)
+          .set('Authorization', `Bearer ${fmToken}`)
+          .send({ decision: 'APPROVED', vehicle_id: gasVeh.id, driver_id: drvProfileId });
+        await request(testApp)
+          .post(`/api/trips/${tripId}/decision`)
+          .set('Authorization', `Bearer ${hwsToken}`)
+          .send({ decision: 'APPROVED' });
+
+        await request(testApp)
+          .post(`/api/driver/trips/${tripId}/start`)
+          .set('Authorization', `Bearer ${drvToken}`)
+          .send({ start_odometer: 19850, start_odometer_photo_url: validJpg });
+
+        // -------------------------------------------------------------------
+        // 5a. Emergency SOS Incident during active trip
+        // -------------------------------------------------------------------
+        const sosCreate = await request(testApp)
+          .post('/api/driver/sos')
+          .set('Authorization', `Bearer ${drvToken}`)
+          .send({
+            incident_type: 'FLAT_TIRE',
+            description: 'Rear left tire punctured at KM 24 Tol Cikampek',
+            vehicle_id: gasVeh.id,
+            trip_request_id: tripId,
+            latitude: -6.265,
+            longitude: 107.095,
+            photo_data_url: validJpg,
+            photo_filename: 'flat-tire.jpg',
+          });
+        expect(sosCreate.status).toBe(201);
+        const sosId = sosCreate.body.incident.id;
+        expect(sosCreate.body.incident.status).toBe('OPEN');
+
+        const sosAck = await request(testApp)
+          .patch(`/api/sos-incidents/${sosId}`)
+          .set('Authorization', `Bearer ${fmToken}`)
+          .send({ status: 'ACKNOWLEDGED', resolution_notes: 'Backup car dispatched' });
+        expect(sosAck.status).toBe(200);
+        expect(sosAck.body.incident.status).toBe('ACKNOWLEDGED');
+
+        const sosRes = await request(testApp)
+          .patch(`/api/sos-incidents/${sosId}`)
+          .set('Authorization', `Bearer ${fmToken}`)
+          .send({ status: 'RESOLVED', resolution_notes: 'Tire replaced safely' });
+        expect(sosRes.status).toBe(200);
+        expect(sosRes.body.incident.status).toBe('RESOLVED');
+
+        // Complete the trip (+50 km)
+        const completeRes = await request(testApp)
+          .post(`/api/driver/trips/${tripId}/complete`)
+          .set('Authorization', `Bearer ${drvToken}`)
+          .send({ end_odometer: 19900, end_odometer_photo_url: validJpg, parking_spot: 'Main Pool' });
+        expect(completeRes.status).toBe(200);
+
+        // Log 30L fuel so even including any seeded monthly km (~85 + 50 = 135km), km/L (< 7.0) flags LOW_EFFICIENCY
+        const fuelLog = await request(testApp)
+          .post('/api/fuel')
+          .set('Authorization', `Bearer ${fmToken}`)
+          .send({
+            vehicle_id: gasVeh.id,
+            litres: 30,
+            cost: 420000,
+            odometer_km: 19900,
+            date_time: new Date().toISOString(),
+          });
+        expect(fuelLog.status).toBe(201);
+
+        const costEffRes = await request(testApp)
+          .get(`/api/analytics/cost-efficiency?month=${curMonth}`)
+          .set('Authorization', `Bearer ${fmToken}`);
+        expect(costEffRes.status).toBe(200);
+        const gasEff = costEffRes.body.vehicle_efficiency.find((v: any) => v.vehicle_id === gasVeh.id);
+        expect(gasEff.total_km).toBeGreaterThanOrEqual(50);
+        expect(gasEff.efficiency_status).toBe('LOW_EFFICIENCY');
+        expect(costEffRes.body.flagged_vehicles.length).toBeGreaterThanOrEqual(1);
+
+        const costCsv = await request(testApp)
+          .get(`/api/analytics/cost-allocation.csv?month=${curMonth}`)
+          .set('Authorization', `Bearer ${fmToken}`);
+        expect(costCsv.status).toBe(200);
+        expect(costCsv.text).toContain('Department');
+        expect(costCsv.text).toContain('Total Operational Funds (IDR)');
+
+        // -------------------------------------------------------------------
+        // 4. Driver Duty, Fatigue & Monthly Overtime CSV
+        // -------------------------------------------------------------------
+        const dutyRes = await request(testApp)
+          .get(`/api/analytics/driver-duty?month=${curMonth}`)
+          .set('Authorization', `Bearer ${fmToken}`);
+        expect(dutyRes.status).toBe(200);
+        const drvDuty = dutyRes.body.drivers.find((d: any) => d.driver_profile_id === drvProfileId);
+        expect(drvDuty.work_days).toBeGreaterThanOrEqual(1);
+
+        const otCsv = await request(testApp)
+          .get(`/api/analytics/driver-overtime.csv?month=${curMonth}`)
+          .set('Authorization', `Bearer ${fmToken}`);
+        expect(otCsv.status).toBe(200);
+        expect(otCsv.text).toContain('Overtime Hours');
+
+        // -------------------------------------------------------------------
+        // 5b. Post-Trip 1-Tap Passenger Rating
+        // -------------------------------------------------------------------
+        const rateRes = await request(testApp)
+          .post(`/api/trips/${tripId}/rating`)
+          .set('Authorization', `Bearer ${empToken}`)
+          .send({ stars: 4, tags: ['On-Time', 'AC Issue'], comment: 'Driver punctual, rear AC needs check' });
+        expect(rateRes.status).toBe(201);
+        expect(rateRes.body.rating.car_issue_flagged).toBe(true);
+
+        // Duplicate rating rejected with 409
+        const dupRate = await request(testApp)
+          .post(`/api/trips/${tripId}/rating`)
+          .set('Authorization', `Bearer ${empToken}`)
+          .send({ stars: 5 });
+        expect(dupRate.status).toBe(409);
+
+        const ratingsSum = await request(testApp)
+          .get('/api/ratings/summary')
+          .set('Authorization', `Bearer ${fmToken}`);
+        expect(ratingsSum.status).toBe(200);
+        expect(ratingsSum.body.recent.length).toBeGreaterThanOrEqual(1);
+
+        // Verify all frontend hooks exist in src/App.tsx
+        const fs = await import('fs');
+        const path = await import('path');
+        const appTsx = fs.readFileSync(path.resolve(__dirname, '../src/App.tsx'), 'utf-8');
+        expect(appTsx).toContain('id="dispatch-ganjil-genap-banner"');
+        expect(appTsx).toContain('id="dispatch-driver-duty-badge"');
+        expect(appTsx).toContain('id="compliance-watchdog-banner"');
+        expect(appTsx).toContain('id="modal-driver-pretrip-check"');
+        expect(appTsx).toContain('id="modal-driver-sos"');
+        expect(appTsx).toContain('id="admin-sos-alert-banner"');
+        expect(appTsx).toContain('id="modal-vehicle-etoll"');
+        expect(appTsx).toContain('id="analytics-enterprise-suite"');
+        expect(appTsx).toContain('id="passenger-rate-trip-card"');
+        expect(appTsx).toContain('id="modal-passenger-rate-trip"');
+      }, 30000);
+    });
   });
 });
+
 
 
 

@@ -73,6 +73,7 @@ import {
 import { LanguageSwitcher } from './components/LanguageSwitcher';
 import { DisplayModeToggle } from './components/DisplayModeToggle';
 import { useAppLanguage, startDomTranslationObserver, translateDomTree, translateNotificationText, type SupportedLang } from './utils/i18n';
+import { evaluateGanjilGenap } from './utils/ganjilGenap';
 import { SamsungBusLogo } from './components/SamsungBusLogo';
 import { CompanyCarIcon } from './components/CompanyCarIcon';
 import { RouteFields } from './components/RouteFields';
@@ -897,6 +898,51 @@ export function App() {
     loading: boolean;
   } | null>(null);
   const [confirmStopLoadingId, setConfirmStopLoadingId] = useState<number | null>(null);
+  const [complianceWatchdog, setComplianceWatchdog] = useState<{ alerts: any[]; summary: any; recent_pretrip_checks: any[] } | null>(null);
+  const [watchdogExpanded, setWatchdogExpanded] = useState<boolean>(false);
+  const [todayPretripCheck, setTodayPretripCheck] = useState<any | null>(null);
+  const [pretripModal, setPretripModal] = useState<{
+    vehicle_id: number;
+    tires_ok: boolean;
+    lights_ok: boolean;
+    brakes_ok: boolean;
+    ac_clean_ok: boolean;
+    etoll_ready: boolean;
+    notes: string;
+    photo_data_url: string;
+    photo_filename: string;
+    loading: boolean;
+  } | null>(null);
+  const [sosIncidents, setSosIncidents] = useState<any[]>([]);
+  const [sosModal, setSosModal] = useState<{
+    incident_type: string;
+    description: string;
+    vehicle_id: number | null;
+    trip_request_id: number | null;
+    photo_data_url: string;
+    photo_filename: string;
+    loading: boolean;
+  } | null>(null);
+  const [etollModal, setEtollModal] = useState<{
+    vehicle: any;
+    transactions: any[];
+    tx_type: 'TOPUP' | 'TOLL_USAGE' | 'ADJUSTMENT';
+    amount: string;
+    etoll_card_number: string;
+    notes: string;
+    loading: boolean;
+  } | null>(null);
+  const [analyticsMonth, setAnalyticsMonth] = useState<string>(() => new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 7));
+  const [costEfficiencyData, setCostEfficiencyData] = useState<any | null>(null);
+  const [driverDutyData, setDriverDutyData] = useState<any | null>(null);
+  const [ratingsSummary, setRatingsSummary] = useState<any | null>(null);
+  const [rateTripModal, setRateTripModal] = useState<{
+    trip: any;
+    stars: number;
+    tags: string[];
+    comment: string;
+    loading: boolean;
+  } | null>(null);
   const [adminExpenseViewTab, setAdminExpenseViewTab] = useState<'OPERATIONAL_FUNDS' | 'TOPUPS' | 'HOME_LOCATIONS' | 'STANDBY' | 'REPORT_SIGNOFF' | 'REPORT'>('OPERATIONAL_FUNDS');
   const [showAdminManualExpenseForm, setShowAdminManualExpenseForm] = useState<boolean>(false);
   const [adminMapExpanded, setAdminMapExpanded] = useState<boolean>(false);
@@ -1212,6 +1258,30 @@ export function App() {
           .catch(() => {});
         apiRequest('/api/operational-funds/topup-requests')
           .then((res) => setOperationalTopupRequests(res?.requests || []))
+          .catch(() => {});
+        apiRequest('/api/sos-incidents')
+          .then((res) => setSosIncidents(res?.incidents || []))
+          .catch(() => {});
+      }
+
+      if (['ADM', 'FM', 'HWS'].includes(currentUser.role)) {
+        apiRequest('/api/compliance/watchdog')
+          .then((res) => setComplianceWatchdog(res || null))
+          .catch(() => {});
+        apiRequest(`/api/analytics/cost-efficiency?month=${encodeURIComponent(analyticsMonth)}`)
+          .then((res) => setCostEfficiencyData(res || null))
+          .catch(() => {});
+        apiRequest(`/api/analytics/driver-duty?month=${encodeURIComponent(analyticsMonth)}`)
+          .then((res) => setDriverDutyData(res || null))
+          .catch(() => {});
+        apiRequest('/api/ratings/summary')
+          .then((res) => setRatingsSummary(res || null))
+          .catch(() => {});
+      }
+
+      if (currentUser.role === 'DRV') {
+        apiRequest('/api/driver/pretrip-check/today')
+          .then((res) => setTodayPretripCheck(res?.check || null))
           .catch(() => {});
       }
 
@@ -1776,7 +1846,7 @@ export function App() {
     }
     let cancelled = false;
     setDispatchAvailabilityLoading(true);
-    const qs = `start_time=${encodeURIComponent(dispatchModalTrip.start_time)}&end_time=${encodeURIComponent(dispatchModalTrip.end_time)}&exclude_trip_id=${encodeURIComponent(String(dispatchModalTrip.id))}`;
+    const qs = `start_time=${encodeURIComponent(dispatchModalTrip.start_time)}&end_time=${encodeURIComponent(dispatchModalTrip.end_time)}&exclude_trip_id=${encodeURIComponent(String(dispatchModalTrip.id))}&destination=${encodeURIComponent(String(dispatchModalTrip.destination || ''))}`;
     apiRequest(`/api/availability?${qs}`)
       .then((res) => {
         if (cancelled) return;
@@ -2975,6 +3045,22 @@ export function App() {
               return;
             }
 
+            if (payload.type === 'SOS_ALERT' || payload.type === 'SOS_UPDATED') {
+              if (payload.type === 'SOS_ALERT') {
+                playNotificationChime();
+                const inc = payload.data?.incident;
+                triggerSystemNotification('Emergency SOS Alert', {
+                  body: inc ? `${inc.incident_type} — ${inc.driver_name || 'Driver'} (${inc.registration_plate || 'Fleet'})` : 'Driver reported an emergency.',
+                });
+              }
+              apiRequest('/api/sos-incidents')
+                .then((sr) => {
+                  if (Array.isArray(sr?.incidents)) setSosIncidents(sr.incidents);
+                })
+                .catch(() => {});
+              return;
+            }
+
             if (
               [
                 'TRIP_APPROVED',
@@ -4127,6 +4213,13 @@ export function App() {
           standby_reason: editingVehicle.standby_reason || null,
           last_parking_spot: editingVehicle.last_parking_spot,
           default_driver_id: editingVehicle.default_driver_id ? Number(editingVehicle.default_driver_id) : null,
+          stnk_expiry_date: editingVehicle.stnk_expiry_date || null,
+          stnk_5yr_expiry_date: editingVehicle.stnk_5yr_expiry_date || null,
+          insurance_expiry_date: editingVehicle.insurance_expiry_date || null,
+          last_service_odometer: editingVehicle.last_service_odometer !== undefined && editingVehicle.last_service_odometer !== '' ? Number(editingVehicle.last_service_odometer) : 0,
+          service_interval_km: editingVehicle.service_interval_km !== undefined && editingVehicle.service_interval_km !== '' ? Number(editingVehicle.service_interval_km) : 10000,
+          etoll_card_number: editingVehicle.etoll_card_number || null,
+          etoll_balance: editingVehicle.etoll_balance !== undefined && editingVehicle.etoll_balance !== '' ? Number(editingVehicle.etoll_balance) : 0,
         }),
       });
       setEditingVehicle(null);
@@ -5342,6 +5435,66 @@ export function App() {
                   Once assigned, this car keeps this dedicated driver unless changed by Admin.
                 </p>
               </div>
+              <div style={{ paddingTop: '8px', borderTop: '1px solid var(--color-divider)', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                <div>
+                  <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '3px' }}>STNK Expiry (1-Yr)</label>
+                  <input
+                    type="date"
+                    className="gf-input"
+                    value={(editingVehicle.stnk_expiry_date || '').slice(0, 10)}
+                    onChange={(e) => setEditingVehicle({ ...editingVehicle, stnk_expiry_date: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '3px' }}>STNK 5-Yr Plate Expiry</label>
+                  <input
+                    type="date"
+                    className="gf-input"
+                    value={(editingVehicle.stnk_5yr_expiry_date || '').slice(0, 10)}
+                    onChange={(e) => setEditingVehicle({ ...editingVehicle, stnk_5yr_expiry_date: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '3px' }}>Insurance Expiry</label>
+                  <input
+                    type="date"
+                    className="gf-input"
+                    value={(editingVehicle.insurance_expiry_date || '').slice(0, 10)}
+                    onChange={(e) => setEditingVehicle({ ...editingVehicle, insurance_expiry_date: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '3px' }}>Last Service Odo (km)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    className="gf-input"
+                    value={editingVehicle.last_service_odometer ?? 0}
+                    onChange={(e) => setEditingVehicle({ ...editingVehicle, last_service_odometer: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '3px' }}>Service Interval (km)</label>
+                  <input
+                    type="number"
+                    min={1000}
+                    step={1000}
+                    className="gf-input"
+                    value={editingVehicle.service_interval_km ?? 10000}
+                    onChange={(e) => setEditingVehicle({ ...editingVehicle, service_interval_km: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '3px' }}>{t('e-Toll Card')} #</label>
+                  <input
+                    type="text"
+                    className="gf-input"
+                    placeholder="e.g. 6032-xxxx-1234"
+                    value={editingVehicle.etoll_card_number || ''}
+                    onChange={(e) => setEditingVehicle({ ...editingVehicle, etoll_card_number: e.target.value })}
+                  />
+                </div>
+              </div>
               <div style={{ display: 'flex', gap: '10px', marginTop: '8px' }}>
                 <button type="button" className="gf-btn gf-btn-secondary" style={{ flex: 1 }} onClick={() => setEditingVehicle(null)}>
                   Cancel
@@ -5848,9 +6001,67 @@ export function App() {
                 null;
 
               const noAvailableOption = !dispatchAvailabilityLoading && !fixedVehicle;
+              const selectedVehicleGg = fixedVehicle
+                ? evaluateGanjilGenap({
+                    destination: dispatchModalTrip?.destination,
+                    startTime: dispatchModalTrip?.start_time,
+                    endTime: dispatchModalTrip?.end_time,
+                    registrationPlate: fixedVehicle.registration_plate,
+                    energyType: fixedVehicle.energy_type,
+                  })
+                : null;
+              const selectedDriverMeta = selectedPair?.driver
+                ? drivers.find((dr) => Number(dr.id) === Number(selectedPair.driver.id)) || selectedPair.driver
+                : null;
+              const selectedDutyHrs = Number(selectedDriverMeta?.today_duty_hours || selectedPair?.driver?.today_duty_hours || 0);
+              const selectedFatigue = String(selectedDriverMeta?.fatigue_level || selectedPair?.driver?.fatigue_level || 'NORMAL');
 
               return (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                  {/* Jakarta Ganjil-Genap Smart Dispatch Banner */}
+                  {selectedVehicleGg && selectedVehicleGg.isRestrictedWindow && (
+                    <div
+                      id="dispatch-ganjil-genap-banner"
+                      style={{
+                        padding: '8px 10px',
+                        borderRadius: '10px',
+                        fontSize: '11.5px',
+                        fontWeight: 700,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '2px',
+                        background:
+                          selectedVehicleGg.status === 'MISMATCH'
+                            ? '#fef2f2'
+                            : selectedVehicleGg.status === 'EXEMPT_EV'
+                            ? '#eff6ff'
+                            : '#f8fafc',
+                        border:
+                          selectedVehicleGg.status === 'MISMATCH'
+                            ? '1.5px solid #ef4444'
+                            : selectedVehicleGg.status === 'EXEMPT_EV'
+                            ? '1px solid #93c5fd'
+                            : '1px solid var(--color-border)',
+                        color:
+                          selectedVehicleGg.status === 'MISMATCH'
+                            ? '#b91c1c'
+                            : selectedVehicleGg.status === 'EXEMPT_EV'
+                            ? '#005bb5'
+                            : '#0f172a',
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                        <span>{t('Jakarta Ganjil-Genap Active')} ({selectedVehicleGg.dateParity})</span>
+                        <span style={{ fontSize: '10.5px', fontWeight: 800 }}>
+                          {t(selectedVehicleGg.shortLabel)}
+                        </span>
+                      </div>
+                      <span style={{ fontSize: '11px', fontWeight: 500, opacity: 0.92 }}>
+                        {selectedVehicleGg.detail}
+                      </span>
+                    </div>
+                  )}
+
                   {/* Step 1: Select Available Driver FIRST (Car follows automatically and is FIXED) */}
                   {hasDriverCarPairs ? (
                     <>
@@ -5859,20 +6070,54 @@ export function App() {
                           <label className="type-caption" htmlFor="dispatch-available-driver-select" style={{ fontWeight: 700, color: 'var(--color-text-primary)' }}>
                             {t('Assign Driver')}
                           </label>
-                          <span
-                            style={{
-                              fontSize: '11px',
-                              fontWeight: 700,
-                              color: '#258cfb',
-                              background: 'rgba(0, 114, 222, 0.12)',
-                              padding: '2px 8px',
-                              borderRadius: '99px',
-                            }}
-                          >
-                            {dispatchAvailabilityLoading
-                              ? t('Checking...')
-                              : `${availableDriverCarPairs.length} ${t('Available')}`}
-                          </span>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                            {selectedPair && (
+                              <span
+                                id="dispatch-driver-duty-badge"
+                                style={{
+                                  fontSize: '10.5px',
+                                  fontWeight: 700,
+                                  padding: '2px 7px',
+                                  borderRadius: '99px',
+                                  background:
+                                    selectedFatigue === 'HIGH'
+                                      ? '#fef2f2'
+                                      : selectedFatigue === 'WARNING'
+                                      ? '#fef3c7'
+                                      : 'var(--color-bg-subtle)',
+                                  color:
+                                    selectedFatigue === 'HIGH'
+                                      ? '#b91c1c'
+                                      : selectedFatigue === 'WARNING'
+                                      ? '#92400e'
+                                      : 'var(--color-text-secondary)',
+                                  border:
+                                    selectedFatigue === 'HIGH'
+                                      ? '1px solid #fca5a5'
+                                      : selectedFatigue === 'WARNING'
+                                      ? '1px solid #fcd34d'
+                                      : '1px solid var(--color-divider)',
+                                }}
+                              >
+                                {t('Duty Today')}: {selectedDutyHrs}h
+                                {selectedFatigue !== 'NORMAL' ? ` • ${t('High Fatigue')}` : ''}
+                              </span>
+                            )}
+                            <span
+                              style={{
+                                fontSize: '11px',
+                                fontWeight: 700,
+                                color: '#258cfb',
+                                background: 'rgba(0, 114, 222, 0.12)',
+                                padding: '2px 8px',
+                                borderRadius: '99px',
+                              }}
+                            >
+                              {dispatchAvailabilityLoading
+                                ? t('Checking...')
+                                : `${availableDriverCarPairs.length} ${t('Available')}`}
+                            </span>
+                          </div>
                         </div>
                         <select
                           id="dispatch-available-driver-select"
@@ -5890,11 +6135,24 @@ export function App() {
                             }
                           }}
                         >
-                          {availableDriverCarPairs.map(({ driver: d, vehicle: v }) => (
-                            <option key={d.id} value={String(d.id)}>
-                              {d.full_name} • {v.registration_plate} ({v.model})
-                            </option>
-                          ))}
+                          {availableDriverCarPairs.map(({ driver: d, vehicle: v }) => {
+                            const gg = evaluateGanjilGenap({
+                              destination: dispatchModalTrip?.destination,
+                              startTime: dispatchModalTrip?.start_time,
+                              endTime: dispatchModalTrip?.end_time,
+                              registrationPlate: v.registration_plate,
+                              energyType: v.energy_type,
+                            });
+                            const drvObj = drivers.find((dr) => Number(dr.id) === Number(d.id));
+                            const dHrs = Number(drvObj?.today_duty_hours || d.today_duty_hours || 0);
+                            const ggTag = gg.isRestrictedWindow ? ` [${gg.shortLabel}]` : '';
+                            const dutyTag = dHrs > 0 ? ` • ${dHrs}h` : '';
+                            return (
+                              <option key={d.id} value={String(d.id)}>
+                                {d.full_name}{dutyTag} • {v.registration_plate} ({v.model}){ggTag}
+                              </option>
+                            );
+                          })}
                         </select>
                       </div>
 
@@ -7896,6 +8154,506 @@ export function App() {
                   {resumeStopModal.loading ? t('Loading...') : t('Resume Trip')}
                 </button>
               </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Daily 15-Second Pre-Trip Check Modal */}
+      {pretripModal && (
+        <div
+          id="modal-driver-pretrip-check"
+          className="gf-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('Daily Pre-Trip Check')}
+        >
+          <div className="gf-modal-card" style={{ maxWidth: '430px', width: '94vw', maxHeight: '90vh', overflowY: 'auto' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+              <h3 className="type-title" style={{ margin: 0 }}>{t('Daily Pre-Trip Check')}</h3>
+              <button type="button" className="gf-btn gf-btn-ghost" style={{ minHeight: '32px', padding: '0 8px' }} onClick={() => setPretripModal(null)}>
+                {t('Cancel')}
+              </button>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (pretripModal.loading) return;
+                setPretripModal((p) => (p ? { ...p, loading: true } : null));
+                try {
+                  const res = await apiRequest('/api/driver/pretrip-check', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                      vehicle_id: pretripModal.vehicle_id || undefined,
+                      tires_ok: pretripModal.tires_ok,
+                      lights_ok: pretripModal.lights_ok,
+                      brakes_ok: pretripModal.brakes_ok,
+                      ac_clean_ok: pretripModal.ac_clean_ok,
+                      etoll_ready: pretripModal.etoll_ready,
+                      notes: pretripModal.notes.trim() || undefined,
+                      issue_photo_data_url: pretripModal.photo_data_url || undefined,
+                      issue_photo_filename: pretripModal.photo_filename || undefined,
+                    }),
+                  });
+                  setTodayPretripCheck(res?.check || null);
+                  setPretripModal(null);
+                  setStatusBanner({ type: 'success', text: t('Daily pre-trip check saved!') });
+                  await loadAllData(user);
+                } catch (err: any) {
+                  setPretripModal((p) => (p ? { ...p, loading: false } : null));
+                  setStatusBanner({ type: 'danger', text: err?.message || 'Failed to save pre-trip check' });
+                }
+              }}
+              style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}
+            >
+              {(
+                [
+                  ['tires_ok', 'Tires'],
+                  ['lights_ok', 'Lights'],
+                  ['brakes_ok', 'Brakes'],
+                  ['ac_clean_ok', 'AC & Cleanliness'],
+                  ['etoll_ready', 'e-Toll Card Ready'],
+                ] as const
+              ).map(([field, label]) => {
+                const ok = pretripModal[field];
+                return (
+                  <button
+                    key={field}
+                    type="button"
+                    onClick={() => setPretripModal((p) => (p ? { ...p, [field]: !p[field] } : null))}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      padding: '10px 12px',
+                      borderRadius: '10px',
+                      border: ok ? '1px solid rgba(0, 114, 222, 0.35)' : '1.5px solid #d97706',
+                      background: ok ? 'rgba(0, 114, 222, 0.06)' : '#fffbeb',
+                      color: 'var(--color-text-primary)',
+                      fontWeight: 700,
+                      fontSize: '13px',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <span>{t(label)}</span>
+                    <span style={{ fontSize: '11.5px', fontWeight: 800, color: ok ? '#0072de' : '#92400e' }}>
+                      {ok ? 'OK ✓' : t('Issue Flagged')}
+                    </span>
+                  </button>
+                );
+              })}
+
+              {!(pretripModal.tires_ok && pretripModal.lights_ok && pretripModal.brakes_ok && pretripModal.ac_clean_ok && pretripModal.etoll_ready) && (
+                <>
+                  <input
+                    type="text"
+                    className="gf-input"
+                    placeholder="Describe the issue (e.g. front tire low pressure)..."
+                    value={pretripModal.notes}
+                    onChange={(e) => setPretripModal((p) => (p ? { ...p, notes: e.target.value } : null))}
+                  />
+                  <div>
+                    <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
+                      Issue Photo (Optional)
+                    </label>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      className="gf-input"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        try {
+                          const dataUrl = await compressImageFileToDataUrl(file, 1024, 0.72);
+                          setPretripModal((p) => (p ? { ...p, photo_data_url: dataUrl, photo_filename: file.name } : null));
+                        } catch {}
+                      }}
+                    />
+                  </div>
+                </>
+              )}
+
+              <button id="btn-submit-pretrip-check" type="submit" className="gf-btn gf-btn-primary" disabled={pretripModal.loading}>
+                {pretripModal.loading ? t('Loading...') : t('All OK — Pass')}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Emergency SOS / Breakdown Report Modal */}
+      {sosModal && (
+        <div
+          id="modal-driver-sos"
+          className="gf-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('Report Breakdown / SOS')}
+        >
+          <div className="gf-modal-card" style={{ maxWidth: '440px', width: '94vw', maxHeight: '90vh', overflowY: 'auto', borderTop: '4px solid #b91c1c' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#b91c1c' }}>
+                <AlertTriangle size={18} />
+                <h3 className="type-title" style={{ margin: 0, color: '#b91c1c' }}>{t('Report Breakdown / SOS')}</h3>
+              </div>
+              <button type="button" className="gf-btn gf-btn-ghost" style={{ minHeight: '32px', padding: '0 8px' }} onClick={() => setSosModal(null)}>
+                {t('Cancel')}
+              </button>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (sosModal.loading) return;
+                setSosModal((p) => (p ? { ...p, loading: true } : null));
+                try {
+                  const gps = await getCurrentGpsCoordsQuick();
+                  await apiRequest('/api/driver/sos', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                      incident_type: sosModal.incident_type,
+                      description: sosModal.description.trim() || undefined,
+                      vehicle_id: sosModal.vehicle_id || undefined,
+                      trip_request_id: sosModal.trip_request_id || undefined,
+                      latitude: gps?.lat ?? myCoords?.lat ?? undefined,
+                      longitude: gps?.lon ?? myCoords?.lon ?? undefined,
+                      photo_data_url: sosModal.photo_data_url || undefined,
+                      photo_filename: sosModal.photo_filename || undefined,
+                    }),
+                  });
+                  setSosModal(null);
+                  setStatusBanner({ type: 'warning', text: t('Emergency alert sent to Fleet Manager & Head of WS!') });
+                  await loadAllData(user);
+                } catch (err: any) {
+                  setSosModal((p) => (p ? { ...p, loading: false } : null));
+                  setStatusBanner({ type: 'danger', text: err?.message || 'Failed to send SOS alert' });
+                }
+              }}
+              style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}
+            >
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '6px' }}>
+                {(
+                  [
+                    ['FLAT_TIRE', 'Flat Tire'],
+                    ['BREAKDOWN', 'Engine Breakdown'],
+                    ['BATTERY_LOW', 'EV Battery Low'],
+                    ['ACCIDENT', 'Accident'],
+                    ['MEDICAL', 'Medical'],
+                    ['OTHER', 'Other Urgent'],
+                  ] as const
+                ).map(([code, label]) => {
+                  const active = sosModal.incident_type === code;
+                  return (
+                    <button
+                      key={code}
+                      type="button"
+                      className="pressable"
+                      onClick={() => setSosModal((p) => (p ? { ...p, incident_type: code } : null))}
+                      style={{
+                        padding: '8px 10px',
+                        borderRadius: '8px',
+                        fontSize: '12px',
+                        fontWeight: 700,
+                        border: active ? '1.5px solid #b91c1c' : '1px solid var(--color-border)',
+                        background: active ? '#fef2f2' : 'var(--color-surface)',
+                        color: active ? '#b91c1c' : 'var(--color-text-primary)',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <textarea
+                className="gf-input"
+                rows={2}
+                placeholder="Location details or assistance needed (e.g. KM 28 Tol Cikampek, need backup car)..."
+                value={sosModal.description}
+                onChange={(e) => setSosModal((p) => (p ? { ...p, description: e.target.value } : null))}
+              />
+
+              <div>
+                <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
+                  Photo (Optional)
+                </label>
+                <input
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  className="gf-input"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    try {
+                      const dataUrl = await compressImageFileToDataUrl(file, 1024, 0.72);
+                      setSosModal((p) => (p ? { ...p, photo_data_url: dataUrl, photo_filename: file.name } : null));
+                    } catch {}
+                  }}
+                />
+              </div>
+
+              <button
+                id="btn-submit-driver-sos"
+                type="submit"
+                className="gf-btn pressable"
+                style={{ background: '#b91c1c', color: '#ffffff', fontWeight: 800 }}
+                disabled={sosModal.loading}
+              >
+                {sosModal.loading ? t('Loading...') : t('Emergency SOS')}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Per-Car e-Toll Card Balance & Ledger Modal */}
+      {etollModal && (
+        <div
+          id="modal-vehicle-etoll"
+          className="gf-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('Update e-Toll')}
+        >
+          <div className="gf-modal-card" style={{ maxWidth: '460px', width: '94vw', maxHeight: '90vh', overflowY: 'auto' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+              <div>
+                <h3 className="type-title" style={{ margin: 0 }}>{t('e-Toll Card')} — {etollModal.vehicle.registration_plate}</h3>
+                <div className="type-caption">
+                  {t('e-Toll Balance')}: <strong className="mono">{formatIdr(etollModal.vehicle.etoll_balance || 0)}</strong>
+                </div>
+              </div>
+              <button type="button" className="gf-btn gf-btn-ghost" style={{ minHeight: '32px', padding: '0 8px' }} onClick={() => setEtollModal(null)}>
+                {t('Cancel')}
+              </button>
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (etollModal.loading) return;
+                const amt = Number(etollModal.amount);
+                if (!Number.isFinite(amt) || amt < 0) return;
+                setEtollModal((p) => (p ? { ...p, loading: true } : null));
+                try {
+                  await apiRequest(`/api/vehicles/${etollModal.vehicle.id}/etoll`, {
+                    method: 'POST',
+                    body: JSON.stringify({
+                      tx_type: etollModal.tx_type,
+                      amount: amt,
+                      etoll_card_number: etollModal.etoll_card_number.trim() || undefined,
+                      notes: etollModal.notes.trim() || undefined,
+                    }),
+                  });
+                  setEtollModal(null);
+                  setStatusBanner({ type: 'success', text: 'e-Toll card balance updated.' });
+                  await loadAllData(user);
+                } catch (err: any) {
+                  setEtollModal((p) => (p ? { ...p, loading: false } : null));
+                  setStatusBanner({ type: 'danger', text: err?.message || 'Failed to update e-Toll' });
+                }
+              }}
+              style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}
+            >
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px' }}>
+                {(
+                  [
+                    ['TOPUP', t('Top-Up e-Toll')],
+                    ['TOLL_USAGE', t('Log Toll Usage')],
+                    ['ADJUSTMENT', 'Set Balance'],
+                  ] as const
+                ).map(([type, label]) => (
+                  <button
+                    key={type}
+                    type="button"
+                    className="pressable"
+                    onClick={() => setEtollModal((p) => (p ? { ...p, tx_type: type } : null))}
+                    style={{
+                      padding: '7px 6px',
+                      borderRadius: '8px',
+                      fontSize: '11.5px',
+                      fontWeight: 700,
+                      border: etollModal.tx_type === type ? '1.5px solid #0072de' : '1px solid var(--color-border)',
+                      background: etollModal.tx_type === type ? 'rgba(0, 114, 222, 0.1)' : 'var(--color-surface)',
+                      color: etollModal.tx_type === type ? '#0072de' : 'var(--color-text-primary)',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <input
+                type="number"
+                className="gf-input"
+                required
+                min={0}
+                placeholder="Amount (Rp)"
+                value={etollModal.amount}
+                onChange={(e) => setEtollModal((p) => (p ? { ...p, amount: e.target.value } : null))}
+              />
+              <input
+                type="text"
+                className="gf-input"
+                placeholder="Card Number (Optional)"
+                value={etollModal.etoll_card_number}
+                onChange={(e) => setEtollModal((p) => (p ? { ...p, etoll_card_number: e.target.value } : null))}
+              />
+              <input
+                type="text"
+                className="gf-input"
+                placeholder="Note (e.g. Gerbang Tol Cikarang Barat)"
+                value={etollModal.notes}
+                onChange={(e) => setEtollModal((p) => (p ? { ...p, notes: e.target.value } : null))}
+              />
+              <button type="submit" className="gf-btn gf-btn-primary" disabled={etollModal.loading}>
+                {etollModal.loading ? t('Loading...') : t('Update e-Toll')}
+              </button>
+            </form>
+
+            {etollModal.transactions.length > 0 && (
+              <div style={{ marginTop: '12px', paddingTop: '10px', borderTop: '1px solid var(--color-divider)', display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                <div className="type-caption" style={{ fontWeight: 800 }}>Recent e-Toll History</div>
+                {etollModal.transactions.slice(0, 8).map((tx: any) => (
+                  <div key={tx.id} style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11.5px', padding: '5px 8px', borderRadius: '6px', background: 'var(--color-bg-subtle)' }}>
+                    <span>
+                      <strong>{tx.tx_type}</strong> {tx.notes ? `— ${tx.notes}` : ''}
+                    </span>
+                    <span className="mono" style={{ fontWeight: 700 }}>
+                      {tx.tx_type === 'TOLL_USAGE' ? '-' : '+'}{formatIdr(tx.amount)} → {formatIdr(tx.balance_after)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Post-Trip 1-Tap Passenger Rating Modal */}
+      {rateTripModal && (
+        <div
+          id="modal-passenger-rate-trip"
+          className="gf-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('Rate Your Trip')}
+        >
+          <div className="gf-modal-card" style={{ maxWidth: '430px', width: '94vw' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+              <div>
+                <h3 className="type-title" style={{ margin: 0 }}>{t('Rate Your Trip')}</h3>
+                <div className="type-caption">
+                  {rateTripModal.trip.assigned_driver_name || 'Driver'} • {rateTripModal.trip.registration_plate || ''}
+                </div>
+              </div>
+              <button type="button" className="gf-btn gf-btn-ghost" style={{ minHeight: '32px', padding: '0 8px' }} onClick={() => setRateTripModal(null)}>
+                {t('Cancel')}
+              </button>
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (rateTripModal.loading) return;
+                setRateTripModal((p) => (p ? { ...p, loading: true } : null));
+                try {
+                  await apiRequest(`/api/trips/${rateTripModal.trip.id}/rating`, {
+                    method: 'POST',
+                    body: JSON.stringify({
+                      stars: rateTripModal.stars,
+                      tags: rateTripModal.tags,
+                      comment: rateTripModal.comment.trim() || undefined,
+                    }),
+                  });
+                  setRateTripModal(null);
+                  setStatusBanner({ type: 'success', text: t('Thank you for your feedback!') });
+                  await loadAllData(user);
+                } catch (err: any) {
+                  setRateTripModal((p) => (p ? { ...p, loading: false } : null));
+                  setStatusBanner({ type: 'danger', text: err?.message || 'Failed to submit rating' });
+                }
+              }}
+              style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'center', gap: '10px', padding: '6px 0' }}>
+                {[1, 2, 3, 4, 5].map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    aria-label={`${n} stars`}
+                    onClick={() => setRateTripModal((p) => (p ? { ...p, stars: n } : null))}
+                    style={{
+                      background: 'transparent',
+                      border: 'none',
+                      cursor: 'pointer',
+                      padding: '4px',
+                      color: n <= rateTripModal.stars ? '#d97706' : 'var(--color-border)',
+                    }}
+                  >
+                    <Star size={28} fill={n <= rateTripModal.stars ? '#d97706' : 'none'} />
+                  </button>
+                ))}
+              </div>
+
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                {['On-Time', 'Safe Driving', 'Clean Car', 'AC Issue', 'Maintenance Needed'].map((tag) => {
+                  const selected = rateTripModal.tags.includes(tag);
+                  const isIssueTag = tag === 'AC Issue' || tag === 'Maintenance Needed';
+                  return (
+                    <button
+                      key={tag}
+                      type="button"
+                      className="pressable"
+                      onClick={() =>
+                        setRateTripModal((p) => {
+                          if (!p) return null;
+                          const next = p.tags.includes(tag) ? p.tags.filter((x) => x !== tag) : [...p.tags, tag];
+                          return { ...p, tags: next };
+                        })
+                      }
+                      style={{
+                        padding: '5px 10px',
+                        borderRadius: '9999px',
+                        fontSize: '11.5px',
+                        fontWeight: 700,
+                        border: selected
+                          ? isIssueTag
+                            ? '1.5px solid #d97706'
+                            : '1.5px solid #0072de'
+                          : '1px solid var(--color-border)',
+                        background: selected
+                          ? isIssueTag
+                            ? '#fef3c7'
+                            : 'rgba(0, 114, 222, 0.12)'
+                          : 'var(--color-bg-subtle)',
+                        color: selected
+                          ? isIssueTag
+                            ? '#92400e'
+                            : '#0072de'
+                          : 'var(--color-text-secondary)',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {t(tag)}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <input
+                type="text"
+                className="gf-input"
+                placeholder="Optional note for Fleet Manager..."
+                value={rateTripModal.comment}
+                onChange={(e) => setRateTripModal((p) => (p ? { ...p, comment: e.target.value } : null))}
+              />
+
+              <button id="btn-submit-trip-rating" type="submit" className="gf-btn gf-btn-primary" disabled={rateTripModal.loading}>
+                {rateTripModal.loading ? t('Loading...') : t('Submit Rating')}
+              </button>
             </form>
           </div>
         </div>
@@ -12313,6 +13071,116 @@ export function App() {
           groupCount={groupsList.length}
         >
           {isOffline && <ErrorState message="Connection required (WEB-03). Fleet mutations require active network connectivity." />}
+          {(() => {
+            const activeSosList = sosIncidents.filter((s) => s.status === 'OPEN' || s.status === 'ACKNOWLEDGED');
+            if (activeSosList.length === 0) return null;
+            return (
+              <div
+                id="admin-sos-alert-banner"
+                style={{
+                  background: '#fef2f2',
+                  border: '1.5px solid #dc2626',
+                  borderRadius: '12px',
+                  padding: '10px 12px',
+                  marginBottom: '10px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '8px',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#b91c1c', fontWeight: 800, fontSize: '13px' }}>
+                  <AlertTriangle size={16} />
+                  <span>{t('Active SOS Alert')} ({activeSosList.length})</span>
+                </div>
+                {activeSosList.map((inc) => (
+                  <div
+                    key={inc.id}
+                    style={{
+                      background: '#ffffff',
+                      border: '1px solid #fecaca',
+                      borderRadius: '8px',
+                      padding: '8px 10px',
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: '10px',
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0 }}>
+                      <div style={{ fontWeight: 800, fontSize: '12.5px', color: '#991b1b' }}>
+                        {String(inc.incident_type || 'SOS').replace(/_/g, ' ')} • {inc.driver_name || 'Driver'} {inc.registration_plate ? `(${inc.registration_plate})` : ''}
+                      </div>
+                      {inc.description && (
+                        <div style={{ fontSize: '11.5px', color: '#334155' }}>{inc.description}</div>
+                      )}
+                      <div style={{ fontSize: '11px', color: '#64748b', display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                        <span>Status: <strong>{inc.status}</strong></span>
+                        {inc.latitude && inc.longitude && (
+                          <a
+                            href={`https://maps.google.com/?q=${inc.latitude},${inc.longitude}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            style={{ color: '#0072de', fontWeight: 700, textDecoration: 'underline' }}
+                          >
+                            {t('Open GPS Pin')}
+                          </a>
+                        )}
+                        {inc.photo_data_url && (
+                          <button
+                            type="button"
+                            className="gf-btn gf-btn-ghost gf-btn-sm"
+                            style={{ minHeight: '22px', padding: '0 6px', fontSize: '11px' }}
+                            onClick={() =>
+                              setViewingReceiptModal({
+                                title: `SOS #${inc.id} — ${inc.driver_name || 'Driver'}`,
+                                url: inc.photo_data_url,
+                                filename: inc.photo_filename || 'sos.jpg',
+                              })
+                            }
+                          >
+                            <Camera size={11} /> Photo
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', gap: '6px', flexShrink: 0 }}>
+                      {inc.status === 'OPEN' && (
+                        <button
+                          type="button"
+                          className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                          style={{ minHeight: '30px', padding: '0 10px', fontSize: '11.5px' }}
+                          onClick={async () => {
+                            await apiRequest(`/api/sos-incidents/${inc.id}`, {
+                              method: 'PATCH',
+                              body: JSON.stringify({ status: 'ACKNOWLEDGED', resolution_notes: 'Fleet team responding' }),
+                            });
+                            await loadAllData(user);
+                          }}
+                        >
+                          {t('Acknowledge')}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                        style={{ minHeight: '30px', padding: '0 10px', fontSize: '11.5px' }}
+                        onClick={async () => {
+                          await apiRequest(`/api/sos-incidents/${inc.id}`, {
+                            method: 'PATCH',
+                            body: JSON.stringify({ status: 'RESOLVED', resolution_notes: 'Incident resolved & verified' }),
+                          });
+                          await loadAllData(user);
+                        }}
+                      >
+                        {t('Resolve')}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            );
+          })()}
           {adminModule === 'EXPENSE_APPROVALS' && renderExpenseApprovalCenter()}
           {showNotificationPromptBanner && (
             <div
@@ -13774,6 +14642,70 @@ export function App() {
                 )}
               </div>
 
+              {/* Compliance & Preventive Maintenance Watchdog (STNK, Insurance, SIM, 10k km Service) */}
+              {complianceWatchdog && (complianceWatchdog.alerts?.length > 0 || complianceWatchdog.recent_pretrip_checks?.some((c: any) => c.overall_status === 'ISSUE_FLAGGED')) && (
+                <div
+                  id="compliance-watchdog-banner"
+                  style={{
+                    background: Number(complianceWatchdog.summary?.expired || 0) > 0 ? '#fef2f2' : '#fffbeb',
+                    border: Number(complianceWatchdog.summary?.expired || 0) > 0 ? '1px solid #fca5a5' : '1px solid #fcd34d',
+                    borderRadius: '12px',
+                    padding: '10px 12px',
+                    marginBottom: '10px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '8px',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 800, fontSize: '12.5px', color: Number(complianceWatchdog.summary?.expired || 0) > 0 ? '#b91c1c' : '#92400e' }}>
+                      <ShieldCheck size={15} />
+                      <span>
+                        {t('Compliance & Service Watchdog')}: {complianceWatchdog.summary?.total || 0} alert(s)
+                        {Number(complianceWatchdog.summary?.expired || 0) > 0 ? ` (${complianceWatchdog.summary.expired} expired/overdue)` : ''}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="gf-btn gf-btn-ghost gf-btn-sm"
+                      style={{ minHeight: '26px', padding: '0 8px', fontSize: '11px' }}
+                      onClick={() => setWatchdogExpanded((v) => !v)}
+                    >
+                      {watchdogExpanded ? 'Hide' : 'Inspect'}
+                    </button>
+                  </div>
+                  {watchdogExpanded && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                      {(complianceWatchdog.alerts || []).map((al: any) => (
+                        <div
+                          key={al.id}
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: '8px',
+                            flexWrap: 'wrap',
+                            padding: '6px 9px',
+                            borderRadius: '8px',
+                            background: '#ffffff',
+                            border: '1px solid var(--color-divider)',
+                            fontSize: '11.5px',
+                          }}
+                        >
+                          <span>
+                            <strong>{al.entity_label}</strong> — {al.detail}
+                          </span>
+                          <StatusBadge
+                            label={al.severity === 'EXPIRED' ? 'EXPIRED' : al.severity === 'CRITICAL_7D' ? 'DUE < 7D' : 'DUE < 30D'}
+                            tone={al.severity === 'EXPIRED' ? 'red' : 'amber'}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {opsSubTab === 'VEHICLES' && (
                 <section className="gf-card-flat">
                   <h2 className="type-section" style={{ marginBottom: '10px' }}>Register New Vehicle</h2>
@@ -13970,6 +14902,38 @@ export function App() {
                                           </button>
                                         )
                                       )}
+                                      <button
+                                        id={`btn-vehicle-etoll-${v.id}`}
+                                        type="button"
+                                        className="gf-btn gf-btn-secondary gf-btn-sm"
+                                        style={{ minHeight: '32px', padding: '0 9px', fontSize: '11.5px' }}
+                                        onClick={async () => {
+                                          try {
+                                            const res = await apiRequest(`/api/vehicles/${v.id}/etoll`);
+                                            setEtollModal({
+                                              vehicle: res?.vehicle || v,
+                                              transactions: res?.transactions || [],
+                                              tx_type: 'TOPUP',
+                                              amount: '100000',
+                                              etoll_card_number: v.etoll_card_number || '',
+                                              notes: '',
+                                              loading: false,
+                                            });
+                                          } catch {
+                                            setEtollModal({
+                                              vehicle: v,
+                                              transactions: [],
+                                              tx_type: 'TOPUP',
+                                              amount: '100000',
+                                              etoll_card_number: v.etoll_card_number || '',
+                                              notes: '',
+                                              loading: false,
+                                            });
+                                          }
+                                        }}
+                                      >
+                                        e-Toll: {formatIdr(v.etoll_balance || 0)}
+                                      </button>
                                       <button type="button" className="gf-btn gf-btn-secondary" onClick={() => setEditingVehicle({ ...v })}>
                                         <Edit3 size={15} /> Edit
                                       </button>
@@ -15079,6 +16043,228 @@ export function App() {
                   )}
                 </div>
               </div>
+
+              {/* Enterprise Fleet Intelligence: Department Cost Allocation, Fuel/EV Efficiency, Driver Overtime & Ratings */}
+              <section id="analytics-enterprise-suite" className="gf-card-flat" style={{ marginBottom: '12px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                  <div>
+                    <h3 className="type-section" style={{ margin: 0, fontSize: '15px' }}>
+                      {t('Department Cost Allocation')} • {t('Fuel / EV Efficiency')} • {t('Driver Duty & Overtime')}
+                    </h3>
+                    <div className="type-caption">
+                      Monthly Finance & HR closing metrics ({analyticsMonth})
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                    <input
+                      type="month"
+                      className="gf-input"
+                      style={{ width: 'auto', minHeight: '32px', padding: '4px 8px', fontSize: '12px' }}
+                      value={analyticsMonth}
+                      onChange={async (e) => {
+                        const nextM = e.target.value;
+                        setAnalyticsMonth(nextM);
+                        try {
+                          const [ce, dd] = await Promise.all([
+                            apiRequest(`/api/analytics/cost-efficiency?month=${encodeURIComponent(nextM)}`),
+                            apiRequest(`/api/analytics/driver-duty?month=${encodeURIComponent(nextM)}`),
+                          ]);
+                          setCostEfficiencyData(ce || null);
+                          setDriverDutyData(dd || null);
+                        } catch {}
+                      }}
+                    />
+                    <button
+                      id="btn-download-dept-cost-csv"
+                      type="button"
+                      className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                      style={{ minHeight: '32px', padding: '0 10px', fontSize: '11.5px' }}
+                      onClick={async () => {
+                        try {
+                          const tok = getStoredToken();
+                          const resp = await fetch(`/api/analytics/cost-allocation.csv?month=${encodeURIComponent(analyticsMonth)}`, {
+                            headers: tok ? { Authorization: `Bearer ${tok}` } : {},
+                          });
+                          const blob = await resp.blob();
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement('a');
+                          a.href = url;
+                          a.download = `department-cost-allocation-${analyticsMonth}.csv`;
+                          a.click();
+                          URL.revokeObjectURL(url);
+                        } catch {}
+                      }}
+                    >
+                      <FileDown size={13} /> {t('Download Monthly CSV')}
+                    </button>
+                    <button
+                      id="btn-download-overtime-csv"
+                      type="button"
+                      className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                      style={{ minHeight: '32px', padding: '0 10px', fontSize: '11.5px' }}
+                      onClick={async () => {
+                        try {
+                          const tok = getStoredToken();
+                          const resp = await fetch(`/api/analytics/driver-overtime.csv?month=${encodeURIComponent(analyticsMonth)}`, {
+                            headers: tok ? { Authorization: `Bearer ${tok}` } : {},
+                          });
+                          const blob = await resp.blob();
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement('a');
+                          a.href = url;
+                          a.download = `driver-overtime-${analyticsMonth}.csv`;
+                          a.click();
+                          URL.revokeObjectURL(url);
+                        } catch {}
+                      }}
+                    >
+                      <FileDown size={13} /> {t('Download Overtime CSV')}
+                    </button>
+                  </div>
+                </div>
+
+                {/* 1. Monthly Department Cost Allocation */}
+                {costEfficiencyData?.department_allocation && (
+                  <div className="gf-table-wrap">
+                    <table className="gf-table">
+                      <thead>
+                        <tr>
+                          <th>Department</th>
+                          <th>Trips</th>
+                          <th>KM</th>
+                          <th>Parking</th>
+                          <th>Toll</th>
+                          <th>Gas / EV</th>
+                          <th>Total IDR</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {costEfficiencyData.department_allocation
+                          .filter((d: any) => d.trips_count > 0 || d.operational_funds_total > 0)
+                          .concat(
+                            costEfficiencyData.department_allocation.every((d: any) => d.trips_count === 0 && d.operational_funds_total === 0)
+                              ? costEfficiencyData.department_allocation.slice(0, 5)
+                              : []
+                          )
+                          .map((d: any) => (
+                            <tr key={d.department_id}>
+                              <td style={{ fontWeight: 700 }}>{d.department_name}</td>
+                              <td className="mono">{d.trips_count}</td>
+                              <td className="mono">{d.total_km} km</td>
+                              <td className="mono">{formatIdr(d.parking_total)}</td>
+                              <td className="mono">{formatIdr(d.toll_total)}</td>
+                              <td className="mono">{formatIdr(d.fuel_ev_total)}</td>
+                              <td className="mono" style={{ fontWeight: 800, color: '#0072de' }}>{formatIdr(d.operational_funds_total)}</td>
+                            </tr>
+                          ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {/* 2. Fuel / EV Efficiency Benchmark */}
+                {costEfficiencyData?.vehicle_efficiency && costEfficiencyData.vehicle_efficiency.length > 0 && (
+                  <div>
+                    <div className="type-caption" style={{ fontWeight: 800, marginBottom: '6px' }}>
+                      {t('Fuel / EV Efficiency')} ({costEfficiencyData.flagged_vehicles?.length || 0} flagged)
+                    </div>
+                    <div className="gf-table-wrap">
+                      <table className="gf-table">
+                        <thead>
+                          <tr>
+                            <th>Vehicle</th>
+                            <th>KM</th>
+                            <th>Efficiency</th>
+                            <th>Cost/km</th>
+                            <th>e-Toll</th>
+                            <th>Status</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {costEfficiencyData.vehicle_efficiency.map((ve: any) => (
+                            <tr key={ve.vehicle_id}>
+                              <td style={{ fontWeight: 700 }}>
+                                {ve.registration_plate} <span className="type-caption">({ve.model})</span>
+                              </td>
+                              <td className="mono">{ve.total_km} km</td>
+                              <td className="mono">{ve.km_per_unit != null ? `${ve.km_per_unit} ${ve.unit_label}` : '—'}</td>
+                              <td className="mono">{ve.cost_per_km != null ? formatIdr(ve.cost_per_km) : '—'}</td>
+                              <td className="mono">{formatIdr(ve.etoll_balance || 0)}</td>
+                              <td>
+                                <StatusBadge
+                                  label={ve.efficiency_status === 'LOW_EFFICIENCY' ? 'LOW EFFICIENCY' : ve.efficiency_status === 'NORMAL' ? 'NORMAL' : 'NO DATA'}
+                                  tone={ve.efficiency_status === 'LOW_EFFICIENCY' ? 'amber' : ve.efficiency_status === 'NORMAL' ? 'blue' : 'neutral'}
+                                />
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+
+                {/* 3. Driver Duty, Fatigue & Monthly Overtime */}
+                {driverDutyData?.drivers && driverDutyData.drivers.length > 0 && (
+                  <div>
+                    <div className="type-caption" style={{ fontWeight: 800, marginBottom: '6px' }}>
+                      {t('Driver Duty & Overtime')}
+                    </div>
+                    <div className="gf-table-wrap">
+                      <table className="gf-table">
+                        <thead>
+                          <tr>
+                            <th>Driver</th>
+                            <th>{t('Duty Today')}</th>
+                            <th>Work Days</th>
+                            <th>Total Hrs</th>
+                            <th>Overtime (&gt;9h)</th>
+                            <th>Meal Days</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {driverDutyData.drivers.map((dd: any) => (
+                            <tr key={dd.driver_profile_id}>
+                              <td style={{ fontWeight: 700 }}>{dd.driver_name}</td>
+                              <td className="mono">
+                                {dd.today_duty_hours}h{' '}
+                                {dd.fatigue_level !== 'NORMAL' && (
+                                  <StatusBadge label={t('High Fatigue')} tone={dd.fatigue_level === 'HIGH' ? 'red' : 'amber'} />
+                                )}
+                              </td>
+                              <td className="mono">{dd.work_days}d</td>
+                              <td className="mono">{dd.total_duty_hours}h</td>
+                              <td className="mono" style={{ fontWeight: 700, color: dd.overtime_hours > 0 ? '#92400e' : undefined }}>{dd.overtime_hours}h</td>
+                              <td className="mono">{dd.meal_allowance_days}d</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+
+                {/* 4. Passenger Trip Ratings Summary */}
+                {ratingsSummary?.recent && ratingsSummary.recent.length > 0 && (
+                  <div>
+                    <div className="type-caption" style={{ fontWeight: 800, marginBottom: '6px' }}>
+                      Recent Passenger Trip Ratings ({ratingsSummary.recent.length})
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                      {ratingsSummary.recent.slice(0, 5).map((rt: any) => (
+                        <div key={rt.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', padding: '6px 9px', borderRadius: '8px', background: 'var(--color-bg-subtle)', fontSize: '11.5px' }}>
+                          <span>
+                            <strong>{rt.stars}/5</strong> • {rt.driver_name || 'Driver'} ({rt.registration_plate || 'Fleet'})
+                            {Array.isArray(rt.tags) && rt.tags.length > 0 ? ` — ${rt.tags.join(', ')}` : ''}
+                            {rt.comment ? ` • "${rt.comment}"` : ''}
+                          </span>
+                          {rt.car_issue_flagged && <StatusBadge label="Car Issue" tone="amber" />}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </section>
 
               {/* Digital Summary Report Approvals (Weekly on Friday & End of Month) */}
               <section className="gf-card-flat" style={{ marginBottom: '12px', borderLeft: '4px solid #0072de' }}>
@@ -16282,6 +17468,109 @@ export function App() {
               <StatusBadge label={dedicatedCar.status} tone={dedicatedCar.status === 'Available' ? 'blue' : 'amber'} />
             </div>
           )}
+
+          {/* Daily Pre-Trip Check, e-Toll Balance & Emergency SOS Bar */}
+          <div
+            id="driver-pretrip-sos-bar"
+            style={{
+              display: 'grid',
+              gridTemplateColumns: dedicatedCar ? 'repeat(3, minmax(0, 1fr))' : 'repeat(2, minmax(0, 1fr))',
+              gap: '8px',
+            }}
+          >
+            <button
+              id="btn-driver-pretrip-check"
+              type="button"
+              className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+              style={{
+                minHeight: '36px',
+                padding: '4px 8px',
+                fontSize: '11.5px',
+                borderColor: todayPretripCheck ? '#0072de' : undefined,
+                color: todayPretripCheck ? '#0072de' : undefined,
+                background: todayPretripCheck ? 'rgba(0, 114, 222, 0.08)' : undefined,
+              }}
+              onClick={() =>
+                setPretripModal({
+                  vehicle_id: Number(dedicatedCar?.id || 0),
+                  tires_ok: true,
+                  lights_ok: true,
+                  brakes_ok: true,
+                  ac_clean_ok: true,
+                  etoll_ready: true,
+                  notes: '',
+                  photo_data_url: '',
+                  photo_filename: '',
+                  loading: false,
+                })
+              }
+            >
+              <CheckCircle2 size={13} /> {todayPretripCheck ? `${t('Pre-Trip Check Done')} ✓` : t('Daily Pre-Trip Check')}
+            </button>
+
+            {dedicatedCar && (
+              <button
+                id="btn-driver-etoll"
+                type="button"
+                className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                style={{ minHeight: '36px', padding: '4px 8px', fontSize: '11.5px' }}
+                onClick={async () => {
+                  try {
+                    const res = await apiRequest(`/api/vehicles/${dedicatedCar.id}/etoll`);
+                    setEtollModal({
+                      vehicle: res?.vehicle || dedicatedCar,
+                      transactions: res?.transactions || [],
+                      tx_type: 'TOLL_USAGE',
+                      amount: '',
+                      etoll_card_number: dedicatedCar.etoll_card_number || '',
+                      notes: '',
+                      loading: false,
+                    });
+                  } catch {
+                    setEtollModal({
+                      vehicle: dedicatedCar,
+                      transactions: [],
+                      tx_type: 'TOLL_USAGE',
+                      amount: '',
+                      etoll_card_number: dedicatedCar.etoll_card_number || '',
+                      notes: '',
+                      loading: false,
+                    });
+                  }
+                }}
+              >
+                e-Toll: {formatIdr(dedicatedCar.etoll_balance || 0)}
+              </button>
+            )}
+
+            <button
+              id="btn-driver-sos"
+              type="button"
+              className="gf-btn gf-btn-sm pressable"
+              style={{
+                minHeight: '36px',
+                padding: '4px 8px',
+                fontSize: '11.5px',
+                background: '#fef2f2',
+                border: '1px solid #fca5a5',
+                color: '#b91c1c',
+                fontWeight: 800,
+              }}
+              onClick={() =>
+                setSosModal({
+                  incident_type: 'BREAKDOWN',
+                  description: '',
+                  vehicle_id: dedicatedCar?.id ? Number(dedicatedCar.id) : null,
+                  trip_request_id: activeDriverDispatch ? Number(activeDriverDispatch.trip_request_id || activeDriverDispatch.id) : null,
+                  photo_data_url: '',
+                  photo_filename: '',
+                  loading: false,
+                })
+              }
+            >
+              <AlertTriangle size={13} /> {t('Emergency SOS')}
+            </button>
+          </div>
 
           {/* Today's Driving Summary */}
           {(() => {
@@ -19650,11 +20939,61 @@ export function App() {
         );
       })();
 
+      const unratedCompletedTrip = myHomeTrips.find(
+        (tr) => tr.status === 'COMPLETED' && !tr.user_rating && Number(tr.requester_id) === Number(user.id)
+      );
+      const rateTripCard = unratedCompletedTrip ? (
+        <div
+          id="passenger-rate-trip-card"
+          style={{
+            padding: '10px 12px',
+            borderRadius: 'var(--radius-card)',
+            background: 'var(--color-bg-subtle)',
+            border: '1px solid rgba(0, 114, 222, 0.28)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '10px',
+            flexWrap: 'wrap',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+            <Star size={18} style={{ color: '#d97706', flexShrink: 0 }} fill="#d97706" />
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontSize: '12.5px', fontWeight: 800, color: 'var(--color-text-primary)' }}>
+                {t('Rate Your Trip')}
+              </div>
+              <div className="type-caption" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {unratedCompletedTrip.destination} • {unratedCompletedTrip.assigned_driver_name || 'Driver'}
+              </div>
+            </div>
+          </div>
+          <button
+            id={`btn-rate-trip-${unratedCompletedTrip.id}`}
+            type="button"
+            className="gf-btn gf-btn-primary gf-btn-sm pressable"
+            style={{ minHeight: '30px', padding: '0 10px', fontSize: '11.5px', flexShrink: 0 }}
+            onClick={() =>
+              setRateTripModal({
+                trip: unratedCompletedTrip,
+                stars: 5,
+                tags: ['On-Time'],
+                comment: '',
+                loading: false,
+              })
+            }
+          >
+            {t('Rate Your Trip')}
+          </button>
+        </div>
+      ) : null;
+
       // PROTOTYPE SCREEN 1: GOJEK-STYLE SUPER-APP HOME (Reference: Screenshot_20261118_193720_Gojek.jpg)
       if (customerHomeMode === 'SUPER_APP') {
         return (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', width: '100%' }}>
             {feedbackBanner}
+            {rateTripCard}
 
             {/* 1. Gojek-Style Search Bar (Preserves id="home-where-to-btn") */}
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', width: '100%', boxSizing: 'border-box', padding: '0 2px' }}>

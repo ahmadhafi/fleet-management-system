@@ -11,6 +11,85 @@ import { checkDriverConflict, checkVehicleConflict } from './conflict.ts';
 import { createRateLimiter } from './rate-limit.ts';
 import { liveEvents, type LiveEvent } from './events.ts';
 import { searchIndonesianPois, reverseGeocodeIndonesianPoi } from './indonesian-pois.ts';
+import { evaluateGanjilGenap } from '../utils/ganjilGenap.ts';
+
+function computeDriverTodayDutyHours(
+  db: AppDatabase,
+  driverUserId: number,
+  driverProfileId: number
+): { today_duty_hours: number; fatigue_level: 'NORMAL' | 'WARNING' | 'HIGH'; active_since: string | null } {
+  const now = new Date();
+  // Use WIB (UTC+7) day start for Indonesian operations
+  const wibNow = new Date(now.getTime() + 7 * 60 * 60 * 1000);
+  const yyyy = wibNow.getUTCFullYear();
+  const mm = String(wibNow.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(wibNow.getUTCDate()).padStart(2, '0');
+  const dayStartIso = `${yyyy}-${mm}-${dd}T00:00:00+07:00`;
+  const dayStartMs = new Date(dayStartIso).getTime();
+
+  const rows = db
+    .prepare(
+      `SELECT tr.start_time, tr.end_time, tr.actual_start_time, tr.actual_end_time, tr.status, tr.commute_type
+       FROM trip_requests tr
+       LEFT JOIN assignments a ON a.trip_request_id = tr.id AND a.is_current = 1
+       WHERE (a.driver_profile_id = ? OR (tr.commute_type IS NOT NULL AND tr.requester_id = ?))
+         AND tr.status IN ('IN_PROGRESS', 'COMPLETED')
+         AND COALESCE(tr.actual_start_time, tr.start_time) >= ?`
+    )
+    .all(driverProfileId, driverUserId, new Date(dayStartMs - 12 * 3600_000).toISOString()) as Array<{
+    start_time: string;
+    end_time: string;
+    actual_start_time: string | null;
+    actual_end_time: string | null;
+    status: string;
+    commute_type: string | null;
+  }>;
+
+  let earliestStartMs: number | null = null;
+  let latestEndMs: number | null = null;
+  let hasActive = false;
+
+  for (const r of rows) {
+    const sMs = new Date(r.actual_start_time || r.start_time).getTime();
+    if (Number.isNaN(sMs) || sMs < dayStartMs) continue;
+    if (earliestStartMs === null || sMs < earliestStartMs) earliestStartMs = sMs;
+    if (r.status === 'IN_PROGRESS') {
+      hasActive = true;
+    } else {
+      const eMs = new Date(r.actual_end_time || r.end_time).getTime();
+      if (!Number.isNaN(eMs) && (latestEndMs === null || eMs > latestEndMs)) {
+        latestEndMs = eMs;
+      }
+    }
+  }
+
+  if (earliestStartMs === null) {
+    return { today_duty_hours: 0, fatigue_level: 'NORMAL', active_since: null };
+  }
+
+  const endRefMs = hasActive ? now.getTime() : Math.max(latestEndMs ?? earliestStartMs, earliestStartMs);
+  const hours = Math.max(0, Math.round(((endRefMs - earliestStartMs) / 3600_000) * 10) / 10);
+  const fatigue_level: 'NORMAL' | 'WARNING' | 'HIGH' = hours >= 12 ? 'HIGH' : hours >= 10 ? 'WARNING' : 'NORMAL';
+  return {
+    today_duty_hours: hours,
+    fatigue_level,
+    active_since: new Date(earliestStartMs).toISOString(),
+  };
+}
+
+function getDriverRatingSummary(
+  db: AppDatabase,
+  driverProfileId: number
+): { average_rating: number | null; rating_count: number } {
+  const row = db
+    .prepare('SELECT AVG(stars) as avg_stars, COUNT(*) as cnt FROM trip_ratings WHERE driver_profile_id = ?')
+    .get(driverProfileId) as { avg_stars: number | null; cnt: number } | undefined;
+  if (!row || !row.cnt) return { average_rating: null, rating_count: 0 };
+  return {
+    average_rating: Math.round(Number(row.avg_stars) * 10) / 10,
+    rating_count: Number(row.cnt),
+  };
+}
 
 export function fetchEnrichedTrip(db: AppDatabase, tripId: number): Record<string, unknown> | null {
   const baseSelect = `
@@ -1996,6 +2075,15 @@ export function createApp() {
       standby_reason,
       last_parking_spot,
       default_driver_id,
+      stnk_expiry_date,
+      stnk_5yr_expiry_date,
+      insurance_expiry_date,
+      kir_expiry_date,
+      last_service_odometer,
+      service_interval_km,
+      next_service_due_date,
+      etoll_card_number,
+      etoll_balance,
     } = req.body ?? {};
 
     const nextPlate = registration_plate !== undefined ? String(registration_plate).trim() : String(prev.registration_plate);
@@ -2046,6 +2134,22 @@ export function createApp() {
         ? null
         : String(prev.standby_reason);
 
+    const optStr = (val: unknown, fallback: unknown): string | null =>
+      val !== undefined ? (val === null || String(val).trim() === '' ? null : String(val).trim()) : (fallback ? String(fallback) : null);
+
+    const nextLastSvcOdo =
+      last_service_odometer !== undefined && last_service_odometer !== ''
+        ? Math.max(0, Number(last_service_odometer))
+        : Number(prev.last_service_odometer || 0);
+    const nextSvcInterval =
+      service_interval_km !== undefined && service_interval_km !== ''
+        ? Math.max(1000, Number(service_interval_km))
+        : Number(prev.service_interval_km || 10000);
+    const nextEtollBalance =
+      etoll_balance !== undefined && etoll_balance !== ''
+        ? Math.max(0, Number(etoll_balance))
+        : Number(prev.etoll_balance || 0);
+
     db.prepare(
       `UPDATE vehicles
        SET registration_plate = ?,
@@ -2061,6 +2165,15 @@ export function createApp() {
            standby_reason = ?,
            last_parking_spot = ?,
            default_driver_id = ?,
+           stnk_expiry_date = ?,
+           stnk_5yr_expiry_date = ?,
+           insurance_expiry_date = ?,
+           kir_expiry_date = ?,
+           last_service_odometer = ?,
+           service_interval_km = ?,
+           next_service_due_date = ?,
+           etoll_card_number = ?,
+           etoll_balance = ?,
            updated_at = datetime('now')
        WHERE id = ?`
     ).run(
@@ -2077,6 +2190,15 @@ export function createApp() {
       nextStandbyReason,
       last_parking_spot !== undefined ? (last_parking_spot === null ? null : String(last_parking_spot)) : (prev.last_parking_spot === null ? null : String(prev.last_parking_spot)),
       nextDefaultDriver,
+      optStr(stnk_expiry_date, prev.stnk_expiry_date),
+      optStr(stnk_5yr_expiry_date, prev.stnk_5yr_expiry_date),
+      optStr(insurance_expiry_date, prev.insurance_expiry_date),
+      optStr(kir_expiry_date, prev.kir_expiry_date),
+      nextLastSvcOdo,
+      nextSvcInterval,
+      optStr(next_service_due_date, prev.next_service_due_date),
+      optStr(etoll_card_number, prev.etoll_card_number),
+      nextEtollBalance,
       vehicleId
     );
 
@@ -2390,6 +2512,8 @@ export function createApp() {
           )
           .get(Number(d.id)) || null;
         const opSummary = getDriverOperationalSummary(db, Number(d.id));
+        const dutyInfo = computeDriverTodayDutyHours(db, Number(d.user_id), Number(d.id));
+        const ratingInfo = getDriverRatingSummary(db, Number(d.id));
         return {
           ...d,
           operational_funds_balance: opSummary.operational_funds_balance,
@@ -2407,8 +2531,14 @@ export function createApp() {
           standby_expense_used: standbyExpenseUsed,
           standby_expense_remaining: Math.max(0, standbyExpenseLimit - standbyExpenseUsed),
           pending_standby_request: pendingStandbyRequest,
+          today_duty_hours: dutyInfo.today_duty_hours,
+          fatigue_level: dutyInfo.fatigue_level,
+          active_since: dutyInfo.active_since,
+          average_rating: ratingInfo.average_rating,
+          rating_count: ratingInfo.rating_count,
         };
       }
+      const pubRating = getDriverRatingSummary(db, Number(d.id));
       // DRV-03: Personal fields hidden from users without access, while operational standby status & purpose stay visible
       return {
         id: d.id,
@@ -2419,6 +2549,8 @@ export function createApp() {
         is_standby_blocked: isStandbyBlocked,
         standby_purpose: isStandbyBlocked ? (d.standby_purpose ?? null) : null,
         standby_until: isStandbyBlocked ? (d.standby_until ?? null) : null,
+        average_rating: pubRating.average_rating,
+        rating_count: pubRating.rating_count,
         is_active: d.is_active,
         department_id: d.department_id,
         department_name: d.department_name,
@@ -2564,6 +2696,8 @@ export function createApp() {
       home_lat,
       home_lon,
       home_verified,
+      sim_type,
+      sim_expiry_date,
     } = req.body ?? {};
     if (availability_status !== undefined) {
       if (!['Active', 'On Leave', 'Inactive'].includes(String(availability_status))) {
@@ -2612,12 +2746,25 @@ export function createApp() {
         ? 1
         : prev.home_verified ?? 0;
 
+    const nextSimType = sim_type !== undefined ? String(sim_type).trim() || 'SIM A' : (prev.sim_type ?? 'SIM A');
+    const nextSimExpiry =
+      sim_expiry_date !== undefined
+        ? sim_expiry_date
+          ? String(sim_expiry_date).trim()
+          : null
+        : licence_expiry !== undefined
+        ? String(licence_expiry).trim()
+        : (prev.sim_expiry_date ?? prev.licence_expiry ?? null);
+    const nextLicenceExpiry = licence_expiry ?? sim_expiry_date ?? prev.licence_expiry;
+
     db.prepare(
       `UPDATE driver_profiles
        SET full_name = ?,
            licence_number = ?,
            licence_class = ?,
            licence_expiry = ?,
+           sim_type = ?,
+           sim_expiry_date = ?,
            contact_number = ?,
            availability_status = ?,
            photo_url = COALESCE(?, photo_url),
@@ -2631,7 +2778,9 @@ export function createApp() {
       full_name ?? prev.full_name,
       licence_number ?? prev.licence_number,
       licence_class ?? prev.licence_class,
-      licence_expiry ?? prev.licence_expiry,
+      nextLicenceExpiry,
+      nextSimType,
+      nextSimExpiry,
       contact_number ?? prev.contact_number,
       availability_status ?? prev.availability_status,
       photo_url !== undefined ? photo_url : prev.photo_url,
@@ -3625,6 +3774,7 @@ export function createApp() {
     const db = getDb();
     const startTime = String(req.query.start_time || '');
     const endTime = String(req.query.end_time || '');
+    const destination = String(req.query.destination || '');
     const excludeTripIdRaw = req.query.exclude_trip_id ? Number(req.query.exclude_trip_id) : undefined;
     const excludeTripId = excludeTripIdRaw && Number.isFinite(excludeTripIdRaw) ? excludeTripIdRaw : undefined;
     if (!startTime || !endTime) {
@@ -3641,23 +3791,34 @@ export function createApp() {
          WHERE u.is_active = 1
          ORDER BY dp.id ASC`
       )
-      .all() as Array<{ id: number } & Record<string, unknown>>;
+      .all() as Array<{ id: number; user_id: number } & Record<string, unknown>>;
 
     const vehicleAvailability = vehicles.map((v) => {
       const check = checkVehicleConflict(db, v.id, startTime, endTime, undefined, excludeTripId);
+      const gg = evaluateGanjilGenap({
+        destination,
+        startTime,
+        endTime,
+        registrationPlate: String(v.registration_plate || ''),
+        energyType: String(v.energy_type || ''),
+      });
       return {
         ...v,
         isAvailable: !check.hasConflict,
         conflictReason: check.reason ?? null,
+        ganjil_genap: gg,
       };
     });
 
     const driverAvailability = drivers.map((d) => {
       const check = checkDriverConflict(db, d.id, startTime, endTime, excludeTripId);
+      const duty = computeDriverTodayDutyHours(db, Number(d.user_id), Number(d.id));
       return {
         ...d,
         isAvailable: !check.hasConflict,
         conflictReason: check.reason ?? null,
+        today_duty_hours: duty.today_duty_hours,
+        fatigue_level: duty.fatigue_level,
       };
     });
 
@@ -3787,11 +3948,33 @@ export function createApp() {
         }
       }
 
+      const ratingRow = db
+        .prepare('SELECT id, stars, tags_json, comment, car_issue_flagged, created_at FROM trip_ratings WHERE trip_request_id = ? LIMIT 1')
+        .get(Number(r.id)) as
+        | { id: number; stars: number; tags_json: string; comment: string | null; car_issue_flagged: number; created_at: string }
+        | undefined;
+      let parsedTags: string[] = [];
+      if (ratingRow?.tags_json) {
+        try {
+          parsedTags = JSON.parse(ratingRow.tags_json);
+        } catch {}
+      }
+
       return {
         ...r,
         decisions,
         events,
         stops: getTripStops(db, Number(r.id)),
+        user_rating: ratingRow
+          ? {
+              id: ratingRow.id,
+              stars: ratingRow.stars,
+              tags: parsedTags,
+              comment: ratingRow.comment,
+              car_issue_flagged: Number(ratingRow.car_issue_flagged || 0) === 1,
+              created_at: ratingRow.created_at,
+            }
+          : null,
         requires_dual_approval: hasHwsAccount,
         pic_approved: picApproved,
         hws_approved: hwsApproved,
@@ -10635,6 +10818,1061 @@ export function createApp() {
     res.json({ fleetPositions: positions, vehicles: positions });
   });
 
+  // =========================================================================
+  // FEATURE 2: COMPLIANCE & PREVENTIVE MAINTENANCE WATCHDOG + DAILY PRE-TRIP CHECK
+  // =========================================================================
+  app.get('/api/compliance/watchdog', requireAuth, requireRoles(['ADM', 'FM', 'HWS']), (_req: Request, res: Response) => {
+    const db = getDb();
+    const nowMs = Date.now();
+    const dayMs = 24 * 60 * 60 * 1000;
+
+    type AlertItem = {
+      id: string;
+      entity_type: 'VEHICLE' | 'DRIVER';
+      entity_id: number;
+      entity_label: string;
+      category: 'STNK' | 'STNK_5YR' | 'INSURANCE' | 'KIR' | 'SIM' | 'SERVICE_KM' | 'SERVICE_DATE';
+      severity: 'EXPIRED' | 'CRITICAL_7D' | 'WARNING_30D';
+      due_date: string | null;
+      days_remaining: number | null;
+      km_remaining: number | null;
+      detail: string;
+    };
+
+    const alerts: AlertItem[] = [];
+    const checkDateField = (
+      entityType: 'VEHICLE' | 'DRIVER',
+      entityId: number,
+      entityLabel: string,
+      category: AlertItem['category'],
+      label: string,
+      rawDate: unknown
+    ) => {
+      if (!rawDate) return;
+      const dt = new Date(String(rawDate));
+      if (Number.isNaN(dt.getTime())) return;
+      const daysRemaining = Math.ceil((dt.getTime() - nowMs) / dayMs);
+      if (daysRemaining <= 30) {
+        const severity: AlertItem['severity'] =
+          daysRemaining < 0 ? 'EXPIRED' : daysRemaining <= 7 ? 'CRITICAL_7D' : 'WARNING_30D';
+        alerts.push({
+          id: `${entityType}-${entityId}-${category}`,
+          entity_type: entityType,
+          entity_id: entityId,
+          entity_label: entityLabel,
+          category,
+          severity,
+          due_date: String(rawDate),
+          days_remaining: daysRemaining,
+          km_remaining: null,
+          detail:
+            daysRemaining < 0
+              ? `${label} expired ${Math.abs(daysRemaining)}d ago (${String(rawDate).slice(0, 10)})`
+              : `${label} expires in ${daysRemaining}d (${String(rawDate).slice(0, 10)})`,
+        });
+      }
+    };
+
+    const vehicles = db
+      .prepare('SELECT * FROM vehicles WHERE status != ? ORDER BY id ASC')
+      .all('Retired') as Array<Record<string, unknown>>;
+
+    for (const v of vehicles) {
+      const vid = Number(v.id);
+      const label = `${v.registration_plate} (${v.make} ${v.model})`;
+      checkDateField('VEHICLE', vid, label, 'STNK', 'STNK (1-Year)', v.stnk_expiry_date);
+      checkDateField('VEHICLE', vid, label, 'STNK_5YR', 'STNK (5-Year Plate)', v.stnk_5yr_expiry_date);
+      checkDateField('VEHICLE', vid, label, 'INSURANCE', 'Insurance', v.insurance_expiry_date);
+      checkDateField('VEHICLE', vid, label, 'KIR', 'KIR Inspection', v.kir_expiry_date);
+      checkDateField('VEHICLE', vid, label, 'SERVICE_DATE', 'Scheduled Service', v.next_service_due_date);
+
+      const curOdo = Number(v.current_odometer || 0);
+      const lastSvc = Number(v.last_service_odometer || 0);
+      const intervalKm = Math.max(1000, Number(v.service_interval_km || 10000));
+      if (curOdo > 0) {
+        const nextDueOdo = lastSvc > 0 ? lastSvc + intervalKm : Math.ceil(curOdo / intervalKm) * intervalKm;
+        const kmRemaining = nextDueOdo - curOdo;
+        if (kmRemaining <= 1000) {
+          const severity: AlertItem['severity'] =
+            kmRemaining <= 0 ? 'EXPIRED' : kmRemaining <= 300 ? 'CRITICAL_7D' : 'WARNING_30D';
+          alerts.push({
+            id: `VEHICLE-${vid}-SERVICE_KM`,
+            entity_type: 'VEHICLE',
+            entity_id: vid,
+            entity_label: label,
+            category: 'SERVICE_KM',
+            severity,
+            due_date: null,
+            days_remaining: null,
+            km_remaining: kmRemaining,
+            detail:
+              kmRemaining <= 0
+                ? `Service overdue by ${Math.abs(kmRemaining).toLocaleString()} km (Odo ${curOdo.toLocaleString()} / Due ${nextDueOdo.toLocaleString()} km)`
+                : `Service due in ${kmRemaining.toLocaleString()} km (Odo ${curOdo.toLocaleString()} / Next ${nextDueOdo.toLocaleString()} km)`,
+          });
+        }
+      }
+    }
+
+    const drivers = db
+      .prepare(
+        `SELECT dp.*, u.is_active
+         FROM driver_profiles dp
+         JOIN users u ON u.id = dp.user_id
+         WHERE u.is_active = 1
+         ORDER BY dp.id ASC`
+      )
+      .all() as Array<Record<string, unknown>>;
+
+    for (const d of drivers) {
+      const did = Number(d.id);
+      const simDate = d.sim_expiry_date || d.licence_expiry;
+      const simLabel = `${d.sim_type || 'SIM A'} (${d.full_name})`;
+      checkDateField('DRIVER', did, String(d.full_name), 'SIM', simLabel, simDate);
+    }
+
+    const sevWeight = { EXPIRED: 0, CRITICAL_7D: 1, WARNING_30D: 2 };
+    alerts.sort((a, b) => sevWeight[a.severity] - sevWeight[b.severity]);
+
+    const recentChecks = db
+      .prepare(
+        `SELECT pc.*, u.nickname as driver_name, v.registration_plate, v.make, v.model
+         FROM driver_pretrip_checks pc
+         JOIN users u ON u.id = pc.driver_user_id
+         LEFT JOIN vehicles v ON v.id = pc.vehicle_id
+         ORDER BY pc.id DESC
+         LIMIT 20`
+      )
+      .all();
+
+    res.set('Cache-Control', 'no-store');
+    res.json({
+      alerts,
+      summary: {
+        total: alerts.length,
+        expired: alerts.filter((a) => a.severity === 'EXPIRED').length,
+        critical_7d: alerts.filter((a) => a.severity === 'CRITICAL_7D').length,
+        warning_30d: alerts.filter((a) => a.severity === 'WARNING_30D').length,
+      },
+      recent_pretrip_checks: recentChecks,
+    });
+  });
+
+  app.get('/api/driver/pretrip-check/today', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), (req: Request, res: Response) => {
+    const db = getDb();
+    const wib = new Date(Date.now() + 7 * 60 * 60 * 1000);
+    const todayStr = wib.toISOString().slice(0, 10);
+    const check = db
+      .prepare(
+        `SELECT pc.*, v.registration_plate, v.make, v.model
+         FROM driver_pretrip_checks pc
+         LEFT JOIN vehicles v ON v.id = pc.vehicle_id
+         WHERE pc.driver_user_id = ? AND pc.check_date = ?
+         ORDER BY pc.id DESC LIMIT 1`
+      )
+      .get(req.user!.id, todayStr);
+    res.set('Cache-Control', 'no-store');
+    res.json({ check: check || null, check_date: todayStr });
+  });
+
+  app.post('/api/driver/pretrip-check', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), (req: Request, res: Response) => {
+    const db = getDb();
+    const {
+      vehicle_id,
+      tires_ok = true,
+      lights_ok = true,
+      brakes_ok = true,
+      ac_clean_ok = true,
+      etoll_ready = true,
+      notes,
+      issue_photo_data_url,
+      issue_photo_filename,
+    } = req.body ?? {};
+
+    const drvProfile = db
+      .prepare('SELECT id, full_name FROM driver_profiles WHERE user_id = ? LIMIT 1')
+      .get(req.user!.id) as { id: number; full_name: string } | undefined;
+
+    let resolvedVehicleId = vehicle_id ? Number(vehicle_id) : null;
+    if (!resolvedVehicleId && drvProfile) {
+      const defVeh = db
+        .prepare('SELECT id FROM vehicles WHERE default_driver_id = ? LIMIT 1')
+        .get(drvProfile.id) as { id: number } | undefined;
+      resolvedVehicleId = defVeh?.id ?? null;
+    }
+
+    const tOk = tires_ok ? 1 : 0;
+    const lOk = lights_ok ? 1 : 0;
+    const bOk = brakes_ok ? 1 : 0;
+    const aOk = ac_clean_ok ? 1 : 0;
+    const eOk = etoll_ready ? 1 : 0;
+    const hasIssue = !(tOk && lOk && bOk && aOk && eOk);
+    const overallStatus = hasIssue ? 'ISSUE_FLAGGED' : 'PASS';
+
+    let cleanPhoto: string | null = null;
+    if (issue_photo_data_url && typeof issue_photo_data_url === 'string') {
+      if (!/^data:image\/(jpeg|jpg|png|webp);base64,/i.test(issue_photo_data_url)) {
+        res.status(400).json({ error: 'Invalid photo format' });
+        return;
+      }
+      cleanPhoto = issue_photo_data_url;
+    }
+
+    const wib = new Date(Date.now() + 7 * 60 * 60 * 1000);
+    const todayStr = wib.toISOString().slice(0, 10);
+
+    const ins = db
+      .prepare(
+        `INSERT INTO driver_pretrip_checks
+           (driver_user_id, driver_profile_id, vehicle_id, check_date, tires_ok, lights_ok, brakes_ok, ac_clean_ok, etoll_ready, overall_status, notes, issue_photo_data_url, issue_photo_filename)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        req.user!.id,
+        drvProfile?.id ?? null,
+        resolvedVehicleId,
+        todayStr,
+        tOk,
+        lOk,
+        bOk,
+        aOk,
+        eOk,
+        overallStatus,
+        notes ? String(notes).trim() : null,
+        cleanPhoto,
+        issue_photo_filename ? String(issue_photo_filename).trim() : null
+      );
+
+    const created = db
+      .prepare(
+        `SELECT pc.*, v.registration_plate, v.make, v.model
+         FROM driver_pretrip_checks pc
+         LEFT JOIN vehicles v ON v.id = pc.vehicle_id
+         WHERE pc.id = ?`
+      )
+      .get(Number(ins.lastInsertRowid)) as Record<string, unknown>;
+
+    if (hasIssue) {
+      const failedItems = [
+        !tOk ? 'Tires' : null,
+        !lOk ? 'Lights' : null,
+        !bOk ? 'Brakes' : null,
+        !aOk ? 'AC/Cleanliness' : null,
+        !eOk ? 'e-Toll Card' : null,
+      ].filter(Boolean);
+      notifyAdmins(db, {
+        triggerType: 'PRETRIP_ISSUE_FLAGGED',
+        title: `Pre-Trip Check Issue: ${created.registration_plate || drvProfile?.full_name || req.user!.nickname}`,
+        body: `Driver ${drvProfile?.full_name || req.user!.nickname} flagged: ${failedItems.join(', ')}${notes ? ` — ${notes}` : ''}`,
+        relatedEntityType: 'DRIVER_PRETRIP_CHECK',
+        relatedEntityId: Number(created.id),
+      });
+    }
+
+    recordAudit(db, req.user, 'PRETRIP_CHECK_SUBMITTED', 'DRIVER_PRETRIP_CHECK', Number(ins.lastInsertRowid), null, {
+      overall_status: overallStatus,
+      vehicle_id: resolvedVehicleId,
+    });
+    res.status(201).json({ check: created });
+  });
+
+  // =========================================================================
+  // FEATURE 3: PER-CAR E-TOLL LEDGER + FUEL/EV EFFICIENCY + MONTHLY DEPT COST ALLOCATION
+  // =========================================================================
+  app.get('/api/vehicles/:id/etoll', requireAuth, (req: Request, res: Response) => {
+    const db = getDb();
+    const vehicleId = Number(req.params.id);
+    const vehicle = db
+      .prepare('SELECT id, registration_plate, make, model, etoll_card_number, etoll_balance FROM vehicles WHERE id = ?')
+      .get(vehicleId) as Record<string, unknown> | undefined;
+    if (!vehicle) {
+      res.status(404).json({ error: 'Vehicle not found' });
+      return;
+    }
+    const transactions = db
+      .prepare(
+        `SELECT * FROM vehicle_etoll_transactions
+         WHERE vehicle_id = ?
+         ORDER BY id DESC
+         LIMIT 50`
+      )
+      .all(vehicleId);
+    res.set('Cache-Control', 'no-store');
+    res.json({ vehicle, transactions });
+  });
+
+  app.post('/api/vehicles/:id/etoll', requireAuth, requireRoles(['DRV', 'FM', 'ADM']), (req: Request, res: Response) => {
+    const db = getDb();
+    const vehicleId = Number(req.params.id);
+    const vehicle = db
+      .prepare('SELECT id, registration_plate, etoll_card_number, etoll_balance FROM vehicles WHERE id = ?')
+      .get(vehicleId) as { id: number; registration_plate: string; etoll_card_number: string | null; etoll_balance: number } | undefined;
+    if (!vehicle) {
+      res.status(404).json({ error: 'Vehicle not found' });
+      return;
+    }
+
+    const { tx_type, amount, trip_request_id, notes, etoll_card_number } = req.body ?? {};
+    const validTypes = ['TOPUP', 'TOLL_USAGE', 'ADJUSTMENT'];
+    const normalizedType = String(tx_type || 'TOPUP').toUpperCase();
+    if (!validTypes.includes(normalizedType)) {
+      res.status(400).json({ error: 'tx_type must be TOPUP, TOLL_USAGE, or ADJUSTMENT' });
+      return;
+    }
+    const numAmt = Number(amount);
+    if (!Number.isFinite(numAmt) || (normalizedType !== 'ADJUSTMENT' && numAmt <= 0) || (normalizedType === 'ADJUSTMENT' && numAmt < 0)) {
+      res.status(400).json({ error: 'Valid positive amount is required' });
+      return;
+    }
+
+    const beforeBal = Number(vehicle.etoll_balance || 0);
+    let afterBal = beforeBal;
+    if (normalizedType === 'TOPUP') {
+      afterBal = beforeBal + numAmt;
+    } else if (normalizedType === 'TOLL_USAGE') {
+      afterBal = Math.max(0, beforeBal - numAmt);
+    } else {
+      afterBal = numAmt;
+    }
+
+    const nextCardNo =
+      etoll_card_number !== undefined && String(etoll_card_number).trim()
+        ? String(etoll_card_number).trim()
+        : vehicle.etoll_card_number;
+
+    const txId = runInTransaction(db, () => {
+      db.prepare("UPDATE vehicles SET etoll_balance = ?, etoll_card_number = ?, updated_at = datetime('now') WHERE id = ?").run(
+        afterBal,
+        nextCardNo,
+        vehicleId
+      );
+      const ins = db
+        .prepare(
+          `INSERT INTO vehicle_etoll_transactions
+             (vehicle_id, driver_user_id, trip_request_id, tx_type, amount, balance_before, balance_after, notes, actor_name)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          vehicleId,
+          req.user!.id,
+          trip_request_id ? Number(trip_request_id) : null,
+          normalizedType,
+          numAmt,
+          beforeBal,
+          afterBal,
+          notes ? String(notes).trim() : null,
+          req.user!.nickname
+        );
+      return Number(ins.lastInsertRowid);
+    });
+
+    if (afterBal < 50000) {
+      notifyRole(db, 'FM', {
+        triggerType: 'ETOLL_LOW_BALANCE',
+        title: `Low e-Toll Balance: ${vehicle.registration_plate}`,
+        body: `e-Toll balance for ${vehicle.registration_plate} is Rp ${afterBal.toLocaleString('id-ID')}. Consider topping up before Jakarta toll trips.`,
+        relatedEntityType: 'VEHICLE',
+        relatedEntityId: vehicleId,
+      });
+    }
+
+    const tx = db.prepare('SELECT * FROM vehicle_etoll_transactions WHERE id = ?').get(txId);
+    recordAudit(db, req.user, 'VEHICLE_ETOLL_UPDATED', 'VEHICLE', vehicleId, { etoll_balance: beforeBal }, { etoll_balance: afterBal, tx_type: normalizedType, amount: numAmt });
+    res.status(201).json({ transaction: tx, etoll_balance: afterBal, etoll_card_number: nextCardNo });
+  });
+
+  function buildCostEfficiencyAndAllocation(db: AppDatabase, monthStr: string) {
+    // monthStr format: YYYY-MM
+    const safeMonth = /^\d{4}-\d{2}$/.test(monthStr) ? monthStr : new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 7);
+    const monthPrefix = `${safeMonth}%`;
+
+    const vehicles = db
+      .prepare('SELECT id, registration_plate, make, model, energy_type, current_odometer, etoll_balance, etoll_card_number FROM vehicles ORDER BY id ASC')
+      .all() as Array<Record<string, unknown>>;
+
+    const vehicleEfficiency = vehicles.map((v) => {
+      const vid = Number(v.id);
+      const isEv = String(v.energy_type || '').toLowerCase() === 'electric';
+
+      const tripStats = db
+        .prepare(
+          `SELECT COUNT(*) as trips_count,
+                  COALESCE(SUM(CASE WHEN end_odometer IS NOT NULL AND start_odometer IS NOT NULL AND end_odometer > start_odometer THEN end_odometer - start_odometer ELSE COALESCE(distance_km, 0) END), 0) as total_km
+           FROM trip_requests
+           WHERE vehicle_id = ? AND status = 'COMPLETED'
+             AND COALESCE(actual_end_time, end_time, start_time) LIKE ?`
+        )
+        .get(vid, monthPrefix) as { trips_count: number; total_km: number };
+
+      const fuelStats = db
+        .prepare(
+          `SELECT COALESCE(SUM(litres), 0) as total_liters, COALESCE(SUM(cost), 0) as total_cost
+           FROM fuel_records
+           WHERE vehicle_id = ? AND COALESCE(date_time, created_at) LIKE ?`
+        )
+        .get(vid, monthPrefix) as { total_liters: number; total_cost: number };
+
+      const evStats = db
+        .prepare(
+          `SELECT COALESCE(SUM(kwh_added), 0) as total_kwh, COALESCE(SUM(cost), 0) as total_cost
+           FROM ev_charging_records
+           WHERE vehicle_id = ? AND COALESCE(date_time, created_at) LIKE ?`
+        )
+        .get(vid, monthPrefix) as { total_kwh: number; total_cost: number };
+
+      const expEnergyRow = db
+        .prepare(
+          `SELECT COALESCE(SUM(amount), 0) as total_energy_cost
+           FROM expenses
+           WHERE vehicle_id = ? AND approval_status != 'REJECTED'
+             AND LOWER(category) IN ('gas', 'fuel', 'ev charge', 'ev charging', 'charge ev')
+             AND COALESCE(date_time, created_at) LIKE ?`
+        )
+        .get(vid, monthPrefix) as { total_energy_cost: number };
+
+      const totalKm = Math.round(Number(tripStats?.total_km || 0) * 10) / 10;
+      const totalLiters = Math.round(Number(fuelStats?.total_liters || 0) * 100) / 100;
+      const totalKwh = Math.round(Number(evStats?.total_kwh || 0) * 100) / 100;
+      const energySpend = Math.max(
+        Number(isEv ? evStats?.total_cost || 0 : fuelStats?.total_cost || 0),
+        Number(expEnergyRow?.total_energy_cost || 0)
+      );
+
+      const kmPerUnit = isEv
+        ? totalKwh > 0
+          ? Math.round((totalKm / totalKwh) * 100) / 100
+          : null
+        : totalLiters > 0
+        ? Math.round((totalKm / totalLiters) * 100) / 100
+        : null;
+
+      const costPerKm = totalKm > 0 && energySpend > 0 ? Math.round(energySpend / totalKm) : null;
+
+      // Objective anomaly threshold: Gas < 7.0 km/L or EV < 3.5 km/kWh (or cost/km > Rp 3,500 Gas / Rp 1,500 EV)
+      let efficiencyStatus: 'NORMAL' | 'LOW_EFFICIENCY' | 'INSUFFICIENT_DATA' = 'INSUFFICIENT_DATA';
+      let note = 'Insufficient fuel/km logs this month';
+      if (kmPerUnit !== null && totalKm >= 20) {
+        const threshold = isEv ? 3.5 : 7.0;
+        if (kmPerUnit < threshold) {
+          efficiencyStatus = 'LOW_EFFICIENCY';
+          note = isEv
+            ? `Below EV benchmark (${kmPerUnit} km/kWh < ${threshold} km/kWh)`
+            : `Below Gas benchmark (${kmPerUnit} km/L < ${threshold} km/L)`;
+        } else {
+          efficiencyStatus = 'NORMAL';
+          note = isEv ? `${kmPerUnit} km/kWh (Normal)` : `${kmPerUnit} km/L (Normal)`;
+        }
+      } else if (costPerKm !== null && totalKm >= 20) {
+        const maxCostKm = isEv ? 1500 : 3500;
+        if (costPerKm > maxCostKm) {
+          efficiencyStatus = 'LOW_EFFICIENCY';
+          note = `High energy cost (Rp ${costPerKm.toLocaleString('id-ID')}/km)`;
+        } else {
+          efficiencyStatus = 'NORMAL';
+          note = `Rp ${costPerKm.toLocaleString('id-ID')}/km (Normal)`;
+        }
+      }
+
+      return {
+        vehicle_id: vid,
+        registration_plate: v.registration_plate,
+        make: v.make,
+        model: v.model,
+        energy_type: v.energy_type,
+        trips_count: Number(tripStats?.trips_count || 0),
+        total_km: totalKm,
+        total_liters: totalLiters,
+        total_kwh: totalKwh,
+        energy_spend: energySpend,
+        km_per_unit: kmPerUnit,
+        unit_label: isEv ? 'km/kWh' : 'km/L',
+        cost_per_km: costPerKm,
+        efficiency_status: efficiencyStatus,
+        note,
+        etoll_balance: Number(v.etoll_balance || 0),
+        etoll_card_number: v.etoll_card_number || null,
+      };
+    });
+
+    const departments = db
+      .prepare('SELECT id, name, code FROM departments WHERE is_active = 1 ORDER BY id ASC')
+      .all() as Array<{ id: number; name: string; code: string }>;
+
+    const departmentAllocation = departments.map((dept) => {
+      const tripsRow = db
+        .prepare(
+          `SELECT COUNT(*) as trips_count,
+                  COALESCE(SUM(CASE WHEN end_odometer IS NOT NULL AND start_odometer IS NOT NULL AND end_odometer > start_odometer THEN end_odometer - start_odometer ELSE COALESCE(distance_km, 0) END), 0) as total_km
+           FROM trip_requests
+           WHERE department_id = ? AND status = 'COMPLETED'
+             AND COALESCE(actual_end_time, end_time, start_time) LIKE ?`
+        )
+        .get(dept.id, monthPrefix) as { trips_count: number; total_km: number };
+
+      const expRows = db
+        .prepare(
+          `SELECT e.category, e.amount
+           FROM expenses e
+           LEFT JOIN trip_requests tr ON tr.id = e.trip_request_id
+           LEFT JOIN users u ON u.id = e.submitted_by
+           WHERE e.approval_status != 'REJECTED'
+             AND COALESCE(tr.department_id, u.department_id) = ?
+             AND COALESCE(e.date_time, e.created_at) LIKE ?`
+        )
+        .all(dept.id, monthPrefix) as Array<{ category: string; amount: number }>;
+
+      let parkingTotal = 0;
+      let tollTotal = 0;
+      let fuelEvTotal = 0;
+      let maintenanceTotal = 0;
+      let otherTotal = 0;
+
+      for (const er of expRows) {
+        const amt = Number(er.amount || 0);
+        const cat = String(er.category || '').toLowerCase();
+        if (cat.includes('park')) parkingTotal += amt;
+        else if (cat.includes('toll') || cat.includes('tol')) tollTotal += amt;
+        else if (cat.includes('gas') || cat.includes('fuel') || cat.includes('ev') || cat.includes('charge')) fuelEvTotal += amt;
+        else if (cat.includes('maint') || cat.includes('service') || cat.includes('wash')) maintenanceTotal += amt;
+        else otherTotal += amt;
+      }
+
+      const operationalFundsTotal = parkingTotal + tollTotal + fuelEvTotal + maintenanceTotal + otherTotal;
+      return {
+        department_id: dept.id,
+        department_name: dept.name,
+        department_code: dept.code,
+        trips_count: Number(tripsRow?.trips_count || 0),
+        total_km: Math.round(Number(tripsRow?.total_km || 0) * 10) / 10,
+        parking_total: parkingTotal,
+        toll_total: tollTotal,
+        fuel_ev_total: fuelEvTotal,
+        maintenance_total: maintenanceTotal,
+        other_total: otherTotal,
+        operational_funds_total: operationalFundsTotal,
+      };
+    });
+
+    return {
+      month: safeMonth,
+      vehicle_efficiency: vehicleEfficiency,
+      flagged_vehicles: vehicleEfficiency.filter((v) => v.efficiency_status === 'LOW_EFFICIENCY'),
+      department_allocation: departmentAllocation,
+      grand_totals: {
+        trips_count: departmentAllocation.reduce((s, d) => s + d.trips_count, 0),
+        total_km: Math.round(departmentAllocation.reduce((s, d) => s + d.total_km, 0) * 10) / 10,
+        operational_funds_total: departmentAllocation.reduce((s, d) => s + d.operational_funds_total, 0),
+      },
+    };
+  }
+
+  app.get('/api/analytics/cost-efficiency', requireAuth, requireRoles(['ADM', 'FM', 'HWS']), (req: Request, res: Response) => {
+    const db = getDb();
+    const monthStr = String(req.query.month || '');
+    const data = buildCostEfficiencyAndAllocation(db, monthStr);
+    res.set('Cache-Control', 'no-store');
+    res.json(data);
+  });
+
+  app.get('/api/analytics/cost-allocation.csv', requireAuth, requireRoles(['ADM', 'FM', 'HWS']), (req: Request, res: Response) => {
+    const db = getDb();
+    const data = buildCostEfficiencyAndAllocation(db, String(req.query.month || ''));
+    const csvCell = (val: unknown) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+    const lines = [
+      ['Month', 'Department', 'Code', 'Completed Trips', 'Total KM', 'Parking (IDR)', 'Toll (IDR)', 'Gas/EV (IDR)', 'Maintenance (IDR)', 'Other (IDR)', 'Total Operational Funds (IDR)'].map(csvCell).join(','),
+      ...data.department_allocation.map((d) =>
+        [
+          data.month,
+          d.department_name,
+          d.department_code,
+          d.trips_count,
+          d.total_km,
+          d.parking_total,
+          d.toll_total,
+          d.fuel_ev_total,
+          d.maintenance_total,
+          d.other_total,
+          d.operational_funds_total,
+        ]
+          .map(csvCell)
+          .join(',')
+      ),
+    ];
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="department-cost-allocation-${data.month}.csv"`);
+    res.send(lines.join('\n'));
+  });
+
+  // =========================================================================
+  // FEATURE 4: DRIVER FATIGUE, SHIFT & MONTHLY OVERTIME SUMMARY
+  // =========================================================================
+  function buildDriverDutySummary(db: AppDatabase, monthStr: string) {
+    const safeMonth = /^\d{4}-\d{2}$/.test(monthStr) ? monthStr : new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 7);
+    const monthPrefix = `${safeMonth}%`;
+
+    const drivers = db
+      .prepare(
+        `SELECT dp.id, dp.user_id, dp.full_name, dp.availability_status, u.is_active
+         FROM driver_profiles dp
+         JOIN users u ON u.id = dp.user_id
+         WHERE u.is_active = 1
+         ORDER BY dp.id ASC`
+      )
+      .all() as Array<{ id: number; user_id: number; full_name: string; availability_status: string }>;
+
+    const rows = drivers.map((drv) => {
+      const todayDuty = computeDriverTodayDutyHours(db, drv.user_id, drv.id);
+      const trips = db
+        .prepare(
+          `SELECT tr.start_time, tr.end_time, tr.actual_start_time, tr.actual_end_time, tr.status
+           FROM trip_requests tr
+           LEFT JOIN assignments a ON a.trip_request_id = tr.id AND a.is_current = 1
+           WHERE (a.driver_profile_id = ? OR (tr.commute_type IS NOT NULL AND tr.requester_id = ?))
+             AND tr.status IN ('IN_PROGRESS', 'COMPLETED')
+             AND COALESCE(tr.actual_start_time, tr.start_time) LIKE ?`
+        )
+        .all(drv.id, drv.user_id, monthPrefix) as Array<{
+        start_time: string;
+        end_time: string;
+        actual_start_time: string | null;
+        actual_end_time: string | null;
+        status: string;
+      }>;
+
+      const byDay = new Map<string, { minStart: number; maxEnd: number }>();
+      for (const tr of trips) {
+        const sMs = new Date(tr.actual_start_time || tr.start_time).getTime();
+        const eMs = tr.status === 'IN_PROGRESS' ? Date.now() : new Date(tr.actual_end_time || tr.end_time).getTime();
+        if (Number.isNaN(sMs) || Number.isNaN(eMs)) continue;
+        const wibDate = new Date(sMs + 7 * 3600_000).toISOString().slice(0, 10);
+        const cur = byDay.get(wibDate);
+        if (!cur) {
+          byDay.set(wibDate, { minStart: sMs, maxEnd: Math.max(sMs, eMs) });
+        } else {
+          cur.minStart = Math.min(cur.minStart, sMs);
+          cur.maxEnd = Math.max(cur.maxEnd, eMs);
+        }
+      }
+
+      let totalDutyHours = 0;
+      let regularHours = 0;
+      let overtimeHours = 0;
+      let mealAllowanceDays = 0;
+
+      for (const [, span] of byDay) {
+        const dayHrs = Math.min(24, Math.max(0, (span.maxEnd - span.minStart) / 3600_000));
+        const reg = Math.min(9, dayHrs);
+        const ot = Math.max(0, dayHrs - 9);
+        totalDutyHours += dayHrs;
+        regularHours += reg;
+        overtimeHours += ot;
+
+        const endWibHour = new Date(span.maxEnd + 7 * 3600_000).getUTCHours();
+        if (ot >= 2 || endWibHour >= 19) {
+          mealAllowanceDays += 1;
+        }
+      }
+
+      return {
+        driver_profile_id: drv.id,
+        driver_user_id: drv.user_id,
+        driver_name: drv.full_name,
+        availability_status: drv.availability_status,
+        today_duty_hours: todayDuty.today_duty_hours,
+        fatigue_level: todayDuty.fatigue_level,
+        work_days: byDay.size,
+        total_duty_hours: Math.round(totalDutyHours * 10) / 10,
+        regular_hours: Math.round(regularHours * 10) / 10,
+        overtime_hours: Math.round(overtimeHours * 10) / 10,
+        meal_allowance_days: mealAllowanceDays,
+      };
+    });
+
+    return { month: safeMonth, drivers: rows };
+  }
+
+  app.get('/api/analytics/driver-duty', requireAuth, requireRoles(['ADM', 'FM', 'HWS', 'DRV']), (req: Request, res: Response) => {
+    const db = getDb();
+    const summary = buildDriverDutySummary(db, String(req.query.month || ''));
+    if (req.user!.role === 'DRV') {
+      summary.drivers = summary.drivers.filter((d) => Number(d.driver_user_id) === req.user!.id);
+    }
+    res.set('Cache-Control', 'no-store');
+    res.json(summary);
+  });
+
+  app.get('/api/analytics/driver-overtime.csv', requireAuth, requireRoles(['ADM', 'FM', 'HWS']), (req: Request, res: Response) => {
+    const db = getDb();
+    const data = buildDriverDutySummary(db, String(req.query.month || ''));
+    const csvCell = (val: unknown) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+    const lines = [
+      ['Month', 'Driver Name', 'Work Days', 'Total Duty Hours', 'Regular Hours (<=9h/d)', 'Overtime Hours (>9h/d)', 'Meal Allowance Days', 'Today Duty Hours', 'Fatigue Level'].map(csvCell).join(','),
+      ...data.drivers.map((d) =>
+        [
+          data.month,
+          d.driver_name,
+          d.work_days,
+          d.total_duty_hours,
+          d.regular_hours,
+          d.overtime_hours,
+          d.meal_allowance_days,
+          d.today_duty_hours,
+          d.fatigue_level,
+        ]
+          .map(csvCell)
+          .join(',')
+      ),
+    ];
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="driver-overtime-${data.month}.csv"`);
+    res.send(lines.join('\n'));
+  });
+
+  // =========================================================================
+  // FEATURE 5: EMERGENCY SOS / BREAKDOWN INCIDENTS & POST-TRIP PASSENGER RATINGS
+  // =========================================================================
+  app.get('/api/sos-incidents', requireAuth, (req: Request, res: Response) => {
+    const db = getDb();
+    const isPriv = isPrivilegedRole(req.user!);
+    const rows = isPriv
+      ? db
+          .prepare(
+            `SELECT s.*, u.nickname as driver_name, dp.contact_number as driver_phone,
+                    v.registration_plate, v.make, v.model,
+                    tr.origin as trip_origin, tr.destination as trip_destination
+             FROM sos_incidents s
+             JOIN users u ON u.id = s.driver_user_id
+             LEFT JOIN driver_profiles dp ON dp.id = s.driver_profile_id
+             LEFT JOIN vehicles v ON v.id = s.vehicle_id
+             LEFT JOIN trip_requests tr ON tr.id = s.trip_request_id
+             ORDER BY CASE WHEN s.status = 'OPEN' THEN 0 WHEN s.status = 'ACKNOWLEDGED' THEN 1 ELSE 2 END, s.id DESC
+             LIMIT 50`
+          )
+          .all()
+      : db
+          .prepare(
+            `SELECT s.*, u.nickname as driver_name,
+                    v.registration_plate, v.make, v.model
+             FROM sos_incidents s
+             JOIN users u ON u.id = s.driver_user_id
+             LEFT JOIN vehicles v ON v.id = s.vehicle_id
+             WHERE s.driver_user_id = ?
+             ORDER BY s.id DESC
+             LIMIT 20`
+          )
+          .all(req.user!.id);
+
+    res.set('Cache-Control', 'no-store');
+    res.json({ incidents: rows });
+  });
+
+  app.post('/api/driver/sos', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), (req: Request, res: Response) => {
+    const db = getDb();
+    const {
+      incident_type = 'BREAKDOWN',
+      description,
+      vehicle_id,
+      trip_request_id,
+      latitude,
+      longitude,
+      photo_data_url,
+      photo_filename,
+    } = req.body ?? {};
+
+    const validTypes = ['FLAT_TIRE', 'BREAKDOWN', 'BATTERY_LOW', 'ACCIDENT', 'MEDICAL', 'OTHER'];
+    const normType = String(incident_type || 'BREAKDOWN').toUpperCase();
+    if (!validTypes.includes(normType)) {
+      res.status(400).json({ error: 'Invalid incident_type' });
+      return;
+    }
+
+    const drvProfile = db
+      .prepare('SELECT id, full_name FROM driver_profiles WHERE user_id = ? LIMIT 1')
+      .get(req.user!.id) as { id: number; full_name: string } | undefined;
+
+    let resolvedVehId = vehicle_id ? Number(vehicle_id) : null;
+    if (!resolvedVehId && trip_request_id) {
+      const tr = db.prepare('SELECT vehicle_id FROM trip_requests WHERE id = ?').get(Number(trip_request_id)) as { vehicle_id: number } | undefined;
+      resolvedVehId = tr?.vehicle_id ?? null;
+    }
+    if (!resolvedVehId && drvProfile) {
+      const defVeh = db.prepare('SELECT id FROM vehicles WHERE default_driver_id = ? LIMIT 1').get(drvProfile.id) as { id: number } | undefined;
+      resolvedVehId = defVeh?.id ?? null;
+    }
+
+    let cleanPhoto: string | null = null;
+    if (photo_data_url && typeof photo_data_url === 'string') {
+      if (!/^data:image\/(jpeg|jpg|png|webp);base64,/i.test(photo_data_url)) {
+        res.status(400).json({ error: 'Invalid photo format' });
+        return;
+      }
+      cleanPhoto = photo_data_url;
+    }
+
+    const severity = ['ACCIDENT', 'MEDICAL'].includes(normType) ? 'CRITICAL' : 'HIGH';
+    const latNum = latitude !== undefined && latitude !== null && latitude !== '' ? Number(latitude) : null;
+    const lonNum = longitude !== undefined && longitude !== null && longitude !== '' ? Number(longitude) : null;
+
+    const ins = db
+      .prepare(
+        `INSERT INTO sos_incidents
+           (driver_user_id, driver_profile_id, vehicle_id, trip_request_id, incident_type, severity, description, latitude, longitude, photo_data_url, photo_filename, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN')`
+      )
+      .run(
+        req.user!.id,
+        drvProfile?.id ?? null,
+        resolvedVehId,
+        trip_request_id ? Number(trip_request_id) : null,
+        normType,
+        severity,
+        description ? String(description).trim() : null,
+        latNum != null && Number.isFinite(latNum) ? latNum : null,
+        lonNum != null && Number.isFinite(lonNum) ? lonNum : null,
+        cleanPhoto,
+        photo_filename ? String(photo_filename).trim() : null
+      );
+
+    const created = db
+      .prepare(
+        `SELECT s.*, u.nickname as driver_name, dp.contact_number as driver_phone,
+                v.registration_plate, v.make, v.model
+         FROM sos_incidents s
+         JOIN users u ON u.id = s.driver_user_id
+         LEFT JOIN driver_profiles dp ON dp.id = s.driver_profile_id
+         LEFT JOIN vehicles v ON v.id = s.vehicle_id
+         WHERE s.id = ?`
+      )
+      .get(Number(ins.lastInsertRowid)) as Record<string, unknown>;
+
+    const plateStr = created.registration_plate ? ` (${created.registration_plate})` : '';
+    const title = `[SOS] ${normType.replace(/_/g, ' ')} — ${drvProfile?.full_name || req.user!.nickname}${plateStr}`;
+    const body = `${description ? String(description).trim() : 'Immediate assistance requested by driver.'}${latNum != null && lonNum != null ? ` GPS: ${latNum.toFixed(5)}, ${lonNum.toFixed(5)}` : ''}`;
+
+    notifyAdmins(db, {
+      triggerType: 'SOS_ALERT',
+      title,
+      body,
+      relatedEntityType: 'SOS_INCIDENT',
+      relatedEntityId: Number(created.id),
+    });
+
+    liveEvents.broadcast({ type: 'SOS_ALERT', data: { incident: created } });
+    recordAudit(db, req.user, 'SOS_INCIDENT_CREATED', 'SOS_INCIDENT', Number(ins.lastInsertRowid), null, {
+      incident_type: normType,
+      severity,
+      vehicle_id: resolvedVehId,
+    });
+    res.status(201).json({ incident: created });
+  });
+
+  app.patch('/api/sos-incidents/:id', requireAuth, requireRoles(['ADM', 'FM', 'HWS']), (req: Request, res: Response) => {
+    const db = getDb();
+    const sosId = Number(req.params.id);
+    const existing = db.prepare('SELECT * FROM sos_incidents WHERE id = ?').get(sosId) as Record<string, unknown> | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'SOS incident not found' });
+      return;
+    }
+
+    const { status, resolution_notes } = req.body ?? {};
+    const nextStatus = String(status || '').toUpperCase();
+    if (!['ACKNOWLEDGED', 'RESOLVED'].includes(nextStatus)) {
+      res.status(400).json({ error: 'status must be ACKNOWLEDGED or RESOLVED' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    if (nextStatus === 'ACKNOWLEDGED') {
+      db.prepare(
+        `UPDATE sos_incidents
+         SET status = 'ACKNOWLEDGED',
+             acknowledged_by = ?,
+             acknowledged_by_name = ?,
+             acknowledged_at = ?,
+             resolution_notes = COALESCE(?, resolution_notes),
+             updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(req.user!.id, req.user!.nickname, nowIso, resolution_notes ? String(resolution_notes).trim() : null, sosId);
+    } else {
+      db.prepare(
+        `UPDATE sos_incidents
+         SET status = 'RESOLVED',
+             acknowledged_by = COALESCE(acknowledged_by, ?),
+             acknowledged_by_name = COALESCE(acknowledged_by_name, ?),
+             acknowledged_at = COALESCE(acknowledged_at, ?),
+             resolved_by = ?,
+             resolved_by_name = ?,
+             resolved_at = ?,
+             resolution_notes = COALESCE(?, resolution_notes),
+             updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(
+        req.user!.id,
+        req.user!.nickname,
+        nowIso,
+        req.user!.id,
+        req.user!.nickname,
+        nowIso,
+        resolution_notes ? String(resolution_notes).trim() : null,
+        sosId
+      );
+    }
+
+    const updated = db
+      .prepare(
+        `SELECT s.*, u.nickname as driver_name, dp.contact_number as driver_phone,
+                v.registration_plate, v.make, v.model
+         FROM sos_incidents s
+         JOIN users u ON u.id = s.driver_user_id
+         LEFT JOIN driver_profiles dp ON dp.id = s.driver_profile_id
+         LEFT JOIN vehicles v ON v.id = s.vehicle_id
+         WHERE s.id = ?`
+      )
+      .get(sosId) as Record<string, unknown>;
+
+    sendUserNotification(db, {
+      userId: Number(existing.driver_user_id),
+      triggerType: 'SOS_UPDATED',
+      title: `SOS ${nextStatus === 'RESOLVED' ? 'Resolved' : 'Acknowledged'} by ${req.user!.nickname}`,
+      body: resolution_notes ? String(resolution_notes).trim() : `Fleet team has ${nextStatus.toLowerCase()} your emergency alert.`,
+      relatedEntityType: 'SOS_INCIDENT',
+      relatedEntityId: sosId,
+    });
+    liveEvents.broadcast({ type: 'SOS_UPDATED', data: { incident: updated } });
+    recordAudit(db, req.user, 'SOS_INCIDENT_UPDATED', 'SOS_INCIDENT', sosId, existing, updated);
+    res.json({ incident: updated });
+  });
+
+  app.post('/api/trips/:id/rating', requireAuth, (req: Request, res: Response) => {
+    const db = getDb();
+    const tripId = Number(req.params.id);
+    const trip = db
+      .prepare(
+        `SELECT tr.*, a.driver_profile_id
+         FROM trip_requests tr
+         LEFT JOIN assignments a ON a.trip_request_id = tr.id AND a.is_current = 1
+         WHERE tr.id = ?`
+      )
+      .get(tripId) as
+      | { id: number; requester_id: number; status: string; vehicle_id: number; driver_profile_id: number | null; destination: string }
+      | undefined;
+
+    if (!trip) {
+      res.status(404).json({ error: 'Trip not found' });
+      return;
+    }
+    if (trip.status !== 'COMPLETED') {
+      res.status(409).json({ error: 'Only completed trips can be rated' });
+      return;
+    }
+    if (Number(trip.requester_id) !== req.user!.id && !isPrivilegedRole(req.user!)) {
+      res.status(403).json({ error: 'Only the trip passenger can rate this trip' });
+      return;
+    }
+
+    const existing = db.prepare('SELECT id FROM trip_ratings WHERE trip_request_id = ?').get(tripId);
+    if (existing) {
+      res.status(409).json({ error: 'Trip has already been rated' });
+      return;
+    }
+
+    const { stars, tags, comment } = req.body ?? {};
+    const starNum = Number(stars);
+    if (!Number.isInteger(starNum) || starNum < 1 || starNum > 5) {
+      res.status(400).json({ error: 'stars must be an integer between 1 and 5' });
+      return;
+    }
+
+    const cleanTags = Array.isArray(tags)
+      ? tags.map((x) => String(x).trim()).filter(Boolean).slice(0, 6)
+      : [];
+    const issueTags = ['ac issue', 'maintenance needed', 'cleanliness issue', 'car issue'];
+    const carIssueFlagged = cleanTags.some((tg) => issueTags.includes(tg.toLowerCase())) ? 1 : 0;
+
+    const ins = db
+      .prepare(
+        `INSERT INTO trip_ratings
+           (trip_request_id, rater_user_id, rater_name, driver_profile_id, vehicle_id, stars, tags_json, comment, car_issue_flagged)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        tripId,
+        req.user!.id,
+        req.user!.nickname,
+        trip.driver_profile_id ?? null,
+        trip.vehicle_id ?? null,
+        starNum,
+        JSON.stringify(cleanTags),
+        comment ? String(comment).trim() : null,
+        carIssueFlagged
+      );
+
+    if (starNum <= 2 || carIssueFlagged === 1) {
+      notifyRole(db, 'FM', {
+        triggerType: 'TRIP_RATING_FLAGGED',
+        title: `Trip #${tripId} Feedback Alert (${starNum}/5)`,
+        body: `Passenger ${req.user!.nickname} rated Trip #${tripId} ${starNum}/5${cleanTags.length ? ` [${cleanTags.join(', ')}]` : ''}${comment ? ` — ${comment}` : ''}`,
+        relatedEntityType: 'TRIP_REQUEST',
+        relatedEntityId: tripId,
+      });
+    }
+
+    const created = db.prepare('SELECT * FROM trip_ratings WHERE id = ?').get(Number(ins.lastInsertRowid)) as Record<string, unknown>;
+    recordAudit(db, req.user, 'TRIP_RATED', 'TRIP_RATING', Number(ins.lastInsertRowid), null, {
+      trip_id: tripId,
+      stars: starNum,
+      tags: cleanTags,
+      car_issue_flagged: carIssueFlagged === 1,
+    });
+    res.status(201).json({
+      rating: {
+        ...created,
+        tags: cleanTags,
+        car_issue_flagged: carIssueFlagged === 1,
+      },
+    });
+  });
+
+  app.get('/api/ratings/summary', requireAuth, requireRoles(['ADM', 'FM', 'HWS']), (_req: Request, res: Response) => {
+    const db = getDb();
+    const perDriver = db
+      .prepare(
+        `SELECT dp.id as driver_profile_id, dp.full_name as driver_name,
+                COUNT(r.id) as rating_count,
+                ROUND(AVG(r.stars), 1) as average_rating,
+                SUM(CASE WHEN r.car_issue_flagged = 1 THEN 1 ELSE 0 END) as car_issues_flagged
+         FROM driver_profiles dp
+         LEFT JOIN trip_ratings r ON r.driver_profile_id = dp.id
+         GROUP BY dp.id
+         ORDER BY average_rating DESC, rating_count DESC`
+      )
+      .all();
+
+    const recent = db
+      .prepare(
+        `SELECT r.*, dp.full_name as driver_name, v.registration_plate, v.make, v.model, tr.destination
+         FROM trip_ratings r
+         LEFT JOIN driver_profiles dp ON dp.id = r.driver_profile_id
+         LEFT JOIN vehicles v ON v.id = r.vehicle_id
+         LEFT JOIN trip_requests tr ON tr.id = r.trip_request_id
+         ORDER BY r.id DESC
+         LIMIT 25`
+      )
+      .all() as Array<Record<string, unknown>>;
+
+    const parsedRecent = recent.map((row) => {
+      let tags: string[] = [];
+      try {
+        tags = JSON.parse(String(row.tags_json || '[]'));
+      } catch {}
+      return { ...row, tags, car_issue_flagged: Number(row.car_issue_flagged || 0) === 1 };
+    });
+
+    res.set('Cache-Control', 'no-store');
+    res.json({ per_driver: perDriver, recent: parsedRecent });
+  });
+
   // Admin System Reset: Clean Production Slate or Reset Operations Only
   app.post('/api/admin/system/reset-data', requireAuth, requireRoles(['ADM']), (req: Request, res: Response) => {
     const { mode, vehicle_odometers, confirmation_code } = req.body || {};
@@ -10662,6 +11900,10 @@ export function createApp() {
           db.prepare('DELETE FROM expense_decisions').run();
           db.prepare('DELETE FROM expenses').run();
           db.prepare('DELETE FROM trip_stops').run();
+          db.prepare('DELETE FROM driver_pretrip_checks').run();
+          db.prepare('DELETE FROM vehicle_etoll_transactions').run();
+          db.prepare('DELETE FROM sos_incidents').run();
+          db.prepare('DELETE FROM trip_ratings').run();
           db.prepare('DELETE FROM driver_standby_requests').run();
           db.prepare('DELETE FROM fuel_records').run();
           db.prepare('DELETE FROM ev_charging_records').run();
@@ -10706,6 +11948,10 @@ export function createApp() {
           db.prepare('DELETE FROM expense_decisions').run();
           db.prepare('DELETE FROM expenses').run();
           db.prepare('DELETE FROM trip_stops').run();
+          db.prepare('DELETE FROM driver_pretrip_checks').run();
+          db.prepare('DELETE FROM vehicle_etoll_transactions').run();
+          db.prepare('DELETE FROM sos_incidents').run();
+          db.prepare('DELETE FROM trip_ratings').run();
           db.prepare('DELETE FROM driver_standby_requests').run();
           db.prepare('DELETE FROM driver_home_change_requests').run();
           db.prepare('DELETE FROM fuel_records').run();

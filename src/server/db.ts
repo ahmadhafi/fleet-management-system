@@ -1065,6 +1065,118 @@ function initializeSchema(db: AppDatabase) {
   try {
     db.exec('ALTER TABLE expenses ADD COLUMN stop_passenger_confirmed INTEGER NOT NULL DEFAULT 0;');
   } catch {}
+
+  // Compliance, Preventive Maintenance & Per-Car e-Toll Card columns
+  try {
+    db.exec('ALTER TABLE vehicles ADD COLUMN stnk_expiry_date TEXT;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE vehicles ADD COLUMN stnk_5yr_expiry_date TEXT;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE vehicles ADD COLUMN insurance_expiry_date TEXT;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE vehicles ADD COLUMN kir_expiry_date TEXT;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE vehicles ADD COLUMN last_service_odometer INTEGER NOT NULL DEFAULT 0;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE vehicles ADD COLUMN service_interval_km INTEGER NOT NULL DEFAULT 10000;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE vehicles ADD COLUMN next_service_due_date TEXT;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE vehicles ADD COLUMN etoll_card_number TEXT;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE vehicles ADD COLUMN etoll_balance REAL NOT NULL DEFAULT 0;');
+  } catch {}
+  try {
+    db.exec("ALTER TABLE driver_profiles ADD COLUMN sim_type TEXT NOT NULL DEFAULT 'SIM A';");
+  } catch {}
+  try {
+    db.exec('ALTER TABLE driver_profiles ADD COLUMN sim_expiry_date TEXT;');
+  } catch {}
+
+  // Daily 15-Second Pre-Trip Check, Per-Car e-Toll Ledger, Emergency SOS Incidents & Post-Trip Passenger Ratings
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS driver_pretrip_checks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        driver_user_id INTEGER NOT NULL REFERENCES users(id),
+        driver_profile_id INTEGER REFERENCES driver_profiles(id),
+        vehicle_id INTEGER REFERENCES vehicles(id),
+        check_date TEXT NOT NULL,
+        tires_ok INTEGER NOT NULL DEFAULT 1,
+        lights_ok INTEGER NOT NULL DEFAULT 1,
+        brakes_ok INTEGER NOT NULL DEFAULT 1,
+        ac_clean_ok INTEGER NOT NULL DEFAULT 1,
+        etoll_ready INTEGER NOT NULL DEFAULT 1,
+        overall_status TEXT NOT NULL DEFAULT 'PASS' CHECK (overall_status IN ('PASS', 'ISSUE_FLAGGED')),
+        notes TEXT,
+        issue_photo_data_url TEXT,
+        issue_photo_filename TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS vehicle_etoll_transactions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        vehicle_id INTEGER NOT NULL REFERENCES vehicles(id),
+        driver_user_id INTEGER REFERENCES users(id),
+        trip_request_id INTEGER REFERENCES trip_requests(id),
+        tx_type TEXT NOT NULL CHECK (tx_type IN ('TOPUP', 'TOLL_USAGE', 'ADJUSTMENT')),
+        amount REAL NOT NULL,
+        balance_before REAL NOT NULL DEFAULT 0,
+        balance_after REAL NOT NULL DEFAULT 0,
+        notes TEXT,
+        actor_name TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS sos_incidents (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        driver_user_id INTEGER NOT NULL REFERENCES users(id),
+        driver_profile_id INTEGER REFERENCES driver_profiles(id),
+        vehicle_id INTEGER REFERENCES vehicles(id),
+        trip_request_id INTEGER REFERENCES trip_requests(id),
+        incident_type TEXT NOT NULL DEFAULT 'BREAKDOWN' CHECK (incident_type IN ('FLAT_TIRE', 'BREAKDOWN', 'BATTERY_LOW', 'ACCIDENT', 'MEDICAL', 'OTHER')),
+        severity TEXT NOT NULL DEFAULT 'HIGH' CHECK (severity IN ('HIGH', 'CRITICAL')),
+        description TEXT,
+        latitude REAL,
+        longitude REAL,
+        photo_data_url TEXT,
+        photo_filename TEXT,
+        status TEXT NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'ACKNOWLEDGED', 'RESOLVED')),
+        acknowledged_by INTEGER REFERENCES users(id),
+        acknowledged_by_name TEXT,
+        acknowledged_at TEXT,
+        resolution_notes TEXT,
+        resolved_by INTEGER REFERENCES users(id),
+        resolved_by_name TEXT,
+        resolved_at TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS trip_ratings (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        trip_request_id INTEGER NOT NULL UNIQUE REFERENCES trip_requests(id),
+        rater_user_id INTEGER NOT NULL REFERENCES users(id),
+        rater_name TEXT,
+        driver_profile_id INTEGER REFERENCES driver_profiles(id),
+        vehicle_id INTEGER REFERENCES vehicles(id),
+        stars INTEGER NOT NULL CHECK (stars BETWEEN 1 AND 5),
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        comment TEXT,
+        car_issue_flagged INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+    `);
+  } catch {}
+
   try {
     db.exec(`
       CREATE INDEX IF NOT EXISTS idx_bookings_vehicle_status_time ON bookings (vehicle_id, status, start_time, end_time);
@@ -1074,6 +1186,10 @@ function initializeSchema(db: AppDatabase) {
       CREATE INDEX IF NOT EXISTS idx_opfund_tx_driver ON operational_fund_transactions (driver_profile_id, id DESC);
       CREATE INDEX IF NOT EXISTS idx_opfund_topup_status ON operational_fund_topup_requests (status, driver_profile_id);
       CREATE INDEX IF NOT EXISTS idx_trip_stops_trip ON trip_stops (trip_request_id, stop_sequence);
+      CREATE INDEX IF NOT EXISTS idx_pretrip_driver_date ON driver_pretrip_checks (driver_user_id, check_date DESC);
+      CREATE INDEX IF NOT EXISTS idx_etoll_vehicle ON vehicle_etoll_transactions (vehicle_id, id DESC);
+      CREATE INDEX IF NOT EXISTS idx_sos_status ON sos_incidents (status, id DESC);
+      CREATE INDEX IF NOT EXISTS idx_trip_ratings_driver ON trip_ratings (driver_profile_id, id DESC);
     `);
   } catch {}
 }
