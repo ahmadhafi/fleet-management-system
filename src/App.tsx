@@ -877,6 +877,26 @@ export function App() {
     transactions: any[];
     loading: boolean;
   } | null>(null);
+  const [logStopModal, setLogStopModal] = useState<{
+    tripId: number;
+    stop_category: string;
+    place_name: string;
+    notes: string;
+    photo_data_url: string;
+    photo_filename: string;
+    loading: boolean;
+  } | null>(null);
+  const [resumeStopModal, setResumeStopModal] = useState<{
+    tripId: number;
+    stop: any;
+    has_parking: boolean;
+    parking_amount: string;
+    parking_note: string;
+    photo_data_url: string;
+    photo_filename: string;
+    loading: boolean;
+  } | null>(null);
+  const [confirmStopLoadingId, setConfirmStopLoadingId] = useState<number | null>(null);
   const [adminExpenseViewTab, setAdminExpenseViewTab] = useState<'OPERATIONAL_FUNDS' | 'TOPUPS' | 'HOME_LOCATIONS' | 'STANDBY' | 'REPORT_SIGNOFF' | 'REPORT'>('OPERATIONAL_FUNDS');
   const [showAdminManualExpenseForm, setShowAdminManualExpenseForm] = useState<boolean>(false);
   const [adminMapExpanded, setAdminMapExpanded] = useState<boolean>(false);
@@ -2939,6 +2959,18 @@ export function App() {
                 upsertCalendarTrip(schedTrip);
               } else {
                 void syncTripsAndSchedule();
+              }
+              return;
+            }
+
+            if (['TRIP_STOP_LOGGED', 'TRIP_STOP_RESUMED', 'TRIP_STOP_CONFIRMED'].includes(payload.type)) {
+              void syncTripsAndSchedule();
+              if (['DRV', 'ADM', 'FM'].includes(user.role)) {
+                apiRequest('/api/driver/dispatches')
+                  .then((dsp) => {
+                    if (Array.isArray(dsp.dispatches)) setDispatches(dsp.dispatches);
+                  })
+                  .catch(() => {});
               }
               return;
             }
@@ -7206,6 +7238,69 @@ export function App() {
                   {t('Parkir Liar (No Receipt)')} — {fareApprovalModal.expense.description}
                 </div>
               )}
+              {fareApprovalModal.expense.stop_place_name && (
+                <div
+                  style={{
+                    marginTop: '4px',
+                    paddingTop: '6px',
+                    borderTop: '1px dashed var(--color-border)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '4px',
+                  }}
+                >
+                  <div style={{ fontWeight: 800, color: '#0f172a' }}>
+                    {t('Quick Stop')}: {fareApprovalModal.expense.stop_place_name}
+                    {fareApprovalModal.expense.stop_duration_minutes
+                      ? ` (${fareApprovalModal.expense.stop_duration_minutes} min)`
+                      : ''}
+                  </div>
+                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                    <span
+                      style={{
+                        fontSize: '10px',
+                        fontWeight: 800,
+                        padding: '2px 6px',
+                        borderRadius: '4px',
+                        background: Number(fareApprovalModal.expense.stop_passenger_confirmed) === 1 ? '#ebf5ff' : '#fef3c7',
+                        color: Number(fareApprovalModal.expense.stop_passenger_confirmed) === 1 ? '#005bb5' : '#92400e',
+                        border: Number(fareApprovalModal.expense.stop_passenger_confirmed) === 1 ? '1px solid #93c5fd' : '1px solid #fcd34d',
+                      }}
+                    >
+                      {Number(fareApprovalModal.expense.stop_gps_verified || (fareApprovalModal.expense.stop_latitude ? 1 : 0)) === 1 ? 'GPS ✓' : 'GPS —'}
+                      {Number(fareApprovalModal.expense.stop_passenger_confirmed) === 1
+                        ? ` + ${t('Passenger Confirmed')} ✓`
+                        : ` • ${t('GPS Only')}`}
+                    </span>
+                    {fareApprovalModal.expense.stop_latitude && fareApprovalModal.expense.stop_longitude && (
+                      <a
+                        href={`https://maps.google.com/?q=${fareApprovalModal.expense.stop_latitude},${fareApprovalModal.expense.stop_longitude}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        style={{ fontSize: '10.5px', fontWeight: 700, color: '#0072de', textDecoration: 'underline' }}
+                      >
+                        {t('Open GPS Pin')}
+                      </a>
+                    )}
+                    {fareApprovalModal.expense.stop_photo_data_url && (
+                      <button
+                        type="button"
+                        className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                        style={{ minHeight: '24px', padding: '0 7px', fontSize: '10.5px' }}
+                        onClick={() =>
+                          setViewingReceiptModal({
+                            url: fareApprovalModal.expense.stop_photo_data_url,
+                            title: `${t('Quick Stop')}: ${fareApprovalModal.expense.stop_place_name}`,
+                            filename: fareApprovalModal.expense.stop_photo_filename || 'stop.jpg',
+                          })
+                        }
+                      >
+                        <Camera size={11} /> {t('View Stop Photo')}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
             <form
               onSubmit={async (e) => {
@@ -7435,6 +7530,373 @@ export function App() {
                 })
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Driver In-Trip Quick Stop Modal (Warung / Indomaret / Outlet — GPS + Timestamp + Optional Storefront Photo) */}
+      {logStopModal && (
+        <div
+          id="modal-driver-log-stop"
+          className="gf-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('Log Stop')}
+        >
+          <div className="gf-modal-card" style={{ maxWidth: '450px', width: '94vw', maxHeight: '90vh', overflowY: 'auto' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+              <div>
+                <h3 className="type-title" style={{ margin: 0 }}>{t('Log Stop')}</h3>
+                <div className="type-caption">Trip #{logStopModal.tripId}</div>
+              </div>
+              <button
+                type="button"
+                className="gf-btn gf-btn-ghost"
+                style={{ minHeight: '32px', padding: '0 8px' }}
+                onClick={() => setLogStopModal(null)}
+              >
+                {t('Cancel')}
+              </button>
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (logStopModal.loading) return;
+                const cleanPlace = logStopModal.place_name.trim() || logStopModal.stop_category;
+                setLogStopModal((prev) => (prev ? { ...prev, loading: true } : null));
+                try {
+                  const gps = await getCurrentGpsCoordsQuick();
+                  await apiRequest(`/api/driver/trips/${logStopModal.tripId}/stops`, {
+                    method: 'POST',
+                    body: JSON.stringify({
+                      stop_category: logStopModal.stop_category,
+                      place_name: cleanPlace,
+                      notes: logStopModal.notes.trim() || undefined,
+                      latitude: gps?.lat ?? myCoords?.lat ?? undefined,
+                      longitude: gps?.lon ?? myCoords?.lon ?? undefined,
+                      stop_photo_data_url: logStopModal.photo_data_url || undefined,
+                      stop_photo_filename: logStopModal.photo_filename || undefined,
+                    }),
+                  });
+                  setLogStopModal(null);
+                  setStatusBanner({ type: 'success', text: t('Quick stop recorded with GPS & timestamp!') });
+                  if (user) await loadAllData(user);
+                } catch (err: any) {
+                  setLogStopModal((prev) => (prev ? { ...prev, loading: false } : null));
+                  setStatusBanner({ type: 'danger', text: err.message });
+                }
+              }}
+              style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}
+            >
+              <div>
+                <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '5px' }}>
+                  {t('Stop Category')}
+                </label>
+                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                  {['Indomaret / Minimarket', 'Warung / Food', 'ATM / Bank', 'Rest Area / Toilet', 'Other Outlet'].map((cat) => {
+                    const active = logStopModal.stop_category === cat;
+                    return (
+                      <button
+                        key={cat}
+                        type="button"
+                        className="pressable"
+                        onClick={() =>
+                          setLogStopModal((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  stop_category: cat,
+                                  place_name:
+                                    !prev.place_name || ['Indomaret / Minimarket', 'Warung / Food', 'ATM / Bank', 'Rest Area / Toilet', 'Other Outlet'].includes(prev.place_name)
+                                      ? cat
+                                      : prev.place_name,
+                                }
+                              : null
+                          )
+                        }
+                        style={{
+                          padding: '6px 10px',
+                          borderRadius: '999px',
+                          fontSize: '11.5px',
+                          fontWeight: 700,
+                          border: active ? '1.5px solid #0072de' : '1px solid var(--color-border)',
+                          background: active ? '#ebf5ff' : 'var(--color-bg-surface)',
+                          color: active ? '#005bb5' : 'var(--color-text-primary)',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {cat}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
+                  {t('Outlet / Place Name')} *
+                </label>
+                <input
+                  id="input-log-stop-place"
+                  type="text"
+                  required
+                  className="gf-input"
+                  placeholder="Indomaret Jababeka / Warung Makan"
+                  value={logStopModal.place_name}
+                  onChange={(e) => setLogStopModal((prev) => (prev ? { ...prev, place_name: e.target.value } : null))}
+                />
+              </div>
+
+              <div>
+                <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
+                  {t('Storefront / Stop Photo (Optional)')}
+                </label>
+                <input
+                  id="input-log-stop-photo"
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  capture="environment"
+                  className="gf-input"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    const dataUrl = await compressImageFileToDataUrl(file, 1000, 0.75);
+                    setLogStopModal((prev) =>
+                      prev ? { ...prev, photo_data_url: dataUrl, photo_filename: file.name || 'stop.jpg' } : null
+                    );
+                  }}
+                />
+                {logStopModal.photo_data_url && (
+                  <div style={{ marginTop: '6px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <img
+                      src={logStopModal.photo_data_url}
+                      alt="Stop preview"
+                      style={{ width: '44px', height: '44px', objectFit: 'cover', borderRadius: '6px', border: '1px solid var(--color-border)' }}
+                    />
+                    <span className="type-caption" style={{ flex: 1 }}>{logStopModal.photo_filename}</span>
+                    <button
+                      type="button"
+                      className="gf-btn gf-btn-outline-danger gf-btn-sm"
+                      style={{ minHeight: '26px', padding: '0 8px', fontSize: '11px' }}
+                      onClick={() => setLogStopModal((prev) => (prev ? { ...prev, photo_data_url: '', photo_filename: '' } : null))}
+                    >
+                      {t('Remove')}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
+                  {t('Notes (Optional)')}
+                </label>
+                <input
+                  type="text"
+                  className="gf-input"
+                  placeholder="Penumpang beli minum / istirahat sebentar"
+                  value={logStopModal.notes}
+                  onChange={(e) => setLogStopModal((prev) => (prev ? { ...prev, notes: e.target.value } : null))}
+                />
+              </div>
+
+              <div style={{ display: 'flex', gap: '8px', marginTop: '4px' }}>
+                <button type="button" className="gf-btn gf-btn-secondary" style={{ flex: 1 }} onClick={() => setLogStopModal(null)}>
+                  {t('Cancel')}
+                </button>
+                <button id="btn-submit-log-stop" type="submit" className="gf-btn gf-btn-primary" style={{ flex: 1 }} disabled={logStopModal.loading}>
+                  {logStopModal.loading ? t('Loading...') : t('Log Stop')}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Driver Resume Trip + Integrated Parkir Liar Entry Modal */}
+      {resumeStopModal && (
+        <div
+          id="modal-driver-resume-stop"
+          className="gf-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('Resume Trip')}
+        >
+          <div className="gf-modal-card" style={{ maxWidth: '450px', width: '94vw', maxHeight: '90vh', overflowY: 'auto' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+              <div>
+                <h3 className="type-title" style={{ margin: 0 }}>{t('Resume Trip')}</h3>
+                <div className="type-caption">
+                  Stop #{resumeStopModal.stop.stop_sequence}: {resumeStopModal.stop.place_name}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="gf-btn gf-btn-ghost"
+                style={{ minHeight: '32px', padding: '0 8px' }}
+                onClick={() => setResumeStopModal(null)}
+              >
+                {t('Cancel')}
+              </button>
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (resumeStopModal.loading) return;
+                if (resumeStopModal.has_parking && (!resumeStopModal.parking_amount || Number(resumeStopModal.parking_amount) <= 0)) {
+                  setStatusBanner({ type: 'danger', text: t('Please enter a valid expense amount.') });
+                  return;
+                }
+                setResumeStopModal((prev) => (prev ? { ...prev, loading: true } : null));
+                try {
+                  await apiRequest(`/api/driver/trips/${resumeStopModal.tripId}/stops/${resumeStopModal.stop.id}/resume`, {
+                    method: 'POST',
+                    body: JSON.stringify({
+                      has_parking: resumeStopModal.has_parking,
+                      parking_amount: resumeStopModal.has_parking ? Number(resumeStopModal.parking_amount) : 0,
+                      is_parkir_liar: true,
+                      parking_note: resumeStopModal.parking_note.trim() || undefined,
+                      stop_photo_data_url: resumeStopModal.photo_data_url || undefined,
+                      stop_photo_filename: resumeStopModal.photo_filename || undefined,
+                    }),
+                  });
+                  const hadParking = resumeStopModal.has_parking;
+                  setResumeStopModal(null);
+                  setStatusBanner({
+                    type: 'success',
+                    text: hadParking
+                      ? t('Journey resumed! Stop duration & parking recorded.')
+                      : t('Journey resumed! Stop duration recorded.'),
+                  });
+                  if (user) await loadAllData(user);
+                } catch (err: any) {
+                  setResumeStopModal((prev) => (prev ? { ...prev, loading: false } : null));
+                  setStatusBanner({ type: 'danger', text: err.message });
+                }
+              }}
+              style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}
+            >
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '6px' }}>
+                <button
+                  type="button"
+                  className="pressable"
+                  onClick={() => setResumeStopModal((prev) => (prev ? { ...prev, has_parking: false } : null))}
+                  style={{
+                    padding: '9px 10px',
+                    borderRadius: '10px',
+                    border: !resumeStopModal.has_parking ? '1.5px solid #0072de' : '1px solid var(--color-border)',
+                    background: !resumeStopModal.has_parking ? '#ebf5ff' : 'var(--color-bg-surface)',
+                    color: !resumeStopModal.has_parking ? '#005bb5' : 'var(--color-text-secondary)',
+                    fontWeight: 700,
+                    fontSize: '12px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {t('No Parking Cost')}
+                </button>
+                <button
+                  id="btn-resume-toggle-parking"
+                  type="button"
+                  className="pressable"
+                  onClick={() => setResumeStopModal((prev) => (prev ? { ...prev, has_parking: true } : null))}
+                  style={{
+                    padding: '9px 10px',
+                    borderRadius: '10px',
+                    border: resumeStopModal.has_parking ? '1.5px solid #d97706' : '1px solid var(--color-border)',
+                    background: resumeStopModal.has_parking ? '#fef3c7' : 'var(--color-bg-surface)',
+                    color: resumeStopModal.has_parking ? '#92400e' : 'var(--color-text-secondary)',
+                    fontWeight: 700,
+                    fontSize: '12px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {t('Parkir Liar / Parking')}
+                </button>
+              </div>
+
+              {resumeStopModal.has_parking && (
+                <>
+                  <div>
+                    <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
+                      {t('Amount (Rp)')} *
+                    </label>
+                    <input
+                      id="input-resume-stop-parking-amount"
+                      type="number"
+                      min={1}
+                      required
+                      className="gf-input"
+                      style={{ fontSize: '16px', fontWeight: 800 }}
+                      placeholder="5000"
+                      value={resumeStopModal.parking_amount}
+                      onChange={(e) => setResumeStopModal((prev) => (prev ? { ...prev, parking_amount: e.target.value } : null))}
+                    />
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '6px' }}>
+                      {[2000, 3000, 5000, 10000].map((inc) => (
+                        <button
+                          key={inc}
+                          type="button"
+                          className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                          style={{ minHeight: '28px', padding: '0 9px', fontSize: '11.5px', fontWeight: 700 }}
+                          onClick={() =>
+                            setResumeStopModal((prev) =>
+                              prev ? { ...prev, parking_amount: String((Number(prev.parking_amount) || 0) + inc) } : null
+                            )
+                          }
+                        >
+                          +{inc / 1000}rb
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {!resumeStopModal.stop.stop_photo_data_url && (
+                    <div>
+                      <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
+                        {t('Storefront / Stop Photo (Optional)')}
+                      </label>
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        capture="environment"
+                        className="gf-input"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          const dataUrl = await compressImageFileToDataUrl(file, 1000, 0.75);
+                          setResumeStopModal((prev) =>
+                            prev ? { ...prev, photo_data_url: dataUrl, photo_filename: file.name || 'stop.jpg' } : null
+                          );
+                        }}
+                      />
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
+                      {t('Notes (Optional)')}
+                    </label>
+                    <input
+                      type="text"
+                      className="gf-input"
+                      placeholder={`Parkir Liar — ${resumeStopModal.stop.place_name}`}
+                      value={resumeStopModal.parking_note}
+                      onChange={(e) => setResumeStopModal((prev) => (prev ? { ...prev, parking_note: e.target.value } : null))}
+                    />
+                  </div>
+                </>
+              )}
+
+              <div style={{ display: 'flex', gap: '8px', marginTop: '4px' }}>
+                <button type="button" className="gf-btn gf-btn-secondary" style={{ flex: 1 }} onClick={() => setResumeStopModal(null)}>
+                  {t('Cancel')}
+                </button>
+                <button id="btn-submit-resume-stop" type="submit" className="gf-btn gf-btn-primary" style={{ flex: 1 }} disabled={resumeStopModal.loading}>
+                  {resumeStopModal.loading ? t('Loading...') : t('Resume Trip')}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
@@ -11587,6 +12049,24 @@ export function App() {
                                       {t('Parkir Liar (No Receipt)')}
                                     </span>
                                   )}
+                                  {ex.stop_place_name && (
+                                    <span
+                                      style={{
+                                        fontSize: '10px',
+                                        fontWeight: 800,
+                                        padding: '1px 6px',
+                                        borderRadius: '4px',
+                                        background: Number(ex.stop_passenger_confirmed) === 1 ? '#ebf5ff' : '#fef3c7',
+                                        color: Number(ex.stop_passenger_confirmed) === 1 ? '#005bb5' : '#92400e',
+                                        border: Number(ex.stop_passenger_confirmed) === 1 ? '1px solid #93c5fd' : '1px solid #fcd34d',
+                                      }}
+                                    >
+                                      Stop: {ex.stop_place_name}
+                                      {ex.stop_duration_minutes ? ` (${ex.stop_duration_minutes}m)` : ''} •{' '}
+                                      {Number(ex.stop_gps_verified || (ex.stop_latitude ? 1 : 0)) === 1 ? 'GPS ✓' : 'GPS —'}
+                                      {Number(ex.stop_passenger_confirmed) === 1 ? ` + ${t('Passenger Confirmed')} ✓` : ` • ${t('GPS Only')}`}
+                                    </span>
+                                  )}
                                   {ex.trip_commute_type && (
                                     <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', background: '#ebf5ff', color: '#005bb5', border: '1px solid #93c5fd' }}>
                                       {ex.trip_commute_type === 'COMMUTE_TO_FACTORY'
@@ -11636,6 +12116,21 @@ export function App() {
                                     onClick={() => handleOpenExpenseReceipt(ex)}
                                   >
                                     <FileText size={12} /> {t('View Receipt')}
+                                  </button>
+                                ) : ex.stop_photo_data_url ? (
+                                  <button
+                                    type="button"
+                                    className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                                    style={{ minHeight: '28px', padding: '0 8px', fontSize: '11px', gap: '5px' }}
+                                    onClick={() =>
+                                      setViewingReceiptModal({
+                                        url: ex.stop_photo_data_url,
+                                        title: `${t('Quick Stop')}: ${ex.stop_place_name || ex.description}`,
+                                        filename: ex.stop_photo_filename || 'stop.jpg',
+                                      })
+                                    }
+                                  >
+                                    <Camera size={12} /> {t('View Stop Photo')}
                                   </button>
                                 ) : Number(ex.no_receipt) === 1 ? (
                                   <span style={{ fontSize: '11px', fontWeight: 700, color: '#92400e' }}>{t('Parkir Liar (No Receipt)')}</span>
@@ -11724,6 +12219,24 @@ export function App() {
                               {t('Parkir Liar (No Receipt)')}
                             </span>
                           )}
+                          {ex.stop_place_name && (
+                            <span
+                              style={{
+                                fontSize: '10px',
+                                fontWeight: 800,
+                                padding: '1px 6px',
+                                borderRadius: '4px',
+                                background: Number(ex.stop_passenger_confirmed) === 1 ? '#ebf5ff' : '#fef3c7',
+                                color: Number(ex.stop_passenger_confirmed) === 1 ? '#005bb5' : '#92400e',
+                                border: Number(ex.stop_passenger_confirmed) === 1 ? '1px solid #93c5fd' : '1px solid #fcd34d',
+                              }}
+                            >
+                              Stop: {ex.stop_place_name}
+                              {ex.stop_duration_minutes ? ` (${ex.stop_duration_minutes}m)` : ''} •{' '}
+                              {Number(ex.stop_gps_verified || (ex.stop_latitude ? 1 : 0)) === 1 ? 'GPS ✓' : 'GPS —'}
+                              {Number(ex.stop_passenger_confirmed) === 1 ? ` + ${t('Passenger Confirmed')} ✓` : ` • ${t('GPS Only')}`}
+                            </span>
+                          )}
                           {ex.trip_commute_type && (
                             <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', background: '#ebf5ff', color: '#005bb5', border: '1px solid #93c5fd' }}>
                               {ex.trip_commute_type === 'COMMUTE_TO_FACTORY' ? 'Tol Berangkat' : 'Tol Pulang'} •{' '}
@@ -11740,7 +12253,7 @@ export function App() {
                         )}
 
                         <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap', paddingTop: '6px', borderTop: '1px solid var(--color-divider)' }}>
-                          {(ex.receipt_data_url || ex.receipt_document_id) && (
+                          {(ex.receipt_data_url || ex.receipt_document_id) ? (
                             <button
                               type="button"
                               className="gf-btn gf-btn-secondary gf-btn-sm pressable"
@@ -11749,7 +12262,22 @@ export function App() {
                             >
                               <FileText size={13} /> {t('View Receipt')}
                             </button>
-                          )}
+                          ) : ex.stop_photo_data_url ? (
+                            <button
+                              type="button"
+                              className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                              style={{ minHeight: '32px', padding: '0 10px', fontSize: '11.5px', gap: '5px' }}
+                              onClick={() =>
+                                setViewingReceiptModal({
+                                  url: ex.stop_photo_data_url,
+                                  title: `${t('Quick Stop')}: ${ex.stop_place_name || ex.description}`,
+                                  filename: ex.stop_photo_filename || 'stop.jpg',
+                                })
+                              }
+                            >
+                              <Camera size={13} /> {t('View Stop Photo')}
+                            </button>
+                          ) : null}
                           <div style={{ flex: 1, display: 'flex', justifyContent: 'flex-end' }}>
                             {renderActionButtons(ex, true)}
                           </div>
@@ -15163,6 +15691,98 @@ export function App() {
                         </div>
                       </div>
                     )}
+                    {Array.isArray(rec.stops) && rec.stops.length > 0 && (
+                      <div
+                        id="audit-trip-stops"
+                        style={{
+                          marginTop: '4px',
+                          padding: '10px',
+                          borderRadius: '10px',
+                          background: 'var(--color-bg-subtle)',
+                          border: '1px solid var(--color-border)',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '6px',
+                        }}
+                      >
+                        <div style={{ fontSize: '12px', fontWeight: 800, color: 'var(--color-text-primary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                          <MapPin size={14} style={{ color: '#0072de' }} />
+                          <span>{t('Quick Stops')} ({rec.stops.length})</span>
+                        </div>
+                        {rec.stops.map((stItem: any) => (
+                          <div
+                            key={stItem.id}
+                            style={{
+                              padding: '7px 9px',
+                              borderRadius: '8px',
+                              background: 'var(--color-bg-surface)',
+                              border: '1px solid var(--color-divider)',
+                              fontSize: '11.5px',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: '3px',
+                            }}
+                          >
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                              <strong>
+                                #{stItem.stop_sequence} {stItem.place_name} ({stItem.stop_category})
+                              </strong>
+                              <span className="mono" style={{ fontSize: '10.5px', color: 'var(--color-text-secondary)' }}>
+                                {stItem.arrived_at ? new Date(stItem.arrived_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}
+                                {stItem.departed_at ? ` – ${new Date(stItem.departed_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}
+                                {stItem.duration_minutes ? ` (${stItem.duration_minutes}m)` : ''}
+                              </span>
+                            </div>
+                            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                              <span
+                                style={{
+                                  fontSize: '10px',
+                                  fontWeight: 800,
+                                  padding: '1px 6px',
+                                  borderRadius: '4px',
+                                  background: Number(stItem.passenger_confirmed) === 1 ? '#ebf5ff' : '#fef3c7',
+                                  color: Number(stItem.passenger_confirmed) === 1 ? '#005bb5' : '#92400e',
+                                }}
+                              >
+                                {Number(stItem.gps_verified) === 1 ? 'GPS ✓' : 'GPS —'}
+                                {Number(stItem.passenger_confirmed) === 1 ? ` + ${t('Passenger Confirmed')} ✓` : ` • ${t('GPS Only')}`}
+                              </span>
+                              {stItem.parking_amount && (
+                                <span className="mono" style={{ fontSize: '10.5px', fontWeight: 800, color: '#92400e' }}>
+                                  Parkir Liar: {formatIdr(stItem.parking_amount)}
+                                </span>
+                              )}
+                              {stItem.latitude && stItem.longitude && (
+                                <a
+                                  href={`https://maps.google.com/?q=${stItem.latitude},${stItem.longitude}`}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  style={{ fontSize: '10.5px', fontWeight: 700, color: '#0072de', textDecoration: 'underline' }}
+                                >
+                                  {t('Open GPS Pin')}
+                                </a>
+                              )}
+                              {stItem.stop_photo_data_url && (
+                                <button
+                                  type="button"
+                                  className="gf-btn gf-btn-secondary gf-btn-sm"
+                                  style={{ minHeight: '22px', padding: '0 6px', fontSize: '10px' }}
+                                  onClick={() =>
+                                    setViewingReceiptModal({
+                                      url: stItem.stop_photo_data_url,
+                                      title: `${t('Quick Stop')} #${stItem.stop_sequence}: ${stItem.place_name}`,
+                                      filename: stItem.stop_photo_filename || 'stop.jpg',
+                                    })
+                                  }
+                                >
+                                  <Camera size={10} /> {t('View Stop Photo')}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                     {rec.transferred_to_trip_id && <div><strong>{t('Transferred To')}:</strong> #{rec.transferred_to_trip_id}</div>}
                     {rec.transferred_from_trip_id && <div><strong>{t('Transferred From')}:</strong> #{rec.transferred_from_trip_id}</div>}
                     {rec.cancellation_reason && <div><strong>{t('Cancellation Reason')}:</strong> {rec.cancellation_reason}</div>}
@@ -16701,6 +17321,170 @@ export function App() {
                               onChange={(e) => setActiveTripParkingInput({ ...activeTripParkingInput, [tripId]: e.target.value })}
                             />
 
+                            {/* In-Trip Quick Stops (Warung / Indomaret / Outlet + Parkir Liar Logging) */}
+                            {(() => {
+                              const tripStops: any[] = Array.isArray(d.stops) ? d.stops : [];
+                              const activeStop = tripStops.find((s: any) => s.status === 'STOPPED') || null;
+                              return (
+                                <div
+                                  id="driver-trip-stops-section"
+                                  style={{
+                                    border: activeStop ? '1.5px solid #d97706' : '1px solid var(--color-border)',
+                                    background: activeStop ? 'rgba(245, 158, 11, 0.08)' : 'var(--color-bg-subtle)',
+                                    borderRadius: '12px',
+                                    padding: '10px 12px',
+                                    display: 'flex',
+                                    flexDirection: 'column',
+                                    gap: '8px',
+                                  }}
+                                >
+                                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                      <MapPin size={14} style={{ color: activeStop ? '#d97706' : '#0072de', flexShrink: 0 }} />
+                                      <span style={{ fontWeight: 800, fontSize: '12.5px', color: 'var(--color-text-primary)' }}>
+                                        {t('Quick Stops')} {tripStops.length > 0 ? `(${tripStops.length})` : ''}
+                                      </span>
+                                    </div>
+                                    {activeStop ? (
+                                      <button
+                                        id={`btn-driver-resume-stop-${activeStop.id}`}
+                                        type="button"
+                                        className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                                        style={{ minHeight: '30px', padding: '0 10px', fontSize: '11.5px', background: '#d97706', borderColor: '#d97706' }}
+                                        onClick={() =>
+                                          setResumeStopModal({
+                                            tripId: Number(tripId),
+                                            stop: activeStop,
+                                            has_parking: false,
+                                            parking_amount: '',
+                                            parking_note: '',
+                                            photo_data_url: activeStop.stop_photo_data_url || '',
+                                            photo_filename: activeStop.stop_photo_filename || '',
+                                            loading: false,
+                                          })
+                                        }
+                                      >
+                                        <Play size={12} /> {t('Resume Trip')}
+                                      </button>
+                                    ) : (
+                                      <button
+                                        id={`btn-driver-log-stop-${tripId}`}
+                                        type="button"
+                                        className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                                        style={{ minHeight: '30px', padding: '0 10px', fontSize: '11.5px' }}
+                                        onClick={() =>
+                                          setLogStopModal({
+                                            tripId: Number(tripId),
+                                            stop_category: 'Convenience Store',
+                                            place_name: '',
+                                            notes: '',
+                                            photo_data_url: '',
+                                            photo_filename: '',
+                                            loading: false,
+                                          })
+                                        }
+                                      >
+                                        <Plus size={12} /> {t('Log Stop')}
+                                      </button>
+                                    )}
+                                  </div>
+
+                                  {activeStop && (
+                                    <div
+                                      style={{
+                                        padding: '8px 10px',
+                                        borderRadius: '8px',
+                                        background: '#fffbeb',
+                                        border: '1px solid #fcd34d',
+                                        color: '#92400e',
+                                        fontSize: '11.5px',
+                                        display: 'flex',
+                                        justifyContent: 'space-between',
+                                        alignItems: 'center',
+                                        gap: '8px',
+                                        flexWrap: 'wrap',
+                                      }}
+                                    >
+                                      <div>
+                                        <strong>{t('Active Stop')}:</strong> #{activeStop.stop_sequence} {activeStop.place_name} ({activeStop.stop_category})
+                                        <div style={{ fontSize: '11px', marginTop: '2px', opacity: 0.9 }}>
+                                          {activeStop.arrived_at ? new Date(activeStop.arrived_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}
+                                          {' • '}
+                                          {Number(activeStop.passenger_confirmed) === 1 ? t('Passenger Confirmed') : t('GPS Only')}
+                                        </div>
+                                      </div>
+                                    </div>
+                                  )}
+
+                                  {tripStops.length > 0 && (
+                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                                      {tripStops.map((st: any) => {
+                                        const arrStr = st.arrived_at ? new Date(st.arrived_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+                                        const depStr = st.departed_at ? new Date(st.departed_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+                                        const isConfirmed = Number(st.passenger_confirmed) === 1;
+                                        return (
+                                          <div
+                                            key={st.id}
+                                            style={{
+                                              display: 'flex',
+                                              justifyContent: 'space-between',
+                                              alignItems: 'center',
+                                              gap: '8px',
+                                              flexWrap: 'wrap',
+                                              fontSize: '11.5px',
+                                              padding: '6px 8px',
+                                              borderRadius: '8px',
+                                              background: 'var(--color-surface)',
+                                              border: '1px solid var(--color-divider)',
+                                            }}
+                                          >
+                                            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0 }}>
+                                              <span style={{ fontWeight: 700, color: 'var(--color-text-primary)' }}>
+                                                #{st.stop_sequence} {st.place_name}
+                                              </span>
+                                              <span style={{ fontSize: '10.5px', color: 'var(--color-text-secondary)' }}>
+                                                {arrStr}{depStr ? `–${depStr}` : ` (${t('Active Stop')})`}
+                                                {st.duration_minutes != null ? ` • ${st.duration_minutes}m` : ''}
+                                                {' • '}
+                                                {Number(st.gps_verified) === 1 ? 'GPS ✓' : 'No GPS'}
+                                                {' • '}
+                                                <span style={{ color: isConfirmed ? '#0072de' : 'var(--color-text-secondary)', fontWeight: isConfirmed ? 700 : 500 }}>
+                                                  {isConfirmed ? `${t('Passenger Confirmed')} ✓` : t('GPS Only')}
+                                                </span>
+                                              </span>
+                                            </div>
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+                                              {st.parking_amount ? (
+                                                <span className="mono" style={{ fontWeight: 800, fontSize: '11px', color: '#92400e' }}>
+                                                  {formatIdr(st.parking_amount)}
+                                                </span>
+                                              ) : null}
+                                              {st.stop_photo_data_url && (
+                                                <button
+                                                  type="button"
+                                                  className="gf-btn gf-btn-ghost gf-btn-sm"
+                                                  style={{ minHeight: '24px', padding: '0 6px', fontSize: '10.5px' }}
+                                                  onClick={() =>
+                                                    setViewingReceiptModal({
+                                                      title: `#${st.stop_sequence} ${st.place_name}`,
+                                                      url: st.stop_photo_data_url,
+                                                      filename: st.stop_photo_filename || 'stop-photo.jpg',
+                                                    })
+                                                  }
+                                                >
+                                                  <Camera size={11} />
+                                                </button>
+                                              )}
+                                            </div>
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })()}
+
                             {/* Gojek-Style In-Trip Extra Costs (Parkir Liar, Parkir Resmi, Tol, BBM / EV Charge) */}
                             {(() => {
                               const tripExpenses = expenses.filter((ex) => Number(ex.trip_request_id) === Number(tripId));
@@ -17344,6 +18128,48 @@ export function App() {
                                 title={t('End Odometer Photo')}
                               />
                             )}
+                          </div>
+                        )}
+
+                        {Array.isArray(trip.stops) && trip.stops.length > 0 && (
+                          <div
+                            style={{
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: '4px',
+                              paddingTop: '6px',
+                              borderTop: '1px dashed var(--color-divider)',
+                            }}
+                          >
+                            <span className="type-caption" style={{ fontWeight: 700, color: '#0072de' }}>
+                              {t('Quick Stops')} ({trip.stops.length})
+                            </span>
+                            {trip.stops.map((st: any) => (
+                              <div
+                                key={st.id}
+                                className="type-caption"
+                                style={{
+                                  display: 'flex',
+                                  justifyContent: 'space-between',
+                                  alignItems: 'center',
+                                  gap: '6px',
+                                  flexWrap: 'wrap',
+                                  color: 'var(--color-text-secondary)',
+                                }}
+                              >
+                                <span>
+                                  #{st.stop_sequence} <strong>{st.place_name}</strong>
+                                  {st.duration_minutes != null ? ` (${st.duration_minutes}m)` : ''}
+                                  {' • '}
+                                  {Number(st.passenger_confirmed) === 1 ? `${t('Passenger Confirmed')} ✓` : t('GPS Only')}
+                                </span>
+                                {st.parking_amount ? (
+                                  <span className="mono" style={{ fontWeight: 700, color: '#92400e' }}>
+                                    {formatIdr(st.parking_amount)}
+                                  </span>
+                                ) : null}
+                              </div>
+                            ))}
                           </div>
                         )}
 
@@ -21565,6 +22391,123 @@ export function App() {
             )}
           </div>
         ) : null}
+
+        {/* Passenger Quick Stops Card (1-Tap Optional Stop Confirmation) */}
+        {Array.isArray(tripToShow?.stops) && tripToShow.stops.length > 0 && (
+          <div
+            id="passenger-trip-stops-card"
+            style={{
+              padding: '12px 14px',
+              borderRadius: 'var(--radius-card)',
+              background: 'var(--color-bg-subtle)',
+              border: '1px solid var(--color-border)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '8px',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <MapPin size={14} style={{ color: '#0072de', flexShrink: 0 }} />
+                <span style={{ fontSize: '12.5px', fontWeight: 800, color: 'var(--color-text-primary)' }}>
+                  {t('Quick Stops')} ({tripToShow.stops.length})
+                </span>
+              </div>
+              <span className="type-caption" style={{ color: 'var(--color-text-secondary)' }}>
+                GPS ✓
+              </span>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+              {tripToShow.stops.map((st: any) => {
+                const isConfirmed = Number(st.passenger_confirmed) === 1;
+                const isActiveStop = st.status === 'STOPPED';
+                const arrTime = st.arrived_at ? new Date(st.arrived_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+                const depTime = st.departed_at ? new Date(st.departed_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+                return (
+                  <div
+                    key={st.id}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: '10px',
+                      flexWrap: 'wrap',
+                      padding: '8px 10px',
+                      borderRadius: '10px',
+                      background: 'var(--color-surface)',
+                      border: isActiveStop ? '1px solid #d97706' : '1px solid var(--color-divider)',
+                    }}
+                  >
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0, flex: '1 1 160px' }}>
+                      <div style={{ fontSize: '12.5px', fontWeight: 800, color: 'var(--color-text-primary)', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                        <span>#{st.stop_sequence} {st.place_name}</span>
+                        {isActiveStop && (
+                          <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '9999px', background: '#fef3c7', color: '#92400e' }}>
+                            {t('Active Stop')}
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ fontSize: '11px', color: 'var(--color-text-secondary)' }}>
+                        {arrTime}{depTime ? `–${depTime}` : ''}{st.duration_minutes != null ? ` (${st.duration_minutes}m)` : ''}
+                        {st.parking_amount ? ` • ${t('Parkir Liar')} ${formatIdr(st.parking_amount)}` : ''}
+                      </div>
+                    </div>
+
+                    {isConfirmed ? (
+                      <span
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '4px',
+                          padding: '4px 9px',
+                          borderRadius: '9999px',
+                          background: 'rgba(0, 114, 222, 0.12)',
+                          border: '1px solid rgba(0, 114, 222, 0.28)',
+                          color: '#0072de',
+                          fontSize: '11px',
+                          fontWeight: 700,
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        <CheckCircle2 size={12} /> {t('Passenger Confirmed')} ✓
+                      </span>
+                    ) : (
+                      <button
+                        id={`btn-passenger-confirm-stop-${st.id}`}
+                        type="button"
+                        className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                        style={{ minHeight: '30px', padding: '0 10px', fontSize: '11.5px', whiteSpace: 'nowrap' }}
+                        disabled={confirmStopLoadingId === Number(st.id)}
+                        onClick={async () => {
+                          setConfirmStopLoadingId(Number(st.id));
+                          try {
+                            await apiRequest(`/api/trips/${tripToShow.id}/stops/${st.id}/confirm`, {
+                              method: 'POST',
+                            });
+                            setStatusBanner({ type: 'success', text: t('Stop confirmed!') });
+                            await loadAllData(user);
+                          } catch (err: any) {
+                            setStatusBanner({ type: 'danger', text: err?.message || 'Failed to confirm stop' });
+                          } finally {
+                            setConfirmStopLoadingId(null);
+                          }
+                        }}
+                      >
+                        {confirmStopLoadingId === Number(st.id) ? (
+                          <Loader2 size={12} className="spin" />
+                        ) : (
+                          <CheckCircle2 size={12} />
+                        )}{' '}
+                        {t('Confirm Stop')}
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Clean Boarding Confirmation & Cancel Row (Zero Verbose Paragraphs) */}
         {!isStarted && tripToShow?.status === 'APPROVED' && (

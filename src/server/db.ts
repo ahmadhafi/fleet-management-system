@@ -1017,6 +1017,54 @@ function initializeSchema(db: AppDatabase) {
       );
     `);
   } catch {}
+  // In-Trip Quick Stops (Warung / Indomaret / Outlet) & Parkir Liar GPS + Passenger Confirmation linkage
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS trip_stops (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        trip_request_id INTEGER NOT NULL REFERENCES trip_requests(id),
+        driver_user_id INTEGER NOT NULL REFERENCES users(id),
+        stop_sequence INTEGER NOT NULL DEFAULT 1,
+        stop_category TEXT NOT NULL DEFAULT 'Minimarket',
+        place_name TEXT NOT NULL,
+        notes TEXT,
+        latitude REAL,
+        longitude REAL,
+        gps_verified INTEGER NOT NULL DEFAULT 0,
+        arrived_at TEXT NOT NULL,
+        departed_at TEXT,
+        duration_minutes INTEGER,
+        status TEXT NOT NULL DEFAULT 'STOPPED' CHECK (status IN ('STOPPED', 'RESUMED')),
+        passenger_confirmed INTEGER NOT NULL DEFAULT 0,
+        passenger_confirmed_by INTEGER REFERENCES users(id),
+        passenger_confirmed_by_name TEXT,
+        passenger_confirmed_at TEXT,
+        stop_photo_data_url TEXT,
+        stop_photo_filename TEXT,
+        parking_expense_id INTEGER REFERENCES expenses(id),
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+    `);
+  } catch {}
+  try {
+    db.exec('ALTER TABLE expenses ADD COLUMN trip_stop_id INTEGER REFERENCES trip_stops(id);');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE expenses ADD COLUMN stop_place_name TEXT;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE expenses ADD COLUMN stop_latitude REAL;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE expenses ADD COLUMN stop_longitude REAL;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE expenses ADD COLUMN stop_duration_minutes INTEGER;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE expenses ADD COLUMN stop_passenger_confirmed INTEGER NOT NULL DEFAULT 0;');
+  } catch {}
   try {
     db.exec(`
       CREATE INDEX IF NOT EXISTS idx_bookings_vehicle_status_time ON bookings (vehicle_id, status, start_time, end_time);
@@ -1025,6 +1073,7 @@ function initializeSchema(db: AppDatabase) {
       CREATE INDEX IF NOT EXISTS idx_notifications_user_read ON notifications (user_id, is_read);
       CREATE INDEX IF NOT EXISTS idx_opfund_tx_driver ON operational_fund_transactions (driver_profile_id, id DESC);
       CREATE INDEX IF NOT EXISTS idx_opfund_topup_status ON operational_fund_topup_requests (status, driver_profile_id);
+      CREATE INDEX IF NOT EXISTS idx_trip_stops_trip ON trip_stops (trip_request_id, stop_sequence);
     `);
   } catch {}
 }

@@ -1586,6 +1586,26 @@ export const TRANSLATION_ITEMS: TranslationItem[] = [
   { en: 'Approved Amount (Rp)', id: 'Nominal Disetujui (Rp)', ko: '승인 금액 (Rp)' },
   { en: 'Trip Log & Operational Funds', id: 'Riwayat Perjalanan & Dana Operasional', ko: '운행 기록 및 운영 자금' },
   { en: 'Claim deleted.', id: 'Klaim berhasil dihapus.', ko: '청구가 삭제되었습니다.' },
+  // In-Trip Quick Stops (Warung / Indomaret / Outlet) & Parkir Liar Stop Verification
+  { en: 'Log Stop', id: 'Catat Singgah', ko: '경유지 기록' },
+  { en: 'Quick Stop', id: 'Singgah Singkat', ko: '단기 정차' },
+  { en: 'Quick Stops', id: 'Riwayat Singgah', ko: '경유 정차 기록' },
+  { en: 'Resume Trip', id: 'Lanjut Perjalanan', ko: '운행 재개' },
+  { en: 'Active Stop', id: 'Sedang Singgah', ko: '정차 중' },
+  { en: 'Stop Category', id: 'Jenis Tempat Singgah', ko: '정차 유형' },
+  { en: 'Outlet / Place Name', id: 'Nama Toko / Lokasi Singgah', ko: '매장 / 정차 위치명' },
+  { en: 'Storefront / Stop Photo (Optional)', id: 'Foto Lokasi / Toko (Opsional)', ko: '매장 / 정차 사진 (선택)' },
+  { en: 'No Parking Cost', id: 'Tanpa Biaya Parkir', ko: '주차비 없음' },
+  { en: 'Parkir Liar / Parking', id: 'Ada Parkir Liar / Parkir', ko: '비공식/유료 주차 있음' },
+  { en: 'Confirm Stop', id: 'Konfirmasi Singgah', ko: '정차 확인' },
+  { en: 'Passenger Confirmed', id: 'Dikonfirmasi Penumpang', ko: '탑승객 확인됨' },
+  { en: 'GPS Only', id: 'GPS Saja', ko: 'GPS만 확인' },
+  { en: 'View Stop Photo', id: 'Lihat Foto Lokasi', ko: '정차 사진 보기' },
+  { en: 'Quick stop recorded with GPS & timestamp!', id: 'Singgah singkat tercatat dengan GPS & waktu!', ko: 'GPS 및 시간과 함께 단기 정차가 기록되었습니다!' },
+  { en: 'Journey resumed! Stop duration & parking recorded.', id: 'Perjalanan dilanjutkan! Durasi singgah & parkir tercatat.', ko: '운행이 재개되었습니다! 정차 시간 및 주차비가 기록되었습니다.' },
+  { en: 'Journey resumed! Stop duration recorded.', id: 'Perjalanan dilanjutkan! Durasi singgah tercatat.', ko: '운행이 재개되었습니다! 정차 시간이 기록되었습니다.' },
+  { en: 'Stop confirmed! Fleet Manager can now see your verification.', id: 'Singgah dikonfirmasi! Fleet Manager kini melihat verifikasi Anda.', ko: '정차가 확인되었습니다! 차량 관리자에게 표시됩니다.' },
+  { en: 'Open GPS Pin', id: 'Buka Titik GPS', ko: 'GPS 위치 열기' },
 ];
 
 /**

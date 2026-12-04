@@ -2335,6 +2335,23 @@ export function createApp() {
     return { balanceBefore, balanceAfter, actualDelta };
   };
 
+  const getTripStops = (db: ReturnType<typeof getDb>, tripId: number) => {
+    if (!tripId || tripId <= 0) return [];
+    return db
+      .prepare(
+        `SELECT ts.*,
+                e.amount as parking_amount,
+                e.approval_status as parking_approval_status,
+                e.fare_assigned_amount as parking_fare_assigned_amount,
+                e.no_receipt as parking_no_receipt
+         FROM trip_stops ts
+         LEFT JOIN expenses e ON e.id = ts.parking_expense_id
+         WHERE ts.trip_request_id = ?
+         ORDER BY ts.stop_sequence ASC, ts.id ASC`
+      )
+      .all(tripId) as Array<Record<string, unknown>>;
+  };
+
   app.get('/api/drivers', requireAuth, (req: Request, res: Response) => {
     const db = getDb();
     const drivers = db
@@ -3774,6 +3791,7 @@ export function createApp() {
         ...r,
         decisions,
         events,
+        stops: getTripStops(db, Number(r.id)),
         requires_dual_approval: hasHwsAccount,
         pic_approved: picApproved,
         hws_approved: hwsApproved,
@@ -4974,9 +4992,10 @@ export function createApp() {
         ? db.prepare(`${standaloneQuery} AND v.default_driver_id = ? ORDER BY b.start_time ASC`).all(user.driver_profile_id ?? -1)
         : db.prepare(`${standaloneQuery} ORDER BY b.start_time ASC`).all();
 
-    const rows = [...tripRows, ...standaloneRows].sort((a: any, b: any) =>
-      String(a.start_time || '').localeCompare(String(b.start_time || ''))
-    );
+    const rows = [
+      ...(tripRows as any[]).map((r) => ({ ...r, stops: getTripStops(db, Number(r.id)) })),
+      ...standaloneRows,
+    ].sort((a: any, b: any) => String(a.start_time || '').localeCompare(String(b.start_time || '')));
 
     res.set('Cache-Control', 'no-store');
     res.json({ scheduleTrips: rows, trips: rows, can_view_all_schedules: canViewAllSchedules });
@@ -5091,6 +5110,7 @@ export function createApp() {
       .map((row) => ({
         ...row,
         decisions: decisionsStmt.all(row.id),
+        stops: getTripStops(db, Number(row.id)),
       }));
 
     res.set('Cache-Control', 'no-store');
@@ -6686,7 +6706,11 @@ export function createApp() {
       ORDER BY a.effective_start DESC
     `;
 
-    const dispatches = filterDriverProfileId ? db.prepare(query).all(filterDriverProfileId) : db.prepare(query).all();
+    const rawDispatches = (filterDriverProfileId ? db.prepare(query).all(filterDriverProfileId) : db.prepare(query).all()) as Array<Record<string, unknown>>;
+    const dispatches = rawDispatches.map((d) => ({
+      ...d,
+      stops: d.trip_request_id ? getTripStops(db, Number(d.trip_request_id)) : [],
+    }));
     res.json({ dispatches });
   });
 
@@ -7462,6 +7486,355 @@ export function createApp() {
     res.json({ trip: enriched || db.prepare('SELECT * FROM trip_requests WHERE id = ?').get(tripId) });
   });
 
+  // ============================================================================
+  // 6C. IN-TRIP QUICK STOPS (WARUNG / INDOMARET / OUTLET) & PARKIR LIAR LINKAGE
+  // ============================================================================
+
+  const sanitizeOptionalStopPhoto = (rawDataUrl: unknown, rawFileName: unknown) => {
+    if (!rawDataUrl || typeof rawDataUrl !== 'string') return { dataUrl: null, fileName: null };
+    const trimmed = rawDataUrl.trim();
+    if (!trimmed) return { dataUrl: null, fileName: null };
+    const match = trimmed.match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,(.+)$/i);
+    if (!match) return { error: 'Stop photo must be a valid JPEG, PNG, or WEBP image.' };
+    const buf = Buffer.from(match[2], 'base64');
+    if (buf.length === 0 || buf.length > 8 * 1024 * 1024) {
+      return { error: 'Stop photo size exceeds 8 MB limit or is empty.' };
+    }
+    const cleanName =
+      typeof rawFileName === 'string' && rawFileName.trim()
+        ? rawFileName.trim()
+        : `stop_photo_${Date.now()}.jpg`;
+    return { dataUrl: trimmed, fileName: cleanName };
+  };
+
+  app.get('/api/trips/:id/stops', requireAuth, (req: Request, res: Response) => {
+    const db = getDb();
+    const tripId = Number(req.params.id);
+    const trip = db.prepare('SELECT id, requester_id FROM trip_requests WHERE id = ?').get(tripId) as
+      | { id: number; requester_id: number }
+      | undefined;
+    if (!trip) {
+      res.status(404).json({ error: 'Trip not found' });
+      return;
+    }
+    const stops = getTripStops(db, tripId);
+    res.json({ stops });
+  });
+
+  // Driver logs an in-trip quick stop (Indomaret, Warung, ATM, Rest Area, etc.) with GPS + timestamp + optional storefront photo
+  app.post('/api/driver/trips/:id/stops', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), (req: Request, res: Response) => {
+    const db = getDb();
+    const user = req.user!;
+    const tripId = Number(req.params.id);
+    const trip = db.prepare('SELECT * FROM trip_requests WHERE id = ?').get(tripId) as any;
+    if (!trip) {
+      res.status(404).json({ error: 'Trip not found' });
+      return;
+    }
+    if (String(trip.status || '').toUpperCase() !== 'IN_PROGRESS') {
+      res.status(400).json({ error: 'Quick stops can only be logged while a trip is IN_PROGRESS.' });
+      return;
+    }
+
+    const activeStop = db
+      .prepare("SELECT id, place_name FROM trip_stops WHERE trip_request_id = ? AND status = 'STOPPED' LIMIT 1")
+      .get(tripId) as { id: number; place_name: string } | undefined;
+    if (activeStop) {
+      res.status(409).json({
+        code: 'STOP_ALREADY_ACTIVE',
+        error: `Please resume your active stop (${activeStop.place_name}) before logging another stop.`,
+      });
+      return;
+    }
+
+    const stopCategory = String(req.body?.stop_category || 'Minimarket').trim().slice(0, 60) || 'Minimarket';
+    const placeName = String(req.body?.place_name || stopCategory).trim().slice(0, 140);
+    if (!placeName) {
+      res.status(400).json({ error: 'Stop location / outlet name is required.' });
+      return;
+    }
+    const notes = req.body?.notes ? String(req.body.notes).trim().slice(0, 300) : null;
+
+    const rawLat = req.body?.latitude;
+    const rawLon = req.body?.longitude;
+    const latNum = rawLat !== undefined && rawLat !== null && rawLat !== '' ? Number(rawLat) : null;
+    const lonNum = rawLon !== undefined && rawLon !== null && rawLon !== '' ? Number(rawLon) : null;
+    const hasValidGps =
+      latNum !== null &&
+      lonNum !== null &&
+      !Number.isNaN(latNum) &&
+      !Number.isNaN(lonNum) &&
+      Math.abs(latNum) <= 90 &&
+      Math.abs(lonNum) <= 180;
+
+    const photoParsed = sanitizeOptionalStopPhoto(req.body?.stop_photo_data_url, req.body?.stop_photo_filename);
+    if ('error' in photoParsed && photoParsed.error) {
+      res.status(400).json({ error: photoParsed.error });
+      return;
+    }
+
+    const countRow = db
+      .prepare('SELECT COUNT(*) as cnt FROM trip_stops WHERE trip_request_id = ?')
+      .get(tripId) as { cnt?: number } | undefined;
+    const stopSeq = Number(countRow?.cnt || 0) + 1;
+    const arrivedAt = new Date().toISOString();
+
+    const ins = db
+      .prepare(
+        `INSERT INTO trip_stops (
+          trip_request_id, driver_user_id, stop_sequence, stop_category, place_name, notes,
+          latitude, longitude, gps_verified, arrived_at, status,
+          stop_photo_data_url, stop_photo_filename
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'STOPPED', ?, ?)`
+      )
+      .run(
+        tripId,
+        user.id,
+        stopSeq,
+        stopCategory,
+        placeName,
+        notes,
+        hasValidGps ? latNum : null,
+        hasValidGps ? lonNum : null,
+        hasValidGps ? 1 : 0,
+        arrivedAt,
+        photoParsed.dataUrl,
+        photoParsed.fileName
+      );
+
+    const stopId = Number(ins.lastInsertRowid);
+    const createdStop = db.prepare('SELECT * FROM trip_stops WHERE id = ?').get(stopId);
+
+    // Notify passenger so they can optionally 1-tap confirm the quick stop
+    try {
+      if (trip.requester_id && Number(trip.requester_id) !== user.id) {
+        sendUserNotification(db, {
+          userId: Number(trip.requester_id),
+          triggerType: 'TRIP_STOP_LOGGED',
+          title: `Quick Stop #${stopSeq}: ${placeName}`,
+          body: `${user.nickname} mencatat pemberhentian singkat di ${placeName} (${stopCategory}). Ketuk "Confirm Stop" di layar perjalanan jika sesuai.`,
+          relatedEntityType: 'TRIP_REQUEST',
+          relatedEntityId: tripId,
+        });
+      }
+    } catch {}
+
+    recordAudit(db, user, 'TRIP_STOP_LOGGED', 'TRIP_STOP', stopId, null, createdStop);
+    broadcastTripUpdate(db, tripId, 'TRIP_STOP_LOGGED', { stop_id: stopId, place_name: placeName });
+    res.status(201).json({ ok: true, stop: createdStop, stops: getTripStops(db, tripId) });
+  });
+
+  // Driver resumes journey from active stop, records duration, and optionally logs linked Parkir Liar / Parking expense
+  app.post('/api/driver/trips/:id/stops/:stopId/resume', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), (req: Request, res: Response) => {
+    const db = getDb();
+    const user = req.user!;
+    const tripId = Number(req.params.id);
+    const stopId = Number(req.params.stopId);
+
+    const trip = db.prepare('SELECT * FROM trip_requests WHERE id = ?').get(tripId) as any;
+    if (!trip) {
+      res.status(404).json({ error: 'Trip not found' });
+      return;
+    }
+    const stop = db
+      .prepare('SELECT * FROM trip_stops WHERE id = ? AND trip_request_id = ?')
+      .get(stopId, tripId) as any;
+    if (!stop) {
+      res.status(404).json({ error: 'Trip stop not found' });
+      return;
+    }
+    if (String(stop.status || '').toUpperCase() === 'RESUMED') {
+      res.status(409).json({ error: 'This stop has already been resumed.' });
+      return;
+    }
+
+    const photoParsed = sanitizeOptionalStopPhoto(req.body?.stop_photo_data_url, req.body?.stop_photo_filename);
+    if ('error' in photoParsed && photoParsed.error) {
+      res.status(400).json({ error: photoParsed.error });
+      return;
+    }
+
+    const finalPhotoUrl = photoParsed.dataUrl || stop.stop_photo_data_url || null;
+    const finalPhotoName = photoParsed.fileName || stop.stop_photo_filename || null;
+    const departedAt = new Date().toISOString();
+    const arrivedMs = stop.arrived_at ? new Date(String(stop.arrived_at)).getTime() : Date.now();
+    const durationMinutes = Math.max(1, Math.round((Date.now() - arrivedMs) / 60000));
+
+    const hasParking = req.body?.has_parking === true || req.body?.has_parking === 1 || Number(req.body?.parking_amount || 0) > 0;
+    const parkingAmount = hasParking ? Number(req.body?.parking_amount || 0) : 0;
+    const isParkirLiar = req.body?.is_parkir_liar !== false && req.body?.no_receipt !== 0;
+
+    if (hasParking && (Number.isNaN(parkingAmount) || parkingAmount <= 0)) {
+      res.status(400).json({ error: 'Valid parking amount (> 0) is required when logging parking.' });
+      return;
+    }
+
+    let createdExpense: any = null;
+    let updatedBalance: number | null = null;
+    let parkingExpenseId: number | null = null;
+
+    if (hasParking && parkingAmount > 0) {
+      let resolvedDriverProfileId: number | null = user.driver_profile_id ?? null;
+      if (!resolvedDriverProfileId) {
+        const dp = db.prepare('SELECT id FROM driver_profiles WHERE user_id = ?').get(user.id) as { id: number } | undefined;
+        resolvedDriverProfileId = dp?.id ?? null;
+      }
+      const parkingDesc =
+        String(req.body?.parking_note || '').trim() ||
+        `${isParkirLiar ? 'Parkir Liar' : 'Parkir'} — Stop #${stop.stop_sequence}: ${stop.place_name}`;
+
+      const expIns = db
+        .prepare(
+          `INSERT INTO expenses (
+            vehicle_id, trip_request_id, submitted_by, driver_profile_id, date_time, category, amount, submitted_amount,
+            fare_assignment_required, description, payment_source, no_receipt, is_scanned,
+            receipt_data_url, receipt_filename, reimbursement_status,
+            trip_stop_id, stop_place_name, stop_latitude, stop_longitude, stop_duration_minutes, stop_passenger_confirmed
+          ) VALUES (?, ?, ?, ?, ?, 'Parking', ?, ?, 1, ?, 'OPERATIONAL_FUNDS', ?, 0, ?, ?, 'NOT_APPLICABLE', ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          Number(trip.vehicle_id),
+          tripId,
+          user.id,
+          resolvedDriverProfileId,
+          departedAt,
+          parkingAmount,
+          parkingAmount,
+          parkingDesc,
+          isParkirLiar ? 1 : 0,
+          !isParkirLiar ? finalPhotoUrl : null,
+          !isParkirLiar ? finalPhotoName : null,
+          stopId,
+          stop.place_name,
+          stop.latitude ?? null,
+          stop.longitude ?? null,
+          durationMinutes,
+          Number(stop.passenger_confirmed || 0)
+        );
+      parkingExpenseId = Number(expIns.lastInsertRowid);
+      createdExpense = db.prepare('SELECT * FROM expenses WHERE id = ?').get(parkingExpenseId);
+
+      if (resolvedDriverProfileId) {
+        const tx = applyOperationalFundDelta(db, {
+          driverProfileId: resolvedDriverProfileId,
+          txType: 'EXPENSE_DEDUCT',
+          amountDelta: -parkingAmount,
+          relatedExpenseId: parkingExpenseId,
+          actorUserId: user.id,
+          actorName: user.nickname,
+          note: `${parkingDesc} (${durationMinutes} min)`,
+        });
+        updatedBalance = tx?.balanceAfter ?? null;
+      }
+
+      notifyRole(db, 'FM', {
+        triggerType: 'OPERATIONAL_EXPENSE_PENDING',
+        title: `Parkir Liar Stop #${stop.stop_sequence}: ${stop.place_name}`,
+        body: `${user.nickname} mengajukan ${isParkirLiar ? 'Parkir Liar' : 'Parkir'} Rp ${parkingAmount.toLocaleString('id-ID')} di ${stop.place_name} (${durationMinutes} menit, ${Number(stop.gps_verified) === 1 ? 'GPS ✓' : 'No GPS'}${Number(stop.passenger_confirmed) === 1 ? ' + Passenger Confirmed ✓' : ''}).`,
+        relatedEntityType: 'EXPENSE',
+        relatedEntityId: parkingExpenseId,
+      });
+    }
+
+    db.prepare(
+      `UPDATE trip_stops
+       SET status = 'RESUMED',
+           departed_at = ?,
+           duration_minutes = ?,
+           stop_photo_data_url = ?,
+           stop_photo_filename = ?,
+           parking_expense_id = ?,
+           updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(departedAt, durationMinutes, finalPhotoUrl, finalPhotoName, parkingExpenseId, stopId);
+
+    const updatedStop = db.prepare('SELECT * FROM trip_stops WHERE id = ?').get(stopId);
+    recordAudit(db, user, 'TRIP_STOP_RESUMED', 'TRIP_STOP', stopId, stop, updatedStop);
+    broadcastTripUpdate(db, tripId, 'TRIP_STOP_RESUMED', {
+      stop_id: stopId,
+      duration_minutes: durationMinutes,
+      parking_expense_id: parkingExpenseId,
+    });
+
+    res.json({
+      ok: true,
+      stop: updatedStop,
+      expense: createdExpense,
+      operational_funds_balance: updatedBalance,
+      stops: getTripStops(db, tripId),
+    });
+  });
+
+  // Passenger (optional 1-tap) confirms the quick stop -> boosts verification badge to "GPS ✓ + Passenger Confirmed ✓"
+  app.post('/api/trips/:id/stops/:stopId/confirm', requireAuth, (req: Request, res: Response) => {
+    const db = getDb();
+    const user = req.user!;
+    const tripId = Number(req.params.id);
+    const stopId = Number(req.params.stopId);
+
+    const trip = db.prepare('SELECT id, requester_id, passengers_json FROM trip_requests WHERE id = ?').get(tripId) as any;
+    if (!trip) {
+      res.status(404).json({ error: 'Trip not found' });
+      return;
+    }
+
+    let isListedPassenger = Number(trip.requester_id) === user.id;
+    if (!isListedPassenger && trip.passengers_json) {
+      try {
+        const list = JSON.parse(String(trip.passengers_json));
+        if (Array.isArray(list)) {
+          isListedPassenger = list.some(
+            (p: any) => Number(p?.id) === user.id || String(p?.nickname || '').toLowerCase() === String(user.nickname || '').toLowerCase()
+          );
+        }
+      } catch {}
+    }
+    if (!isListedPassenger && !isPrivilegedRole(user)) {
+      res.status(403).json({ error: 'Only the trip passenger or Fleet Manager can confirm this stop.' });
+      return;
+    }
+
+    const stop = db.prepare('SELECT * FROM trip_stops WHERE id = ? AND trip_request_id = ?').get(stopId, tripId) as any;
+    if (!stop) {
+      res.status(404).json({ error: 'Trip stop not found' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    db.prepare(
+      `UPDATE trip_stops
+       SET passenger_confirmed = 1,
+           passenger_confirmed_by = ?,
+           passenger_confirmed_by_name = ?,
+           passenger_confirmed_at = ?,
+           updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(user.id, user.nickname, nowIso, stopId);
+
+    // Sync passenger confirmation onto any linked Parkir Liar expense!
+    db.prepare(
+      "UPDATE expenses SET stop_passenger_confirmed = 1, updated_at = datetime('now') WHERE trip_stop_id = ?"
+    ).run(stopId);
+
+    try {
+      if (stop.driver_user_id && Number(stop.driver_user_id) !== user.id) {
+        sendUserNotification(db, {
+          userId: Number(stop.driver_user_id),
+          triggerType: 'TRIP_STOP_CONFIRMED',
+          title: `Stop Dikonfirmasi Penumpang: ${stop.place_name}`,
+          body: `${user.nickname} mengonfirmasi pemberhentian singkat #${stop.stop_sequence} di ${stop.place_name}.`,
+          relatedEntityType: 'TRIP_REQUEST',
+          relatedEntityId: tripId,
+        });
+      }
+    } catch {}
+
+    const updatedStop = db.prepare('SELECT * FROM trip_stops WHERE id = ?').get(stopId);
+    recordAudit(db, user, 'TRIP_STOP_CONFIRMED', 'TRIP_STOP', stopId, stop, updatedStop);
+    broadcastTripUpdate(db, tripId, 'TRIP_STOP_CONFIRMED', { stop_id: stopId, confirmed_by: user.nickname });
+    res.json({ ok: true, stop: updatedStop, stops: getTripStops(db, tripId) });
+  });
+
   // TRP-08 & TRP-09: Vehicle inspection & damage report
   app.post('/api/driver/trips/:id/inspection', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), (req: Request, res: Response) => {
     const db = getDb();
@@ -7836,12 +8209,26 @@ export function createApp() {
                 tr.purpose as trip_purpose, tr.origin as trip_origin, tr.destination as trip_destination,
                 tr.start_time as trip_start_time, tr.status as trip_status,
                 tr.commute_type as trip_commute_type, tr.gps_verified as trip_gps_verified,
-                tr.gps_verification_note as trip_gps_verification_note
+                tr.gps_verification_note as trip_gps_verification_note,
+                ts.stop_sequence as stop_sequence,
+                ts.stop_category as stop_category,
+                COALESCE(e.stop_place_name, ts.place_name) as stop_place_name,
+                COALESCE(e.stop_latitude, ts.latitude) as stop_latitude,
+                COALESCE(e.stop_longitude, ts.longitude) as stop_longitude,
+                ts.gps_verified as stop_gps_verified,
+                ts.arrived_at as stop_arrived_at,
+                ts.departed_at as stop_departed_at,
+                COALESCE(e.stop_duration_minutes, ts.duration_minutes) as stop_duration_minutes,
+                COALESCE(ts.passenger_confirmed, e.stop_passenger_confirmed, 0) as stop_passenger_confirmed,
+                ts.passenger_confirmed_by_name as stop_passenger_confirmed_by_name,
+                ts.stop_photo_data_url as stop_photo_data_url,
+                ts.stop_photo_filename as stop_photo_filename
          FROM expenses e
          JOIN vehicles v ON v.id = e.vehicle_id
          JOIN users u ON u.id = e.submitted_by
          LEFT JOIN driver_profiles dp ON dp.id = COALESCE(e.driver_profile_id, (SELECT id FROM driver_profiles WHERE user_id = e.submitted_by LIMIT 1))
          LEFT JOIN trip_requests tr ON tr.id = e.trip_request_id
+         LEFT JOIN trip_stops ts ON ts.id = e.trip_stop_id
          ORDER BY e.date_time DESC, e.id DESC`
       : `SELECT e.*, v.registration_plate, v.make, v.model, v.energy_type, u.nickname as submitted_by_name,
                 dp.full_name as driver_name,
@@ -7850,12 +8237,26 @@ export function createApp() {
                 tr.purpose as trip_purpose, tr.origin as trip_origin, tr.destination as trip_destination,
                 tr.start_time as trip_start_time, tr.status as trip_status,
                 tr.commute_type as trip_commute_type, tr.gps_verified as trip_gps_verified,
-                tr.gps_verification_note as trip_gps_verification_note
+                tr.gps_verification_note as trip_gps_verification_note,
+                ts.stop_sequence as stop_sequence,
+                ts.stop_category as stop_category,
+                COALESCE(e.stop_place_name, ts.place_name) as stop_place_name,
+                COALESCE(e.stop_latitude, ts.latitude) as stop_latitude,
+                COALESCE(e.stop_longitude, ts.longitude) as stop_longitude,
+                ts.gps_verified as stop_gps_verified,
+                ts.arrived_at as stop_arrived_at,
+                ts.departed_at as stop_departed_at,
+                COALESCE(e.stop_duration_minutes, ts.duration_minutes) as stop_duration_minutes,
+                COALESCE(ts.passenger_confirmed, e.stop_passenger_confirmed, 0) as stop_passenger_confirmed,
+                ts.passenger_confirmed_by_name as stop_passenger_confirmed_by_name,
+                ts.stop_photo_data_url as stop_photo_data_url,
+                ts.stop_photo_filename as stop_photo_filename
          FROM expenses e
          JOIN vehicles v ON v.id = e.vehicle_id
          JOIN users u ON u.id = e.submitted_by
          LEFT JOIN driver_profiles dp ON dp.id = COALESCE(e.driver_profile_id, (SELECT id FROM driver_profiles WHERE user_id = e.submitted_by LIMIT 1))
          LEFT JOIN trip_requests tr ON tr.id = e.trip_request_id
+         LEFT JOIN trip_stops ts ON ts.id = e.trip_stop_id
          WHERE e.submitted_by = ?
          ORDER BY e.date_time DESC, e.id DESC`;
     const expenses = isPrivileged ? db.prepare(sql).all() : db.prepare(sql).all(user.id);
@@ -8631,9 +9032,10 @@ export function createApp() {
       Number(prev.driver_profile_id || 0) ||
       ((db.prepare('SELECT id FROM driver_profiles WHERE user_id = ?').get(Number(prev.submitted_by)) as { id: number } | undefined)?.id ?? 0);
 
-    // Detach FK reference in ledger before deleting expense row
+    // Detach FK references in ledger & trip_stops before deleting expense row
     try {
       db.prepare('UPDATE operational_fund_transactions SET related_expense_id = NULL WHERE related_expense_id = ?').run(id);
+      db.prepare('UPDATE trip_stops SET parking_expense_id = NULL WHERE parking_expense_id = ?').run(id);
     } catch {}
 
     if (expDriverProfileId && String(prev.approval_status) === 'PENDING') {
@@ -10256,8 +10658,10 @@ export function createApp() {
           db.prepare('DELETE FROM bookings').run();
           db.prepare('DELETE FROM operational_fund_transactions').run();
           db.prepare('DELETE FROM operational_fund_topup_requests').run();
+          db.prepare('UPDATE trip_stops SET parking_expense_id = NULL').run();
           db.prepare('DELETE FROM expense_decisions').run();
           db.prepare('DELETE FROM expenses').run();
+          db.prepare('DELETE FROM trip_stops').run();
           db.prepare('DELETE FROM driver_standby_requests').run();
           db.prepare('DELETE FROM fuel_records').run();
           db.prepare('DELETE FROM ev_charging_records').run();
@@ -10298,8 +10702,10 @@ export function createApp() {
           db.prepare('DELETE FROM bookings').run();
           db.prepare('DELETE FROM operational_fund_transactions').run();
           db.prepare('DELETE FROM operational_fund_topup_requests').run();
+          db.prepare('UPDATE trip_stops SET parking_expense_id = NULL').run();
           db.prepare('DELETE FROM expense_decisions').run();
           db.prepare('DELETE FROM expenses').run();
+          db.prepare('DELETE FROM trip_stops').run();
           db.prepare('DELETE FROM driver_standby_requests').run();
           db.prepare('DELETE FROM driver_home_change_requests').run();
           db.prepare('DELETE FROM fuel_records').run();

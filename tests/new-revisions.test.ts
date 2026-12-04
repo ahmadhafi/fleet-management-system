@@ -5224,7 +5224,194 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         expect(appTsx).toContain('id="driver-low-balance-alert"');
       }, 30000);
     });
+
+    describe('In-Trip Quick Stops (Warung / Indomaret / Outlet) & Parkir Liar Confirmation', () => {
+      it('records multi-stop GPS + timestamp + optional storefront photo + optional 1-tap passenger confirmation + linked Parkir Liar fare assignment', async () => {
+        resetDbForTesting(':memory:');
+        const testApp = createApp();
+
+        const fmRes = await request(testApp).post('/api/auth/login').send({ group_username: 'fleetmgr', password: 'Fleet@123' });
+        const hwsRes = await request(testApp).post('/api/auth/login').send({ group_username: 'hws_head', password: 'Hws@123' });
+        const empRes = await request(testApp).post('/api/auth/login').send({ group_username: 'emp_alex', password: 'Emp@123' });
+        const drvRes = await request(testApp).post('/api/auth/login').send({ group_username: 'drv_budi', password: 'Driver@123' });
+        const fmToken = fmRes.body.token;
+        const hwsToken = hwsRes.body.token;
+        const empToken = empRes.body.token;
+        const drvToken = drvRes.body.token;
+        const drvProfileId = Number(drvRes.body.user.driver_profile_id || 1);
+        const validJpg = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
+
+        // 1. Create, dual-approve (FM + HWS), and start a trip (Point A -> Point B)
+        const vehsRes = await request(testApp).get('/api/vehicles').set('Authorization', `Bearer ${empToken}`);
+        const drvVeh = vehsRes.body.vehicles.find((v: any) => Number(v.default_driver_id) === drvProfileId) || vehsRes.body.vehicles[0];
+        const tripStart = new Date(Date.now() + 60 * 60_000).toISOString();
+        const tripEnd = new Date(Date.now() + 3 * 60 * 60_000).toISOString();
+
+        const createTripRes = await request(testApp)
+          .post('/api/trips')
+          .set('Authorization', `Bearer ${empToken}`)
+          .send({
+            vehicle_id: drvVeh.id,
+            origin: 'Samsung SEIN-P Factory',
+            destination: 'SCBD Jakarta',
+            purpose: 'Customer Meeting',
+            passenger_count: 1,
+            passenger_nickname: 'Alex',
+            start_time: tripStart,
+            end_time: tripEnd,
+          });
+        expect(createTripRes.status).toBe(201);
+        const tripId = createTripRes.body.tripId;
+
+        const fmApprove = await request(testApp)
+          .post(`/api/trips/${tripId}/decision`)
+          .set('Authorization', `Bearer ${fmToken}`)
+          .send({ decision: 'APPROVED', vehicle_id: drvVeh.id, driver_id: drvProfileId });
+        expect(fmApprove.status).toBe(200);
+
+        const hwsApprove = await request(testApp)
+          .post(`/api/trips/${tripId}/decision`)
+          .set('Authorization', `Bearer ${hwsToken}`)
+          .send({ decision: 'APPROVED' });
+        expect(hwsApprove.status).toBe(200);
+
+        const startRes = await request(testApp)
+          .post(`/api/driver/trips/${tripId}/start`)
+          .set('Authorization', `Bearer ${drvToken}`)
+          .send({ start_odometer: drvVeh.current_odometer || 10000, start_odometer_photo_url: validJpg });
+        expect(startRes.status).toBe(200);
+
+        // 2. Driver logs Stop #1 (Indomaret Jababeka) with GPS + optional storefront photo
+        const stop1Res = await request(testApp)
+          .post(`/api/driver/trips/${tripId}/stops`)
+          .set('Authorization', `Bearer ${drvToken}`)
+          .send({
+            stop_category: 'Convenience Store',
+            place_name: 'Indomaret Jababeka',
+            notes: 'Passenger buying drinks',
+            latitude: -6.28891,
+            longitude: 107.15234,
+            stop_photo_data_url: validJpg,
+            stop_photo_filename: 'indomaret-storefront.jpg',
+          });
+        expect(stop1Res.status).toBe(201);
+        const stop1Id = stop1Res.body.stop.id;
+        expect(stop1Res.body.stop.stop_sequence).toBe(1);
+        expect(stop1Res.body.stop.status).toBe('STOPPED');
+        expect(Number(stop1Res.body.stop.gps_verified)).toBe(1);
+        expect(stop1Res.body.stop.stop_photo_filename).toBe('indomaret-storefront.jpg');
+
+        // Logging a simultaneous 2nd stop while Stop #1 is still active returns 409 STOP_ALREADY_ACTIVE
+        const dupStopRes = await request(testApp)
+          .post(`/api/driver/trips/${tripId}/stops`)
+          .set('Authorization', `Bearer ${drvToken}`)
+          .send({ stop_category: 'Warung', place_name: 'Warung Kopi' });
+        expect(dupStopRes.status).toBe(409);
+        expect(dupStopRes.body.code).toBe('STOP_ALREADY_ACTIVE');
+
+        // 3. Passenger 1-tap confirms Stop #1
+        const paxConfirmRes = await request(testApp)
+          .post(`/api/trips/${tripId}/stops/${stop1Id}/confirm`)
+          .set('Authorization', `Bearer ${empToken}`)
+          .send({});
+        expect(paxConfirmRes.status).toBe(200);
+        expect(Number(paxConfirmRes.body.stop.passenger_confirmed)).toBe(1);
+
+        // 4. Driver resumes Stop #1 with Parkir Liar Rp 5.000
+        const resume1Res = await request(testApp)
+          .post(`/api/driver/trips/${tripId}/stops/${stop1Id}/resume`)
+          .set('Authorization', `Bearer ${drvToken}`)
+          .send({
+            has_parking: true,
+            parking_amount: 5000,
+            parking_note: 'Tukang parkir depan Indomaret',
+          });
+        expect(resume1Res.status).toBe(200);
+        expect(resume1Res.body.stop.status).toBe('RESUMED');
+        expect(typeof resume1Res.body.stop.duration_minutes).toBe('number');
+        expect(resume1Res.body.expense).toBeTruthy();
+        expect(Number(resume1Res.body.expense.trip_stop_id)).toBe(stop1Id);
+        expect(Number(resume1Res.body.expense.amount)).toBe(5000);
+        expect(Number(resume1Res.body.expense.no_receipt)).toBe(1);
+        expect(Number(resume1Res.body.expense.fare_assignment_required)).toBe(1);
+        expect(Number(resume1Res.body.expense.stop_passenger_confirmed)).toBe(1);
+        expect(resume1Res.body.operational_funds_balance).toBe(2495000);
+
+        // 5. Driver logs Stop #2 (Warung Makan) WITHOUT passenger confirmation & WITHOUT photo -> resumes with Parkir Liar Rp 3.000 ("GPS Only")
+        const stop2Res = await request(testApp)
+          .post(`/api/driver/trips/${tripId}/stops`)
+          .set('Authorization', `Bearer ${drvToken}`)
+          .send({
+            stop_category: 'Warung',
+            place_name: 'Warung Sederhana Cikarang',
+            latitude: -6.2711,
+            longitude: 107.1105,
+          });
+        expect(stop2Res.status).toBe(201);
+        const stop2Id = stop2Res.body.stop.id;
+        expect(stop2Res.body.stop.stop_sequence).toBe(2);
+
+        const resume2Res = await request(testApp)
+          .post(`/api/driver/trips/${tripId}/stops/${stop2Id}/resume`)
+          .set('Authorization', `Bearer ${drvToken}`)
+          .send({
+            has_parking: true,
+            parking_amount: 3000,
+            parking_note: 'Parkir liar pinggir jalan',
+          });
+        expect(resume2Res.status).toBe(200);
+        expect(Number(resume2Res.body.expense.stop_passenger_confirmed)).toBe(0);
+        expect(resume2Res.body.operational_funds_balance).toBe(2492000);
+
+        // 6. Verify GET /api/expenses, GET /api/trips, GET /api/driver/dispatches, and GET /api/schedule/audit all include stop metadata
+        const expListRes = await request(testApp).get('/api/expenses').set('Authorization', `Bearer ${fmToken}`);
+        expect(expListRes.status).toBe(200);
+        const exp1 = expListRes.body.expenses.find((e: any) => Number(e.trip_stop_id) === stop1Id);
+        const exp2 = expListRes.body.expenses.find((e: any) => Number(e.trip_stop_id) === stop2Id);
+        expect(exp1).toBeTruthy();
+        expect(exp1.stop_place_name).toBe('Indomaret Jababeka');
+        expect(Number(exp1.stop_passenger_confirmed)).toBe(1);
+        expect(exp1.stop_photo_data_url).toBe(validJpg);
+        expect(exp2).toBeTruthy();
+        expect(exp2.stop_place_name).toBe('Warung Sederhana Cikarang');
+        expect(Number(exp2.stop_passenger_confirmed)).toBe(0);
+
+        const tripsRes = await request(testApp).get('/api/trips').set('Authorization', `Bearer ${empToken}`);
+        const paxTrip = tripsRes.body.trips.find((t: any) => Number(t.id) === tripId);
+        expect(Array.isArray(paxTrip?.stops)).toBe(true);
+        expect(paxTrip.stops.length).toBe(2);
+
+        const dispatchesRes = await request(testApp).get('/api/driver/dispatches').set('Authorization', `Bearer ${drvToken}`);
+        const drvDisp = dispatchesRes.body.dispatches.find((d: any) => Number(d.id) === tripId || Number(d.trip_request_id) === tripId);
+        expect(Array.isArray(drvDisp?.stops)).toBe(true);
+        expect(drvDisp.stops.length).toBe(2);
+
+        const auditRes = await request(testApp).get('/api/schedule/audit').set('Authorization', `Bearer ${fmToken}`);
+        const auditRec = auditRes.body.records.find((r: any) => Number(r.id) === tripId);
+        expect(Array.isArray(auditRec?.stops)).toBe(true);
+        expect(auditRec.stops.length).toBe(2);
+
+        // 7. FM Fare Assignment approval works on stop-linked Parkir Liar claim
+        const fmApproveStopExp = await request(testApp)
+          .patch(`/api/expenses/${exp1.id}`)
+          .set('Authorization', `Bearer ${fmToken}`)
+          .send({ approval_status: 'APPROVED', fare_assigned_amount: 5000, reason: 'Verified via GPS + Passenger Confirmed' });
+        expect(fmApproveStopExp.status).toBe(200);
+        expect(fmApproveStopExp.body.expense.approval_status).toBe('APPROVED');
+
+        // 8. Verify frontend hooks exist in src/App.tsx
+        const fs = await import('fs');
+        const path = await import('path');
+        const appTsx = fs.readFileSync(path.resolve(__dirname, '../src/App.tsx'), 'utf-8');
+        expect(appTsx).toContain('id="modal-driver-log-stop"');
+        expect(appTsx).toContain('id="modal-driver-resume-stop"');
+        expect(appTsx).toContain('id="driver-trip-stops-section"');
+        expect(appTsx).toContain('id="passenger-trip-stops-card"');
+        expect(appTsx).toContain('id="audit-trip-stops"');
+      }, 30000);
+    });
   });
 });
+
 
 
