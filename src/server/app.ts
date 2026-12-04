@@ -1809,7 +1809,13 @@ export function createApp() {
     const db = getDb();
     const vehicles = db
       .prepare(
-        `SELECT v.*, dp.full_name as default_driver_name, dp.contact_number as default_driver_phone
+        `SELECT v.*,
+                dp.full_name as default_driver_name,
+                dp.contact_number as default_driver_phone,
+                dp.availability_status as default_driver_status,
+                dp.is_standby_blocked as default_driver_standby_blocked,
+                dp.standby_purpose as default_driver_standby_purpose,
+                dp.standby_until as default_driver_standby_until
          FROM vehicles v
          LEFT JOIN driver_profiles dp ON dp.id = v.default_driver_id
          ORDER BY v.id ASC`
@@ -2123,14 +2129,47 @@ export function createApp() {
     const privileged = isPrivilegedRole(req.user!);
     const sanitized = drivers.map((d) => {
       const isSelf = Number(d.user_id) === req.user!.id;
-      if (privileged || isSelf) return d;
-      // DRV-03: Personal fields hidden from users without access
+      const isStandbyBlocked = Number(d.is_standby_blocked || 0);
+      const standbyReqId = d.standby_request_id ? Number(d.standby_request_id) : null;
+
+      if (privileged || isSelf) {
+        const standbyUsedRow = standbyReqId
+          ? (db
+              .prepare(
+                `SELECT COALESCE(SUM(amount), 0) as total
+                 FROM expenses
+                 WHERE standby_request_id = ? AND approval_status != 'REJECTED'`
+              )
+              .get(standbyReqId) as { total: number } | undefined)
+          : undefined;
+        const standbyExpenseUsed = Number(standbyUsedRow?.total || 0);
+        const standbyExpenseLimit = Number(d.standby_expense_limit || 0);
+        const pendingStandbyRequest = db
+          .prepare(
+            `SELECT * FROM driver_standby_requests
+             WHERE driver_profile_id = ? AND status = 'PENDING_HWS'
+             ORDER BY id DESC LIMIT 1`
+          )
+          .get(Number(d.id)) || null;
+        return {
+          ...d,
+          is_standby_blocked: isStandbyBlocked,
+          standby_expense_limit: standbyExpenseLimit,
+          standby_expense_used: standbyExpenseUsed,
+          standby_expense_remaining: Math.max(0, standbyExpenseLimit - standbyExpenseUsed),
+          pending_standby_request: pendingStandbyRequest,
+        };
+      }
+      // DRV-03: Personal fields hidden from users without access, while operational standby status & purpose stay visible
       return {
         id: d.id,
         user_id: d.user_id,
         full_name: d.full_name,
         licence_class: d.licence_class,
         availability_status: d.availability_status,
+        is_standby_blocked: isStandbyBlocked,
+        standby_purpose: isStandbyBlocked ? (d.standby_purpose ?? null) : null,
+        standby_until: isStandbyBlocked ? (d.standby_until ?? null) : null,
         is_active: d.is_active,
         department_id: d.department_id,
         department_name: d.department_name,
@@ -2277,6 +2316,19 @@ export function createApp() {
       home_lon,
       home_verified,
     } = req.body ?? {};
+    if (availability_status !== undefined) {
+      if (!['Active', 'On Leave', 'Inactive'].includes(String(availability_status))) {
+        res.status(400).json({ error: 'Invalid availability_status. Use Active, On Leave, or submit an Executive Standby / Block request.' });
+        return;
+      }
+      if (String(availability_status) === 'Inactive' && req.user!.role === 'FM') {
+        res.status(403).json({
+          code: 'HWS_APPROVAL_REQUIRED',
+          error: 'Menonaktifkan / memblokir driver untuk Executive Standby wajib melalui persetujuan Head of WS terlebih dahulu.',
+        });
+        return;
+      }
+    }
     if (licence_expiry !== undefined) {
       const expDate = new Date(licence_expiry);
       if (Number.isNaN(expDate.getTime())) {
@@ -2810,6 +2862,433 @@ export function createApp() {
       .get(existing.driver_profile_id);
 
     res.json({ request: updated, driver: updatedDriver });
+  });
+
+  // ============================================================================
+  // 4b. EXECUTIVE STANDBY / SPECIAL DRIVER BLOCK (FM Request -> Head of WS Approval)
+  //     Automatically blocks BOTH driver and dedicated vehicle together,
+  //     and enables flexible Standby Expense claims up to FM-defined limit
+  // ============================================================================
+
+  const activateStandbyBlock = (
+    db: AppDatabase,
+    reqId: number,
+    driverProfileId: number,
+    purpose: string,
+    expenseLimit: number,
+    endTime: string | null,
+    approver: NonNullable<Request['user']>,
+    notes: string | null
+  ) => {
+    const nowIso = new Date().toISOString();
+    db.prepare(
+      `UPDATE driver_standby_requests
+       SET status = 'ACTIVE', expense_limit = ?, hws_user_id = ?, hws_by_name = ?, hws_decided_at = ?, hws_notes = ?, updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(expenseLimit, approver.id, approver.nickname, nowIso, notes, reqId);
+
+    // Automatically block BOTH the driver AND their dedicated vehicle together
+    db.prepare(
+      `UPDATE driver_profiles
+       SET availability_status = 'Inactive',
+           is_standby_blocked = 1,
+           standby_purpose = ?,
+           standby_expense_limit = ?,
+           standby_request_id = ?,
+           standby_started_at = ?,
+           standby_until = ?,
+           updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(purpose, expenseLimit, reqId, nowIso, endTime, driverProfileId);
+
+    db.prepare(
+      `UPDATE vehicles
+       SET status = 'Standby', standby_reason = ?, updated_at = datetime('now')
+       WHERE default_driver_id = ?`
+    ).run(purpose, driverProfileId);
+  };
+
+  const enrichStandbyRequestRow = (db: AppDatabase, r: any) => {
+    const usedRow = db
+      .prepare(
+        `SELECT COALESCE(SUM(amount), 0) as total,
+                SUM(CASE WHEN is_over_limit = 1 THEN 1 ELSE 0 END) as over_cnt
+         FROM expenses
+         WHERE standby_request_id = ? AND approval_status != 'REJECTED'`
+      )
+      .get(Number(r.id)) as { total?: number; over_cnt?: number } | undefined;
+    const expenseUsed = Number(usedRow?.total || 0);
+    const expenseLimit = Number(r.expense_limit || 0);
+    return {
+      ...r,
+      expense_limit: expenseLimit,
+      expense_used: expenseUsed,
+      expense_remaining: Math.max(0, expenseLimit - expenseUsed),
+      over_limit_count: Number(usedRow?.over_cnt || 0),
+    };
+  };
+
+  app.get('/api/driver/standby-requests', requireAuth, requireRoles(['DRV', 'FM', 'HWS', 'ADM']), (req: Request, res: Response) => {
+    const db = getDb();
+    const user = req.user!;
+    let rows: any[] = [];
+    const baseSql = `
+      SELECT r.*,
+             dp.full_name as driver_name,
+             dp.user_id as driver_user_id,
+             dp.is_standby_blocked as driver_currently_blocked,
+             COALESCE(v.registration_plate, dv.registration_plate) as vehicle_plate,
+             COALESCE(v.make || ' ' || v.model, dv.make || ' ' || dv.model) as vehicle_label
+      FROM driver_standby_requests r
+      JOIN driver_profiles dp ON dp.id = r.driver_profile_id
+      LEFT JOIN vehicles v ON v.id = r.vehicle_id
+      LEFT JOIN vehicles dv ON dv.default_driver_id = dp.id
+    `;
+    if (user.role === 'DRV') {
+      const myDpId =
+        user.driver_profile_id ??
+        (db.prepare('SELECT id FROM driver_profiles WHERE user_id = ?').get(user.id) as { id: number } | undefined)?.id ??
+        -1;
+      rows = db.prepare(`${baseSql} WHERE r.driver_profile_id = ? ORDER BY r.id DESC`).all(myDpId) as any[];
+    } else {
+      rows = db.prepare(`${baseSql} ORDER BY CASE r.status WHEN 'PENDING_HWS' THEN 0 WHEN 'ACTIVE' THEN 1 ELSE 2 END, r.id DESC`).all() as any[];
+    }
+
+    // Deduplicate in case a driver has >1 vehicle joined
+    const seen = new Set<number>();
+    const deduped = rows.filter((r) => {
+      const id = Number(r.id);
+      if (seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    });
+
+    res.json({ requests: deduped.map((r) => enrichStandbyRequestRow(db, r)) });
+  });
+
+  app.post('/api/driver/standby-requests', requireAuth, requireRoles(['FM', 'HWS', 'ADM']), (req: Request, res: Response) => {
+    const db = getDb();
+    const user = req.user!;
+    const driverProfileId = Number(req.body?.driver_profile_id || req.body?.driver_id);
+    const purpose = String(req.body?.purpose || req.body?.standby_purpose || '').trim();
+    const expenseLimit = Number(req.body?.expense_limit ?? 0);
+    const startTime = req.body?.start_time ? String(req.body.start_time).trim() : new Date().toISOString();
+    const endTime = req.body?.end_time ? String(req.body.end_time).trim() : null;
+    const notes = req.body?.notes ? String(req.body.notes).trim() : null;
+
+    if (!driverProfileId || !purpose) {
+      res.status(400).json({ error: 'Driver dan keperluan (purpose) Executive Standby wajib diisi.' });
+      return;
+    }
+    if (Number.isNaN(expenseLimit) || expenseLimit < 0) {
+      res.status(400).json({ error: 'Limit biaya standby harus berupa angka 0 atau lebih.' });
+      return;
+    }
+
+    const dp = db
+      .prepare('SELECT id, user_id, full_name, is_standby_blocked FROM driver_profiles WHERE id = ?')
+      .get(driverProfileId) as { id: number; user_id: number; full_name: string; is_standby_blocked?: number } | undefined;
+    if (!dp) {
+      res.status(404).json({ error: 'Driver profile not found' });
+      return;
+    }
+
+    const dedicatedVeh = db
+      .prepare('SELECT id, registration_plate, make, model FROM vehicles WHERE default_driver_id = ? ORDER BY id ASC LIMIT 1')
+      .get(driverProfileId) as { id: number; registration_plate: string; make: string; model: string } | undefined;
+
+    // Supersede any existing PENDING_HWS standby request for the same driver
+    db.prepare(
+      `UPDATE driver_standby_requests
+       SET status = 'REJECTED', hws_notes = COALESCE(hws_notes, 'Digantikan oleh pengajuan standby baru'), updated_at = datetime('now')
+       WHERE driver_profile_id = ? AND status = 'PENDING_HWS'`
+    ).run(driverProfileId);
+
+    const ins = db
+      .prepare(
+        `INSERT INTO driver_standby_requests
+          (driver_profile_id, vehicle_id, requested_by_user_id, requested_by_name, purpose, expense_limit, start_time, end_time, notes, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_HWS')`
+      )
+      .run(driverProfileId, dedicatedVeh?.id ?? null, user.id, user.nickname, purpose, expenseLimit, startTime, endTime, notes);
+    const reqId = Number(ins.lastInsertRowid);
+
+    // FM requests require Head of WS approval first; HWS/ADM can activate immediately unless explicit require_approval
+    const autoActivate = (user.role === 'HWS' || user.role === 'ADM') && req.body?.auto_approve !== false;
+    if (autoActivate) {
+      activateStandbyBlock(db, reqId, driverProfileId, purpose, expenseLimit, endTime, user, notes || 'Disetujui langsung');
+      sendUserNotification(db, {
+        userId: dp.user_id,
+        triggerType: 'DRIVER_STANDBY_ACTIVATED',
+        title: `Mode Executive Standby Aktif: ${purpose}`,
+        body: `Anda & kendaraan ${dedicatedVeh?.registration_plate || ''} dijadwalkan Executive Standby (${purpose}). Limit biaya fleksibel (tol/parkir/reimburse): Rp ${expenseLimit.toLocaleString('id-ID')}.`,
+        relatedEntityType: 'DRIVER_STANDBY_REQUEST',
+        relatedEntityId: reqId,
+      });
+    } else {
+      notifyRole(db, 'HWS', {
+        triggerType: 'DRIVER_STANDBY_PENDING',
+        title: `Persetujuan Executive Standby: ${dp.full_name}`,
+        body: `${user.nickname} mengajukan blok Executive Standby untuk ${dp.full_name}${dedicatedVeh ? ` (${dedicatedVeh.registration_plate})` : ''} — Keperluan: ${purpose} • Limit biaya: Rp ${expenseLimit.toLocaleString('id-ID')}.`,
+        relatedEntityType: 'DRIVER_STANDBY_REQUEST',
+        relatedEntityId: reqId,
+      });
+    }
+
+    const row = db
+      .prepare(
+        `SELECT r.*, dp.full_name as driver_name, dp.user_id as driver_user_id,
+                v.registration_plate as vehicle_plate, (v.make || ' ' || v.model) as vehicle_label
+         FROM driver_standby_requests r
+         JOIN driver_profiles dp ON dp.id = r.driver_profile_id
+         LEFT JOIN vehicles v ON v.id = r.vehicle_id
+         WHERE r.id = ?`
+      )
+      .get(reqId);
+    recordAudit(db, user, 'DRIVER_STANDBY_REQUESTED', 'DRIVER_STANDBY_REQUEST', reqId, null, row);
+    res.status(201).json({ request: enrichStandbyRequestRow(db, row) });
+  });
+
+  app.post('/api/driver/standby-requests/:id/decision', requireAuth, requireRoles(['HWS', 'ADM']), (req: Request, res: Response) => {
+    const db = getDb();
+    const user = req.user!;
+    const reqId = Number(req.params.id);
+    const decision = String(req.body?.decision || '').toUpperCase();
+    const notes = req.body?.notes ? String(req.body.notes).trim() : null;
+
+    if (!['APPROVED', 'REJECTED'].includes(decision)) {
+      res.status(400).json({ error: 'decision must be APPROVED or REJECTED' });
+      return;
+    }
+
+    const existing = db
+      .prepare(
+        `SELECT r.*, dp.full_name as driver_name, dp.user_id as driver_user_id,
+                v.registration_plate as vehicle_plate
+         FROM driver_standby_requests r
+         JOIN driver_profiles dp ON dp.id = r.driver_profile_id
+         LEFT JOIN vehicles v ON v.id = r.vehicle_id
+         WHERE r.id = ?`
+      )
+      .get(reqId) as any;
+    if (!existing) {
+      res.status(404).json({ error: 'Executive Standby request not found' });
+      return;
+    }
+    if (existing.status !== 'PENDING_HWS') {
+      res.status(409).json({ error: `Pengajuan Executive Standby ini sudah diproses (${existing.status}) dan terkunci.` });
+      return;
+    }
+
+    const finalLimit =
+      req.body?.expense_limit !== undefined && req.body?.expense_limit !== '' && !Number.isNaN(Number(req.body.expense_limit))
+        ? Math.max(0, Number(req.body.expense_limit))
+        : Number(existing.expense_limit || 0);
+
+    if (decision === 'APPROVED') {
+      activateStandbyBlock(
+        db,
+        reqId,
+        Number(existing.driver_profile_id),
+        String(existing.purpose),
+        finalLimit,
+        existing.end_time || null,
+        user,
+        notes
+      );
+
+      sendUserNotification(db, {
+        userId: Number(existing.driver_user_id),
+        triggerType: 'DRIVER_STANDBY_ACTIVATED',
+        title: `Executive Standby Disetujui: ${existing.purpose}`,
+        body: `Head of WS menyetujui Executive Standby Anda${existing.vehicle_plate ? ` (${existing.vehicle_plate})` : ''} untuk ${existing.purpose}. Limit biaya tol/parkir/reimburse: Rp ${finalLimit.toLocaleString('id-ID')} (tanpa wajib commute Rumah-SEIN-P).`,
+        relatedEntityType: 'DRIVER_STANDBY_REQUEST',
+        relatedEntityId: reqId,
+      });
+      if (existing.requested_by_user_id && Number(existing.requested_by_user_id) !== user.id) {
+        sendUserNotification(db, {
+          userId: Number(existing.requested_by_user_id),
+          triggerType: 'DRIVER_STANDBY_APPROVED',
+          title: `Executive Standby Disetujui Head of WS`,
+          body: `Pengajuan Executive Standby untuk ${existing.driver_name} (${existing.purpose}) telah disetujui. Driver & mobil otomatis diblokir dari pemesanan reguler.`,
+          relatedEntityType: 'DRIVER_STANDBY_REQUEST',
+          relatedEntityId: reqId,
+        });
+      }
+    } else {
+      const nowIso = new Date().toISOString();
+      db.prepare(
+        `UPDATE driver_standby_requests
+         SET status = 'REJECTED', hws_user_id = ?, hws_by_name = ?, hws_decided_at = ?, hws_notes = ?, updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(user.id, user.nickname, nowIso, notes, reqId);
+      if (existing.requested_by_user_id && Number(existing.requested_by_user_id) !== user.id) {
+        sendUserNotification(db, {
+          userId: Number(existing.requested_by_user_id),
+          triggerType: 'DRIVER_STANDBY_REJECTED',
+          title: `Pengajuan Executive Standby Ditolak`,
+          body: `Pengajuan Executive Standby untuk ${existing.driver_name} (${existing.purpose}) ditolak oleh Head of WS${notes ? `: ${notes}` : ''}.`,
+          relatedEntityType: 'DRIVER_STANDBY_REQUEST',
+          relatedEntityId: reqId,
+        });
+      }
+    }
+
+    const updated = db
+      .prepare(
+        `SELECT r.*, dp.full_name as driver_name, dp.user_id as driver_user_id,
+                v.registration_plate as vehicle_plate, (v.make || ' ' || v.model) as vehicle_label
+         FROM driver_standby_requests r
+         JOIN driver_profiles dp ON dp.id = r.driver_profile_id
+         LEFT JOIN vehicles v ON v.id = r.vehicle_id
+         WHERE r.id = ?`
+      )
+      .get(reqId);
+    const updatedDriver = db
+      .prepare('SELECT id, full_name, availability_status, is_standby_blocked, standby_purpose, standby_expense_limit, standby_request_id FROM driver_profiles WHERE id = ?')
+      .get(existing.driver_profile_id);
+    const updatedVehicle = existing.vehicle_id
+      ? db.prepare('SELECT id, registration_plate, status, standby_reason FROM vehicles WHERE id = ?').get(existing.vehicle_id)
+      : null;
+
+    recordAudit(db, user, 'DRIVER_STANDBY_DECISION', 'DRIVER_STANDBY_REQUEST', reqId, existing, updated);
+    res.json({ request: enrichStandbyRequestRow(db, updated), driver: updatedDriver, vehicle: updatedVehicle });
+  });
+
+  app.patch('/api/driver/standby-requests/:id/limit', requireAuth, requireRoles(['FM', 'HWS', 'ADM']), (req: Request, res: Response) => {
+    const db = getDb();
+    const user = req.user!;
+    const reqId = Number(req.params.id);
+    const nextLimit = Number(req.body?.expense_limit);
+    if (Number.isNaN(nextLimit) || nextLimit < 0) {
+      res.status(400).json({ error: 'Limit biaya standby harus berupa angka 0 atau lebih.' });
+      return;
+    }
+
+    const existing = db
+      .prepare(
+        `SELECT r.*, dp.full_name as driver_name, dp.user_id as driver_user_id
+         FROM driver_standby_requests r
+         JOIN driver_profiles dp ON dp.id = r.driver_profile_id
+         WHERE r.id = ?`
+      )
+      .get(reqId) as any;
+    if (!existing) {
+      res.status(404).json({ error: 'Executive Standby request not found' });
+      return;
+    }
+    if (!['PENDING_HWS', 'ACTIVE'].includes(String(existing.status))) {
+      res.status(409).json({ error: 'Limit hanya dapat diubah untuk standby yang sedang aktif atau menunggu persetujuan.' });
+      return;
+    }
+
+    db.prepare("UPDATE driver_standby_requests SET expense_limit = ?, updated_at = datetime('now') WHERE id = ?").run(nextLimit, reqId);
+    if (existing.status === 'ACTIVE') {
+      db.prepare("UPDATE driver_profiles SET standby_expense_limit = ?, updated_at = datetime('now') WHERE id = ?").run(
+        nextLimit,
+        existing.driver_profile_id
+      );
+      sendUserNotification(db, {
+        userId: Number(existing.driver_user_id),
+        triggerType: 'DRIVER_STANDBY_LIMIT_UPDATED',
+        title: 'Limit Biaya Executive Standby Diperbarui',
+        body: `Limit biaya standby Anda (${existing.purpose}) disesuaikan oleh ${user.nickname} menjadi Rp ${nextLimit.toLocaleString('id-ID')}.`,
+        relatedEntityType: 'DRIVER_STANDBY_REQUEST',
+        relatedEntityId: reqId,
+      });
+    }
+
+    const updated = db
+      .prepare(
+        `SELECT r.*, dp.full_name as driver_name, dp.user_id as driver_user_id,
+                v.registration_plate as vehicle_plate, (v.make || ' ' || v.model) as vehicle_label
+         FROM driver_standby_requests r
+         JOIN driver_profiles dp ON dp.id = r.driver_profile_id
+         LEFT JOIN vehicles v ON v.id = r.vehicle_id
+         WHERE r.id = ?`
+      )
+      .get(reqId);
+    recordAudit(db, user, 'DRIVER_STANDBY_LIMIT_UPDATED', 'DRIVER_STANDBY_REQUEST', reqId, { expense_limit: existing.expense_limit }, { expense_limit: nextLimit });
+    res.json({ request: enrichStandbyRequestRow(db, updated) });
+  });
+
+  app.post('/api/driver/standby-requests/:id/release', requireAuth, requireRoles(['FM', 'HWS', 'ADM']), (req: Request, res: Response) => {
+    const db = getDb();
+    const user = req.user!;
+    const reqId = Number(req.params.id);
+
+    const existing = db
+      .prepare(
+        `SELECT r.*, dp.full_name as driver_name, dp.user_id as driver_user_id
+         FROM driver_standby_requests r
+         JOIN driver_profiles dp ON dp.id = r.driver_profile_id
+         WHERE r.id = ?`
+      )
+      .get(reqId) as any;
+    if (!existing) {
+      res.status(404).json({ error: 'Executive Standby request not found' });
+      return;
+    }
+    if (existing.status !== 'ACTIVE') {
+      res.status(409).json({ error: `Standby tidak sedang aktif (status: ${existing.status}).` });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    db.prepare(
+      `UPDATE driver_standby_requests
+       SET status = 'RELEASED', released_by_user_id = ?, released_by_name = ?, released_at = ?, updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(user.id, user.nickname, nowIso, reqId);
+
+    // Release BOTH driver and dedicated vehicle back to Active / Available together
+    db.prepare(
+      `UPDATE driver_profiles
+       SET availability_status = 'Active',
+           is_standby_blocked = 0,
+           standby_purpose = NULL,
+           standby_expense_limit = 0,
+           standby_request_id = NULL,
+           standby_started_at = NULL,
+           standby_until = NULL,
+           updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(existing.driver_profile_id);
+
+    db.prepare(
+      `UPDATE vehicles
+       SET status = 'Available', standby_reason = NULL, updated_at = datetime('now')
+       WHERE default_driver_id = ? AND status = 'Standby'`
+    ).run(existing.driver_profile_id);
+
+    sendUserNotification(db, {
+      userId: Number(existing.driver_user_id),
+      triggerType: 'DRIVER_STANDBY_RELEASED',
+      title: 'Executive Standby Selesai — Kembali Aktif',
+      body: `Status Executive Standby (${existing.purpose}) telah diselesaikan oleh ${user.nickname}. Anda dan kendaraan kembali aktif untuk pemesanan operasional.`,
+      relatedEntityType: 'DRIVER_STANDBY_REQUEST',
+      relatedEntityId: reqId,
+    });
+
+    const updated = db
+      .prepare(
+        `SELECT r.*, dp.full_name as driver_name, dp.user_id as driver_user_id,
+                v.registration_plate as vehicle_plate, (v.make || ' ' || v.model) as vehicle_label
+         FROM driver_standby_requests r
+         JOIN driver_profiles dp ON dp.id = r.driver_profile_id
+         LEFT JOIN vehicles v ON v.id = r.vehicle_id
+         WHERE r.id = ?`
+      )
+      .get(reqId);
+    const updatedDriver = db
+      .prepare('SELECT id, full_name, availability_status, is_standby_blocked, standby_purpose, standby_expense_limit FROM driver_profiles WHERE id = ?')
+      .get(existing.driver_profile_id);
+    const updatedVehicle = existing.vehicle_id
+      ? db.prepare('SELECT id, registration_plate, status, standby_reason FROM vehicles WHERE id = ?').get(existing.vehicle_id)
+      : null;
+
+    recordAudit(db, user, 'DRIVER_STANDBY_RELEASED', 'DRIVER_STANDBY_REQUEST', reqId, existing, updated);
+    res.json({ request: enrichStandbyRequestRow(db, updated), driver: updatedDriver, vehicle: updatedVehicle });
   });
 
   // Dedicated Driver Profile Photo Upload Endpoint (Accessible by Driver themselves, FM, or ADM)
@@ -6098,6 +6577,25 @@ export function createApp() {
       )
       .get(dp.id) || null;
 
+    const rawActiveStandby = db
+      .prepare(
+        `SELECT r.*, v.registration_plate as vehicle_plate, (v.make || ' ' || v.model) as vehicle_label
+         FROM driver_standby_requests r
+         LEFT JOIN vehicles v ON v.id = r.vehicle_id
+         WHERE r.driver_profile_id = ? AND r.status = 'ACTIVE'
+         ORDER BY r.id DESC LIMIT 1`
+      )
+      .get(dp.id) as any;
+    const activeStandby = rawActiveStandby ? enrichStandbyRequestRow(db, rawActiveStandby) : null;
+
+    const pendingStandby = db
+      .prepare(
+        `SELECT * FROM driver_standby_requests
+         WHERE driver_profile_id = ? AND status = 'PENDING_HWS'
+         ORDER BY id DESC LIMIT 1`
+      )
+      .get(dp.id) || null;
+
     res.json({
       driver: {
         id: dp.id,
@@ -6109,8 +6607,15 @@ export function createApp() {
         commute_status: dp.commute_status || 'OFFLINE',
         last_commute_in_at: dp.last_commute_in_at || null,
         last_commute_out_at: dp.last_commute_out_at || null,
+        is_standby_blocked: Number(dp.is_standby_blocked || 0),
+        standby_purpose: dp.standby_purpose || null,
+        standby_expense_limit: Number(dp.standby_expense_limit || 0),
+        standby_request_id: dp.standby_request_id ?? null,
+        standby_until: dp.standby_until || null,
       },
       pendingHomeRequest,
+      activeStandby,
+      pendingStandby,
       factory: SAMSUNG_FACTORY_SEINP,
       activeCommute,
       todayCommuteIn,
@@ -7136,6 +7641,8 @@ export function createApp() {
     const {
       vehicle_id,
       trip_request_id,
+      standby_request_id,
+      standby_mode,
       date_time,
       category,
       amount,
@@ -7159,10 +7666,34 @@ export function createApp() {
       resolvedDriverProfileId = dp?.id ?? null;
     }
 
+    // Check if driver is currently in an ACTIVE Executive Standby / Special Block assignment
+    let activeStandbyRow: {
+      id: number;
+      driver_profile_id: number;
+      vehicle_id: number | null;
+      purpose: string;
+      expense_limit: number;
+      status: string;
+    } | null = null;
+    if (standby_request_id) {
+      activeStandbyRow =
+        (db
+          .prepare("SELECT id, driver_profile_id, vehicle_id, purpose, expense_limit, status FROM driver_standby_requests WHERE id = ? AND status = 'ACTIVE'")
+          .get(Number(standby_request_id)) as any) || null;
+    } else if (resolvedDriverProfileId) {
+      activeStandbyRow =
+        (db
+          .prepare("SELECT id, driver_profile_id, vehicle_id, purpose, expense_limit, status FROM driver_standby_requests WHERE driver_profile_id = ? AND status = 'ACTIVE' ORDER BY id DESC LIMIT 1")
+          .get(resolvedDriverProfileId) as any) || null;
+    }
+
     let resolvedTripId: number | null = trip_request_id ? Number(trip_request_id) : null;
     let tripVehicleId: number | null = null;
     let linkedTripCommuteType: string | null = null;
-    if (resolvedTripId) {
+    let linkedStandbyId: number | null = null;
+    let linkedStandbyPurpose: string | null = null;
+
+    if (resolvedTripId && !standby_mode) {
       const linkedTrip = db
         .prepare('SELECT id, vehicle_id, status, commute_type, start_time FROM trip_requests WHERE id = ?')
         .get(resolvedTripId) as { id: number; vehicle_id: number; status: string; commute_type?: string | null; start_time?: string | null } | undefined;
@@ -7205,6 +7736,15 @@ export function createApp() {
           });
           return;
         }
+      }
+    } else if (activeStandbyRow) {
+      // Flexible Executive Standby Mode: Driver can claim Toll, Parking, Reimbursement, etc.
+      // without needing a standard Trip Order or Home <-> SEIN-P commute!
+      resolvedTripId = null;
+      linkedStandbyId = activeStandbyRow.id;
+      linkedStandbyPurpose = activeStandbyRow.purpose;
+      if (activeStandbyRow.vehicle_id) {
+        tripVehicleId = activeStandbyRow.vehicle_id;
       }
     } else if (require_trip_order === true) {
       res.status(400).json({
@@ -7384,12 +7924,54 @@ export function createApp() {
       }
     }
 
+    // Evaluate FM-defined Standby expense limit (A2: allow submission with Over-Limit flag + mandatory Head of WS approval)
+    let isOverLimitFlag = 0;
+    let overLimitAmount = 0;
+    let requiresHwsApprovalFlag = 0;
+    let hwsApprovalStatusVal: string | null = null;
+    let standbyBudgetSummary: {
+      limit: number;
+      used: number;
+      remaining: number;
+      is_over_limit: boolean;
+      over_limit_amount: number;
+      requires_hws_approval: boolean;
+    } | null = null;
+
+    if (linkedStandbyId && activeStandbyRow) {
+      const prevUsedRow = db
+        .prepare(
+          `SELECT COALESCE(SUM(amount), 0) as total
+           FROM expenses
+           WHERE standby_request_id = ? AND approval_status != 'REJECTED'`
+        )
+        .get(linkedStandbyId) as { total?: number } | undefined;
+      const prevUsed = Number(prevUsedRow?.total || 0);
+      const projectedUsed = prevUsed + numAmount;
+      const limitVal = Number(activeStandbyRow.expense_limit || 0);
+      if (projectedUsed > limitVal) {
+        isOverLimitFlag = 1;
+        overLimitAmount = Number((projectedUsed - limitVal).toFixed(2));
+        requiresHwsApprovalFlag = 1;
+        hwsApprovalStatusVal = 'PENDING';
+      }
+      standbyBudgetSummary = {
+        limit: limitVal,
+        used: projectedUsed,
+        remaining: Math.max(0, limitVal - projectedUsed),
+        is_over_limit: isOverLimitFlag === 1,
+        over_limit_amount: overLimitAmount,
+        requires_hws_approval: requiresHwsApprovalFlag === 1,
+      };
+    }
+
     const result = db
       .prepare(
         `INSERT INTO expenses (
           vehicle_id, trip_request_id, submitted_by, driver_profile_id, date_time, category, amount, description,
-          payment_source, no_receipt, is_scanned, receipt_document_id, receipt_data_url, receipt_filename
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          payment_source, no_receipt, is_scanned, receipt_document_id, receipt_data_url, receipt_filename,
+          standby_request_id, standby_purpose, is_over_limit, over_limit_amount, requires_hws_approval, hws_approval_status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         resolvedVehicleId,
@@ -7405,7 +7987,13 @@ export function createApp() {
         isScannedFlag,
         finalDocId,
         finalDataUrl,
-        finalFilename
+        finalFilename,
+        linkedStandbyId,
+        linkedStandbyPurpose,
+        isOverLimitFlag,
+        overLimitAmount,
+        requiresHwsApprovalFlag,
+        hwsApprovalStatusVal
       );
 
     const expenseId = Number(result.lastInsertRowid);
@@ -7425,9 +8013,26 @@ export function createApp() {
       updatedPettyCash = dpRow?.petty_cash_balance ?? null;
     }
 
+    if (isOverLimitFlag === 1 && linkedStandbyId) {
+      notifyRole(db, 'HWS', {
+        triggerType: 'EXPENSE_OVER_LIMIT_PENDING',
+        title: `Klaim Standby Over-Limit (+Rp ${overLimitAmount.toLocaleString('id-ID')})`,
+        body: `${user.nickname} mengajukan klaim ${normalizedCategory} Rp ${numAmount.toLocaleString('id-ID')} pada Executive Standby (${linkedStandbyPurpose || 'Standby'}) yang melebihi limit FM sebesar Rp ${overLimitAmount.toLocaleString('id-ID')}. Menunggu persetujuan Head of WS.`,
+        relatedEntityType: 'EXPENSE',
+        relatedEntityId: expenseId,
+      });
+      notifyRole(db, 'FM', {
+        triggerType: 'EXPENSE_OVER_LIMIT_NOTICE',
+        title: `Klaim Standby Over-Limit: ${user.nickname}`,
+        body: `Klaim ${normalizedCategory} Rp ${numAmount.toLocaleString('id-ID')} (${linkedStandbyPurpose || 'Standby'}) melebihi limit sebesar Rp ${overLimitAmount.toLocaleString('id-ID')} dan telah diteruskan ke Head of WS.`,
+        relatedEntityType: 'EXPENSE',
+        relatedEntityId: expenseId,
+      });
+    }
+
     const created = db.prepare('SELECT * FROM expenses WHERE id = ?').get(expenseId);
     recordAudit(db, req.user, 'EXPENSE_CREATED', 'EXPENSE', expenseId, null, created);
-    res.status(201).json({ expense: created, petty_cash_balance: updatedPettyCash });
+    res.status(201).json({ expense: created, petty_cash_balance: updatedPettyCash, standby_budget: standbyBudgetSummary });
   });
 
   app.patch('/api/expenses/:id', requireAuth, requireRoles(['ADM', 'FM']), (req: Request, res: Response) => {
@@ -7461,6 +8066,20 @@ export function createApp() {
         ? 'REIMBURSED'
         : String(prev.reimbursement_status);
 
+    // Over-Limit Standby Expense Guard: FM cannot approve/replenish before Head of WS approves the over-limit variance
+    if (
+      Number(prev.requires_hws_approval || 0) === 1 &&
+      String(prev.hws_approval_status || 'PENDING').toUpperCase() !== 'APPROVED' &&
+      (normalizedApproval === 'APPROVED' || normalizedReimb === 'REIMBURSED') &&
+      req.user!.role === 'FM'
+    ) {
+      res.status(409).json({
+        code: 'HWS_OVER_LIMIT_APPROVAL_REQUIRED',
+        error: 'Klaim Standby Over-Limit wajib disetujui Head of WS terlebih dahulu sebelum FM dapat menyetujui / memulihkan saldo.',
+      });
+      return;
+    }
+
     db.prepare(
       `UPDATE expenses
        SET amount = ?, description = ?, approval_status = ?, reimbursement_status = ?, updated_at = datetime('now')
@@ -7492,6 +8111,90 @@ export function createApp() {
 
     const updated = db.prepare('SELECT * FROM expenses WHERE id = ?').get(id);
     recordAudit(db, req.user, 'EXPENSE_UPDATED', 'EXPENSE', id, prev, updated);
+    res.json({ expense: updated });
+  });
+
+  // Head of WS Over-Limit Standby Expense Approval Endpoint
+  app.post('/api/expenses/:id/hws-decision', requireAuth, requireRoles(['HWS', 'ADM']), (req: Request, res: Response) => {
+    const db = getDb();
+    const user = req.user!;
+    const id = Number(req.params.id);
+    const decision = String(req.body?.decision || '').toUpperCase();
+    const notes = req.body?.notes ? String(req.body.notes).trim() : null;
+
+    if (!['APPROVED', 'REJECTED'].includes(decision)) {
+      res.status(400).json({ error: 'decision must be APPROVED or REJECTED' });
+      return;
+    }
+
+    const prev = db.prepare('SELECT * FROM expenses WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    if (!prev) {
+      res.status(404).json({ error: 'Expense not found' });
+      return;
+    }
+    if (Number(prev.requires_hws_approval || 0) !== 1) {
+      res.status(400).json({ error: 'Klaim biaya ini tidak memerlukan persetujuan Over-Limit Head of WS.' });
+      return;
+    }
+    if (String(prev.hws_approval_status || '').toUpperCase() === 'APPROVED') {
+      res.status(409).json({ error: 'Klaim Over-Limit ini sudah disetujui Head of WS dan terkunci.' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    if (decision === 'APPROVED') {
+      db.prepare(
+        `UPDATE expenses
+         SET hws_approval_status = 'APPROVED', hws_approved_by = ?, hws_approved_by_name = ?, hws_approved_at = ?, hws_notes = ?, updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(user.id, user.nickname, nowIso, notes, id);
+
+      notifyRole(db, 'FM', {
+        triggerType: 'EXPENSE_OVER_LIMIT_HWS_APPROVED',
+        title: 'Klaim Standby Over-Limit Disetujui Head of WS',
+        body: `Head of WS (${user.nickname}) menyetujui klaim Over-Limit Rp ${Number(prev.amount || 0).toLocaleString('id-ID')} (${prev.standby_purpose || 'Standby'}). FM kini dapat menyelesaikan persetujuan & pemulihan saldo.`,
+        relatedEntityType: 'EXPENSE',
+        relatedEntityId: id,
+      });
+    } else {
+      db.prepare(
+        `UPDATE expenses
+         SET hws_approval_status = 'REJECTED', hws_approved_by = ?, hws_approved_by_name = ?, hws_approved_at = ?, hws_notes = ?,
+             approval_status = 'REJECTED', reimbursement_status = 'NOT_APPLICABLE', updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(user.id, user.nickname, nowIso, notes, id);
+
+      const expDriverProfileId =
+        Number(prev.driver_profile_id || 0) ||
+        ((db.prepare('SELECT id FROM driver_profiles WHERE user_id = ?').get(Number(prev.submitted_by)) as { id: number } | undefined)?.id ?? 0);
+      if (
+        expDriverProfileId &&
+        String(prev.payment_source || 'PETTY_CASH') === 'PETTY_CASH' &&
+        !['APPROVED', 'REJECTED'].includes(String(prev.approval_status || '').toUpperCase())
+      ) {
+        db.prepare(
+          "UPDATE driver_profiles SET petty_cash_balance = COALESCE(petty_cash_balance, 500000) + ?, updated_at = datetime('now') WHERE id = ?"
+        ).run(Number(prev.amount || 0), expDriverProfileId);
+      }
+      sendUserNotification(db, {
+        userId: Number(prev.submitted_by),
+        triggerType: 'EXPENSE_OVER_LIMIT_REJECTED',
+        title: 'Klaim Standby Over-Limit Ditolak Head of WS',
+        body: `Klaim biaya Over-Limit Rp ${Number(prev.amount || 0).toLocaleString('id-ID')} ditolak oleh Head of WS${notes ? `: ${notes}` : ''}.`,
+        relatedEntityType: 'EXPENSE',
+        relatedEntityId: id,
+      });
+    }
+
+    db.prepare('INSERT INTO expense_decisions (expense_id, decider_id, decision, reason) VALUES (?, ?, ?, ?)').run(
+      id,
+      user.id,
+      decision,
+      notes || `Head of WS Over-Limit ${decision}`
+    );
+
+    const updated = db.prepare('SELECT * FROM expenses WHERE id = ?').get(id);
+    recordAudit(db, user, 'EXPENSE_HWS_OVER_LIMIT_DECISION', 'EXPENSE', id, prev, updated);
     res.json({ expense: updated });
   });
 

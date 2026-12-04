@@ -4750,6 +4750,177 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         expect(appShellTsx).toContain('id="admin-nav-expense-approvals"');
         expect(appShellTsx).toContain("'EXPENSE_APPROVALS'");
       }, 30000);
+
+      it('enforces Head of WS approval for Executive Standby block (blocking driver & vehicle together), shows standby reason to employees, allows flexible Standby claims without Home-SEIN-P commute, and flags Over-Limit claims for HWS approval', async () => {
+        const fs = await import('fs');
+        const path = await import('path');
+
+        resetDbForTesting(':memory:');
+        const testApp = createApp();
+
+        const fmRes = await request(testApp).post('/api/auth/login').send({ group_username: 'fleetmgr', password: 'Fleet@123' });
+        const hwsRes = await request(testApp).post('/api/auth/login').send({ group_username: 'hws_head', password: 'Hws@123' });
+        const empRes = await request(testApp).post('/api/auth/login').send({ group_username: 'emp_alex', password: 'Emp@123' });
+        const drvRes = await request(testApp).post('/api/auth/login').send({ group_username: 'drv_budi', password: 'Driver@123' });
+        expect(fmRes.status).toBe(200);
+        expect(hwsRes.status).toBe(200);
+        expect(empRes.status).toBe(200);
+        expect(drvRes.status).toBe(200);
+
+        const fmToken = fmRes.body.token;
+        const hwsToken = hwsRes.body.token;
+        const empToken = empRes.body.token;
+        const drvToken = drvRes.body.token;
+        const drvProfileId = Number(drvRes.body.user.driver_profile_id || 1);
+
+        // 1. FM CANNOT directly deactivate a driver via PATCH /api/drivers/:id without Head of WS approval
+        const directDeactivate = await request(testApp)
+          .patch(`/api/drivers/${drvProfileId}`)
+          .set('Authorization', `Bearer ${fmToken}`)
+          .send({ availability_status: 'Inactive' });
+        expect(directDeactivate.status).toBe(403);
+        expect(directDeactivate.body.code).toBe('HWS_APPROVAL_REQUIRED');
+
+        // 2. FM submits Executive Standby request with FM-defined expense limit (Rp 200.000) -> PENDING_HWS
+        const createSb = await request(testApp)
+          .post('/api/driver/standby-requests')
+          .set('Authorization', `Bearer ${fmToken}`)
+          .send({
+            driver_profile_id: drvProfileId,
+            purpose: 'Executive Escort',
+            expense_limit: 200000,
+            notes: 'Antar direksi ke bandara & hotel',
+          });
+        expect(createSb.status).toBe(201);
+        const sbId = createSb.body.request.id;
+        expect(createSb.body.request.status).toBe('PENDING_HWS');
+        const dedicatedVehId = Number(createSb.body.request.vehicle_id);
+        expect(dedicatedVehId).toBeGreaterThan(0);
+
+        // 3. Head of WS approves -> BOTH driver AND dedicated vehicle are automatically blocked together!
+        const approveSb = await request(testApp)
+          .post(`/api/driver/standby-requests/${sbId}/decision`)
+          .set('Authorization', `Bearer ${hwsToken}`)
+          .send({ decision: 'APPROVED' });
+        expect(approveSb.status).toBe(200);
+        expect(approveSb.body.request.status).toBe('ACTIVE');
+        expect(Number(approveSb.body.driver.is_standby_blocked)).toBe(1);
+        expect(approveSb.body.driver.standby_purpose).toBe('Executive Escort');
+        expect(approveSb.body.vehicle.status).toBe('Standby');
+        expect(approveSb.body.vehicle.standby_reason).toBe('Executive Escort');
+
+        // Duplicate decision by HWS is locked (409)
+        const dupApproveSb = await request(testApp)
+          .post(`/api/driver/standby-requests/${sbId}/decision`)
+          .set('Authorization', `Bearer ${hwsToken}`)
+          .send({ decision: 'REJECTED' });
+        expect(dupApproveSb.status).toBe(409);
+
+        // 4. Employee visibility: Users clearly see the car & driver are blocked for Executive Escort, without leaking personal fields
+        const empVehs = await request(testApp).get('/api/vehicles').set('Authorization', `Bearer ${empToken}`);
+        expect(empVehs.status).toBe(200);
+        const blockedVeh = empVehs.body.vehicles.find((v: any) => Number(v.id) === dedicatedVehId);
+        expect(blockedVeh.status).toBe('Standby');
+        expect(Number(blockedVeh.default_driver_standby_blocked)).toBe(1);
+        expect(blockedVeh.default_driver_standby_purpose).toBe('Executive Escort');
+
+        const empDrvs = await request(testApp).get('/api/drivers').set('Authorization', `Bearer ${empToken}`);
+        expect(empDrvs.status).toBe(200);
+        const blockedDrvForEmp = empDrvs.body.drivers.find((d: any) => Number(d.id) === drvProfileId);
+        expect(Number(blockedDrvForEmp.is_standby_blocked)).toBe(1);
+        expect(blockedDrvForEmp.standby_purpose).toBe('Executive Escort');
+        expect(blockedDrvForEmp.home_address).toBeNull();
+
+        // 5. Flexible Standby Expense Claim (within Rp 200.000 limit) WITHOUT any regular Trip Order or Home <-> SEIN-P commute!
+        const withinLimitExp = await request(testApp)
+          .post('/api/expenses')
+          .set('Authorization', `Bearer ${drvToken}`)
+          .send({
+            require_trip_order: true,
+            standby_mode: true,
+            standby_request_id: sbId,
+            category: 'Toll',
+            payment_source: 'PETTY_CASH',
+            amount: 120000,
+            description: 'Tol bandara escort direksi',
+          });
+        expect(withinLimitExp.status).toBe(201);
+        expect(Number(withinLimitExp.body.expense.standby_request_id)).toBe(sbId);
+        expect(Number(withinLimitExp.body.expense.is_over_limit)).toBe(0);
+        expect(withinLimitExp.body.standby_budget.remaining).toBe(80000);
+
+        // 6. Over-Limit Standby Expense Claim (Rp 150.000 -> total Rp 270.000 > Rp 200.000): allowed with Over-Limit flag + HWS approval gate!
+        const overLimitExp = await request(testApp)
+          .post('/api/expenses')
+          .set('Authorization', `Bearer ${drvToken}`)
+          .send({
+            require_trip_order: true,
+            standby_mode: true,
+            standby_request_id: sbId,
+            category: 'Parking',
+            payment_source: 'PERSONAL_CASH',
+            no_receipt: 1,
+            amount: 150000,
+            description: 'Parkir VIP & valet hotel',
+          });
+        expect(overLimitExp.status).toBe(201);
+        const overExpId = overLimitExp.body.expense.id;
+        expect(Number(overLimitExp.body.expense.is_over_limit)).toBe(1);
+        expect(Number(overLimitExp.body.expense.over_limit_amount)).toBe(70000);
+        expect(Number(overLimitExp.body.expense.requires_hws_approval)).toBe(1);
+        expect(overLimitExp.body.expense.hws_approval_status).toBe('PENDING');
+
+        // 7. FM CANNOT approve Over-Limit claim before Head of WS approves (409)
+        const fmEarlyApprove = await request(testApp)
+          .patch(`/api/expenses/${overExpId}`)
+          .set('Authorization', `Bearer ${fmToken}`)
+          .send({ approval_status: 'APPROVED' });
+        expect(fmEarlyApprove.status).toBe(409);
+        expect(fmEarlyApprove.body.code).toBe('HWS_OVER_LIMIT_APPROVAL_REQUIRED');
+
+        // 8. Head of WS approves Over-Limit variance -> FM can now approve!
+        const hwsApproveOver = await request(testApp)
+          .post(`/api/expenses/${overExpId}/hws-decision`)
+          .set('Authorization', `Bearer ${hwsToken}`)
+          .send({ decision: 'APPROVED', notes: 'Approved for VIP escort' });
+        expect(hwsApproveOver.status).toBe(200);
+        expect(hwsApproveOver.body.expense.hws_approval_status).toBe('APPROVED');
+
+        const fmApproveAfterHws = await request(testApp)
+          .patch(`/api/expenses/${overExpId}`)
+          .set('Authorization', `Bearer ${fmToken}`)
+          .send({ approval_status: 'APPROVED', reimbursement_status: 'PENDING' });
+        expect(fmApproveAfterHws.status).toBe(200);
+        expect(fmApproveAfterHws.body.expense.approval_status).toBe('APPROVED');
+
+        // 9. FM adjusts limit and then Releases Standby -> BOTH driver & dedicated vehicle return to Active / Available!
+        const adjLim = await request(testApp)
+          .patch(`/api/driver/standby-requests/${sbId}/limit`)
+          .set('Authorization', `Bearer ${fmToken}`)
+          .send({ expense_limit: 350000 });
+        expect(adjLim.status).toBe(200);
+        expect(Number(adjLim.body.request.expense_limit)).toBe(350000);
+
+        const releaseSb = await request(testApp)
+          .post(`/api/driver/standby-requests/${sbId}/release`)
+          .set('Authorization', `Bearer ${fmToken}`);
+        expect(releaseSb.status).toBe(200);
+        expect(releaseSb.body.request.status).toBe('RELEASED');
+        expect(Number(releaseSb.body.driver.is_standby_blocked)).toBe(0);
+        expect(releaseSb.body.driver.availability_status).toBe('Active');
+        expect(releaseSb.body.vehicle.status).toBe('Available');
+
+        // 10. Verify frontend UI hooks for Executive Standby across Employee, FM, HWS, and Driver views
+        const appTsx = fs.readFileSync(path.resolve(__dirname, '../src/App.tsx'), 'utf-8');
+        const calTsx = fs.readFileSync(path.resolve(__dirname, '../src/components/DriverScheduleCalendar.tsx'), 'utf-8');
+        expect(appTsx).toContain('id="admin-expenses-tab-standby"');
+        expect(appTsx).toContain('id="modal-driver-standby"');
+        expect(appTsx).toContain('id="driver-standby-mode-banner"');
+        expect(appTsx).toContain('id="driver-expense-standby-strip"');
+        expect(appTsx).toContain('id="user-standby-availability-banner"');
+        expect(appTsx).toContain('id="home-standby-availability-strip"');
+        expect(calTsx).toContain("t('Blocked for Priority Duty')");
+      }, 30000);
     });
   });
 });

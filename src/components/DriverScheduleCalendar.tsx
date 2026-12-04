@@ -220,6 +220,8 @@ export const DriverScheduleCalendar: React.FC<DriverScheduleCalendarProps> = ({
             {columns.map(({ v, placed }) => {
               const activePlaced = placed.filter((ev) => !ev.isHistory);
               const historyCount = placed.length - activePlaced.length;
+              const isStandbyBlocked = Number(v.default_driver_standby_blocked) === 1 || v.status === 'Standby';
+              const standbyPurpose = v.default_driver_standby_purpose || v.standby_reason || '';
               const isInUseNow =
                 isToday &&
                 activePlaced.some(
@@ -234,17 +236,41 @@ export const DriverScheduleCalendar: React.FC<DriverScheduleCalendarProps> = ({
                   <div className="gf-gcal-driver">
                     <User size={11} /> <span className="notranslate" translate="no">{v.default_driver_name || t('Pool Driver')}</span>
                   </div>
-                  <div className={`gf-gcal-count ${activePlaced.length ? 'is-busy' : ''}`}>
-                    {v.status && v.status !== 'Available'
-                      ? t(v.status)
-                      : isInUseNow
-                      ? t('In Use Now')
-                      : activePlaced.length
-                      ? `${activePlaced.length} ${t('booked')}${historyCount > 0 ? ` · ${historyCount} ${t('history')}` : ''}`
-                      : historyCount > 0
-                      ? `${t('Available')} · ${historyCount} ${t('history')}`
-                      : t('Available All Day')}
-                  </div>
+                  {isStandbyBlocked ? (
+                    <div
+                      style={{
+                        marginTop: '4px',
+                        padding: '3px 6px',
+                        borderRadius: '6px',
+                        background: '#fef3c7',
+                        border: '1px solid #f59e0b',
+                        color: '#92400e',
+                        fontSize: '10px',
+                        fontWeight: 800,
+                        lineHeight: 1.25,
+                      }}
+                      title={standbyPurpose || t('Executive Standby')}
+                    >
+                      <div>{t('Executive Standby')}</div>
+                      {standbyPurpose && (
+                        <div style={{ fontWeight: 600, fontSize: '9.5px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {standbyPurpose}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className={`gf-gcal-count ${activePlaced.length ? 'is-busy' : ''}`}>
+                      {v.status && v.status !== 'Available'
+                        ? t(v.status)
+                        : isInUseNow
+                        ? t('In Use Now')
+                        : activePlaced.length
+                        ? `${activePlaced.length} ${t('booked')}${historyCount > 0 ? ` · ${historyCount} ${t('history')}` : ''}`
+                        : historyCount > 0
+                        ? `${t('Available')} · ${historyCount} ${t('history')}`
+                        : t('Available All Day')}
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -261,9 +287,37 @@ export const DriverScheduleCalendar: React.FC<DriverScheduleCalendarProps> = ({
             </div>
 
             {columns.map(({ v, placed, laneCount }) => {
-              const canBookVehicle = Boolean(onBookSlot) && (!v.status || v.status === 'Available');
+              const isStandbyBlocked = Number(v.default_driver_standby_blocked) === 1 || v.status === 'Standby';
+              const standbyPurpose = v.default_driver_standby_purpose || v.standby_reason || t('Executive Standby');
+              const canBookVehicle = Boolean(onBookSlot) && (!v.status || v.status === 'Available') && !isStandbyBlocked;
               return (
-                <div key={v.id} className="gf-gcal-col">
+                <div
+                  key={v.id}
+                  className="gf-gcal-col"
+                  style={isStandbyBlocked ? { background: 'rgba(254, 243, 199, 0.32)' } : undefined}
+                >
+                  {isStandbyBlocked && (
+                    <div
+                      style={{
+                        position: 'sticky',
+                        top: '8px',
+                        zIndex: 2,
+                        margin: '8px 4px',
+                        padding: '6px 8px',
+                        borderRadius: '8px',
+                        background: 'rgba(254, 243, 199, 0.96)',
+                        border: '1px dashed #d97706',
+                        color: '#92400e',
+                        fontSize: '10.5px',
+                        fontWeight: 700,
+                        lineHeight: 1.3,
+                        textAlign: 'center',
+                      }}
+                    >
+                      <div style={{ fontWeight: 800 }}>{t('Blocked for Priority Duty')}</div>
+                      <div style={{ fontSize: '10px', marginTop: '2px' }}>{standbyPurpose}</div>
+                    </div>
+                  )}
                   {hours.map((h) => {
                     const free = isHourFree(placed, h);
                     const isPast = isToday && h + 1 <= nowH;

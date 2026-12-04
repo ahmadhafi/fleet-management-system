@@ -847,16 +847,29 @@ export function App() {
   // Driver Expense Reimbursement & Petty Cash State
   const [showDriverExpenseModal, setShowDriverExpenseModal] = useState<boolean>(false);
   const [driverPettyCashBalance, setDriverPettyCashBalance] = useState<number>(500000);
-  const [adminExpenseViewTab, setAdminExpenseViewTab] = useState<'PETTY_CASH' | 'REIMBURSEMENT' | 'HOME_LOCATIONS' | 'REPORT_SIGNOFF' | 'REPORT'>('PETTY_CASH');
+  const [adminExpenseViewTab, setAdminExpenseViewTab] = useState<'PETTY_CASH' | 'REIMBURSEMENT' | 'HOME_LOCATIONS' | 'STANDBY' | 'REPORT_SIGNOFF' | 'REPORT'>('PETTY_CASH');
   const [showAdminManualExpenseForm, setShowAdminManualExpenseForm] = useState<boolean>(false);
   const [adminMapExpanded, setAdminMapExpanded] = useState<boolean>(false);
   const [fleetFocusTrigger, setFleetFocusTrigger] = useState<number>(0);
   const [homeLocationRequests, setHomeLocationRequests] = useState<any[]>([]);
   const [homeLocationDecisionLoadingId, setHomeLocationDecisionLoadingId] = useState<number | null>(null);
+  const [standbyRequests, setStandbyRequests] = useState<any[]>([]);
+  const [standbyActionLoadingId, setStandbyActionLoadingId] = useState<number | null>(null);
+  const [standbyModalTarget, setStandbyModalTarget] = useState<{
+    driverId: number;
+    driverName: string;
+    vehicleLabel?: string;
+    purpose: string;
+    expense_limit: string;
+    end_time: string;
+    notes: string;
+  } | null>(null);
   // Driver Smart Commute (Home <-> Samsung Factory SEIN-P) & Home Base State
   const [driverCommuteInfo, setDriverCommuteInfo] = useState<{
     driver: any;
     pendingHomeRequest?: any;
+    activeStandby?: any;
+    pendingStandby?: any;
     factory: any;
     activeCommute: any;
     todayCommuteIn: any;
@@ -1142,6 +1155,9 @@ export function App() {
       if (['DRV', 'ADM', 'FM', 'HWS'].includes(currentUser.role)) {
         apiRequest('/api/driver/home-location-requests')
           .then((res) => setHomeLocationRequests(res?.requests || []))
+          .catch(() => {});
+        apiRequest('/api/driver/standby-requests')
+          .then((res) => setStandbyRequests(res?.requests || []))
           .catch(() => {});
       }
 
@@ -6090,6 +6106,23 @@ export function App() {
         const isNoReceiptParking = effectiveCategory === 'Parking' && driverExpenseForm.no_receipt;
 
         const currentPettyCash = typeof myDrv?.petty_cash_balance === 'number' ? myDrv.petty_cash_balance : driverPettyCashBalance;
+        const activeStandbyForExpense =
+          driverCommuteInfo?.activeStandby ||
+          standbyRequests.find(
+            (s: any) =>
+              s.status === 'ACTIVE' &&
+              (myDrv ? Number(s.driver_profile_id) === Number(myDrv.id) : Number(s.driver_user_id) === Number(user?.id))
+          ) ||
+          null;
+        const isStandbyClaimMode = Boolean(activeStandbyForExpense && user?.role === 'DRV');
+        const standbyLimitVal = Number(activeStandbyForExpense?.expense_limit || 0);
+        const standbyUsedVal = Number(activeStandbyForExpense?.expense_used || 0);
+        const standbyRemainVal = Math.max(0, standbyLimitVal - standbyUsedVal);
+        const typedAmountNum = Number(driverExpenseForm.amount || 0);
+        const projectedOverLimit =
+          isStandbyClaimMode && typedAmountNum > 0 && standbyUsedVal + typedAmountNum > standbyLimitVal
+            ? standbyUsedVal + typedAmountNum - standbyLimitVal
+            : 0;
 
         const clearReceiptSelection = () => {
           if (driverReceiptInputRef.current) {
@@ -6130,7 +6163,7 @@ export function App() {
                   borderRadius: '10px',
                   background: '#ebf5ff',
                   border: '1px solid #bfdbfe',
-                  marginBottom: '12px',
+                  marginBottom: isStandbyClaimMode ? '8px' : '12px',
                   display: 'flex',
                   justifyContent: 'space-between',
                   alignItems: 'center',
@@ -6145,6 +6178,39 @@ export function App() {
                 </span>
               </div>
 
+              {isStandbyClaimMode && activeStandbyForExpense && (
+                <div
+                  id="driver-expense-standby-strip"
+                  style={{
+                    padding: '9px 12px',
+                    borderRadius: '10px',
+                    background: '#fef3c7',
+                    border: '1px solid #f59e0b',
+                    marginBottom: '12px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '3px',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                    <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#92400e' }}>
+                      {t('Executive Standby')}: {activeStandbyForExpense.purpose}
+                    </span>
+                    <span className="mono" style={{ fontSize: '11.5px', fontWeight: 800, color: '#92400e' }}>
+                      {t('Remaining')}: {formatIdr(standbyRemainVal)}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: '11px', color: '#78350f' }}>
+                    {t('Limit')}: {formatIdr(standbyLimitVal)} • {t('Used')}: {formatIdr(standbyUsedVal)}
+                  </div>
+                  {projectedOverLimit > 0 && (
+                    <div style={{ fontSize: '11px', fontWeight: 800, color: '#b91c1c', marginTop: '2px' }}>
+                      (!) Over-Limit +{formatIdr(projectedOverLimit)} — {t('Requires Head of WS approval')}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
@@ -6152,7 +6218,7 @@ export function App() {
                     setStatusBanner({ type: 'danger', text: t('Please select an operational vehicle.') });
                     return;
                   }
-                  if (user?.role === 'DRV' && !effectiveTripId) {
+                  if (user?.role === 'DRV' && !effectiveTripId && !isStandbyClaimMode) {
                     setStatusBanner({
                       type: 'danger',
                       text: t('No active or completed trip available.'),
@@ -6165,14 +6231,16 @@ export function App() {
                   }
                   try {
                     const defaultDesc = isNoReceiptParking
-                      ? `Parkir Tanpa Struk${selectedTripObj?.destination ? ` — ${selectedTripObj.destination}` : ''}`
-                      : `${effectiveCategory} — ${new Date().toLocaleDateString()}`;
-                    await apiRequest('/api/expenses', {
+                      ? `Parkir Tanpa Struk${isStandbyClaimMode ? ` — ${activeStandbyForExpense.purpose}` : selectedTripObj?.destination ? ` — ${selectedTripObj.destination}` : ''}`
+                      : `${effectiveCategory}${isStandbyClaimMode ? ` (${activeStandbyForExpense.purpose})` : ''} — ${new Date().toLocaleDateString()}`;
+                    const expRes = await apiRequest('/api/expenses', {
                       method: 'POST',
                       body: JSON.stringify({
                         vehicle_id: Number(effectiveVehicleId),
-                        trip_request_id: effectiveTripId ? Number(effectiveTripId) : undefined,
-                        require_trip_order: user?.role === 'DRV',
+                        trip_request_id: !isStandbyClaimMode && effectiveTripId ? Number(effectiveTripId) : undefined,
+                        standby_mode: isStandbyClaimMode || undefined,
+                        standby_request_id: isStandbyClaimMode ? Number(activeStandbyForExpense.id) : undefined,
+                        require_trip_order: user?.role === 'DRV' && !isStandbyClaimMode,
                         category: effectiveCategory,
                         payment_source: driverExpenseForm.payment_source,
                         no_receipt: isNoReceiptParking ? 1 : 0,
@@ -6203,8 +6271,10 @@ export function App() {
                       receipt_size_bytes: 0,
                     });
                     setStatusBanner({
-                      type: 'success',
-                      text: t('Expense claim submitted.'),
+                      type: expRes?.standby_budget?.is_over_limit ? 'info' : 'success',
+                      text: expRes?.standby_budget?.is_over_limit
+                        ? t('Over-Limit claim submitted! Forwarded to Head of WS for approval.')
+                        : t('Expense claim submitted.'),
                     });
                     await loadAllData(user);
                   } catch (err: any) {
@@ -6213,7 +6283,8 @@ export function App() {
                 }}
                 style={{ display: 'flex', flexDirection: 'column', gap: '11px' }}
               >
-                {/* Trip Order Selector */}
+                {/* Trip Order Selector (hidden / flexible when in Executive Standby Mode) */}
+                {!isStandbyClaimMode && (
                 <div>
                   <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
                     {t('Trip Order')} {user?.role === 'DRV' ? '*' : ''}
@@ -6261,6 +6332,7 @@ export function App() {
                     </div>
                   )}
                 </div>
+                )}
 
                 {/* Vehicle Info (Auto-Filled) */}
                 <div>
@@ -6656,7 +6728,7 @@ export function App() {
                     type="submit"
                     className="gf-btn gf-btn-primary"
                     style={{ flex: 1 }}
-                    disabled={user?.role === 'DRV' && !effectiveTripId}
+                    disabled={user?.role === 'DRV' && !effectiveTripId && !isStandbyClaimMode}
                   >
                     {t('Submit Claim')}
                   </button>
@@ -6666,6 +6738,201 @@ export function App() {
           </div>
         );
       })()}
+
+      {/* Executive Standby / Special Driver Block Modal (FM -> Head of WS Approval) */}
+      {standbyModalTarget && (
+        <div
+          id="modal-driver-standby"
+          className="gf-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('Executive Standby')}
+          onClick={() => setStandbyModalTarget(null)}
+        >
+          <div
+            className="gf-modal-card"
+            style={{ maxHeight: '90vh', overflowY: 'auto' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+              <div>
+                <h3 className="type-title" style={{ margin: 0 }}>{t('Executive Standby')}</h3>
+                <p className="type-caption" style={{ marginTop: '2px' }}>
+                  {standbyModalTarget.driverName}
+                  {standbyModalTarget.vehicleLabel ? ` • ${standbyModalTarget.vehicleLabel}` : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="gf-btn gf-btn-ghost"
+                style={{ minHeight: '32px', padding: '0 8px' }}
+                onClick={() => setStandbyModalTarget(null)}
+              >
+                {t('Cancel')}
+              </button>
+            </div>
+
+            <div
+              style={{
+                padding: '9px 11px',
+                borderRadius: '10px',
+                background: '#fef3c7',
+                border: '1px solid #f59e0b',
+                color: '#92400e',
+                fontSize: '11.5px',
+                fontWeight: 700,
+                lineHeight: 1.4,
+                marginBottom: '12px',
+              }}
+            >
+              {user?.role === 'FM'
+                ? t('Requires Head of WS approval. Automatically blocks driver & dedicated vehicle together and enables flexible Standby expense claims.')
+                : t('Automatically blocks driver & dedicated vehicle together and enables flexible Standby expense claims.')}
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!standbyModalTarget.purpose.trim()) {
+                  setStatusBanner({ type: 'danger', text: t('Standby purpose is required.') });
+                  return;
+                }
+                const lim = Number(standbyModalTarget.expense_limit || 0);
+                if (Number.isNaN(lim) || lim < 0) {
+                  setStatusBanner({ type: 'danger', text: t('Please enter a valid expense limit.') });
+                  return;
+                }
+                try {
+                  const res = await apiRequest('/api/driver/standby-requests', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                      driver_profile_id: standbyModalTarget.driverId,
+                      purpose: standbyModalTarget.purpose.trim(),
+                      expense_limit: lim,
+                      end_time: standbyModalTarget.end_time || undefined,
+                      notes: standbyModalTarget.notes.trim() || undefined,
+                    }),
+                  });
+                  setStandbyModalTarget(null);
+                  setStatusBanner({
+                    type: 'success',
+                    text:
+                      res?.request?.status === 'ACTIVE'
+                        ? t('Executive Standby activated! Driver & vehicle are now blocked.')
+                        : t('Executive Standby submitted! Awaiting Head of WS approval.'),
+                  });
+                  await loadAllData(user);
+                } catch (err: any) {
+                  setStatusBanner({ type: 'danger', text: err.message });
+                }
+              }}
+              style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}
+            >
+              <div>
+                <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '5px' }}>
+                  {t('Priority Purpose')} *
+                </label>
+                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '6px' }}>
+                  {['Executive Escort', 'VIP Guest', 'Board / Direksi', 'Company Event'].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      className="pressable"
+                      onClick={() => setStandbyModalTarget((prev) => (prev ? { ...prev, purpose: preset } : prev))}
+                      style={{
+                        padding: '4px 9px',
+                        borderRadius: '9999px',
+                        fontSize: '11px',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        border: standbyModalTarget.purpose === preset ? '1.5px solid #0072de' : '1px solid var(--color-border)',
+                        background: standbyModalTarget.purpose === preset ? '#ebf5ff' : 'var(--color-bg-subtle)',
+                        color: standbyModalTarget.purpose === preset ? '#005bb5' : 'var(--color-text-secondary)',
+                      }}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  id="input-standby-purpose"
+                  type="text"
+                  className="gf-input"
+                  required
+                  placeholder={t('e.g. Executive Escort, VIP Airport Transfer...')}
+                  value={standbyModalTarget.purpose}
+                  onChange={(e) => setStandbyModalTarget((prev) => (prev ? { ...prev, purpose: e.target.value } : prev))}
+                />
+              </div>
+
+              <div>
+                <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
+                  {t('Standby Expense Limit (Rp)')} *
+                </label>
+                <input
+                  id="input-standby-limit"
+                  type="number"
+                  min={0}
+                  step={10000}
+                  className="gf-input mono"
+                  required
+                  placeholder="500000"
+                  value={standbyModalTarget.expense_limit}
+                  onChange={(e) => setStandbyModalTarget((prev) => (prev ? { ...prev, expense_limit: e.target.value } : prev))}
+                />
+                <div className="type-caption" style={{ fontSize: '11px', marginTop: '3px', color: 'var(--color-text-secondary)' }}>
+                  {t('Claims exceeding this limit will be flagged Over-Limit for Head of WS approval.')}
+                </div>
+              </div>
+
+              <div>
+                <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
+                  {t('Estimated Until (Optional)')}
+                </label>
+                <input
+                  id="input-standby-until"
+                  type="datetime-local"
+                  className="gf-input"
+                  value={standbyModalTarget.end_time}
+                  onChange={(e) => setStandbyModalTarget((prev) => (prev ? { ...prev, end_time: e.target.value } : prev))}
+                />
+              </div>
+
+              <div>
+                <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
+                  {t('Notes (Optional)')}
+                </label>
+                <input
+                  type="text"
+                  className="gf-input"
+                  placeholder={t('Additional instructions for driver / Head of WS...')}
+                  value={standbyModalTarget.notes}
+                  onChange={(e) => setStandbyModalTarget((prev) => (prev ? { ...prev, notes: e.target.value } : prev))}
+                />
+              </div>
+
+              <div style={{ display: 'flex', gap: '8px', marginTop: '4px' }}>
+                <button
+                  type="button"
+                  className="gf-btn gf-btn-secondary"
+                  style={{ flex: 1 }}
+                  onClick={() => setStandbyModalTarget(null)}
+                >
+                  {t('Cancel')}
+                </button>
+                <button
+                  id="btn-submit-standby-request"
+                  type="submit"
+                  className="gf-btn gf-btn-primary"
+                  style={{ flex: 1 }}
+                >
+                  {user?.role === 'FM' ? t('Submit to Head of WS') : t('Activate Standby Block')}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Driver Home Base Location Registration & Admin/FM Verification Modal */}
       {homeModalTarget && (
@@ -9508,11 +9775,96 @@ export function App() {
       if (user.role === 'HWS') return ov === 'PENDING_HWS';
       return ov === 'PENDING_FM' || ov === 'PENDING_HWS';
     });
+    const pendingStandbyRequests = standbyRequests.filter((r) => String(r.status || '').toUpperCase() === 'PENDING_HWS');
     const pendingExpenseCount =
       pendingPettyCashItems.length +
       actionReimbItems.length +
       pendingHomeRequests.length +
+      pendingStandbyRequests.length +
       pendingReportSignoffs.length;
+
+    const handleDecideStandbyRequest = async (reqItem: any, decision: 'APPROVED' | 'REJECTED') => {
+      setStandbyActionLoadingId(Number(reqItem.id));
+      try {
+        await apiRequest(`/api/driver/standby-requests/${reqItem.id}/decision`, {
+          method: 'POST',
+          body: JSON.stringify({ decision }),
+        });
+        setStatusBanner({
+          type: decision === 'APPROVED' ? 'success' : 'info',
+          text:
+            decision === 'APPROVED'
+              ? t('Executive Standby activated! Driver & vehicle are now blocked.')
+              : t('Executive Standby request rejected.'),
+        });
+        await loadAllData(user);
+      } catch (err: any) {
+        setStatusBanner({ type: 'danger', text: err.message });
+      } finally {
+        setStandbyActionLoadingId(null);
+      }
+    };
+
+    const handleReleaseStandbyRequest = async (reqItem: any) => {
+      setStandbyActionLoadingId(Number(reqItem.id));
+      try {
+        await apiRequest(`/api/driver/standby-requests/${reqItem.id}/release`, {
+          method: 'POST',
+        });
+        setStatusBanner({
+          type: 'success',
+          text: t('Executive Standby released! Driver & vehicle are active again.'),
+        });
+        await loadAllData(user);
+      } catch (err: any) {
+        setStatusBanner({ type: 'danger', text: err.message });
+      } finally {
+        setStandbyActionLoadingId(null);
+      }
+    };
+
+    const handleUpdateStandbyLimit = async (reqItem: any) => {
+      const currentLim = Number(reqItem.expense_limit || 0);
+      const raw = window.prompt(`${t('Standby Expense Limit (Rp)')} — ${reqItem.driver_name || ''}`, String(currentLim));
+      if (raw === null) return;
+      const nextLim = Number(raw.replace(/[^\d.]/g, ''));
+      if (Number.isNaN(nextLim) || nextLim < 0) {
+        setStatusBanner({ type: 'danger', text: t('Please enter a valid expense limit.') });
+        return;
+      }
+      setStandbyActionLoadingId(Number(reqItem.id));
+      try {
+        await apiRequest(`/api/driver/standby-requests/${reqItem.id}/limit`, {
+          method: 'PATCH',
+          body: JSON.stringify({ expense_limit: nextLim }),
+        });
+        setStatusBanner({ type: 'success', text: `${t('Limit updated')}: ${formatIdr(nextLim)}` });
+        await loadAllData(user);
+      } catch (err: any) {
+        setStatusBanner({ type: 'danger', text: err.message });
+      } finally {
+        setStandbyActionLoadingId(null);
+      }
+    };
+
+    const handleHwsOverLimitExpenseDecision = async (ex: any, decision: 'APPROVED' | 'REJECTED') => {
+      try {
+        await apiRequest(`/api/expenses/${ex.id}/hws-decision`, {
+          method: 'POST',
+          body: JSON.stringify({ decision }),
+        });
+        setStatusBanner({
+          type: decision === 'APPROVED' ? 'success' : 'info',
+          text:
+            decision === 'APPROVED'
+              ? t('Over-Limit claim approved by Head of WS! Ready for FM verification.')
+              : t('Over-Limit claim rejected by Head of WS.'),
+        });
+        await loadAllData(user);
+      } catch (err: any) {
+        setStatusBanner({ type: 'danger', text: err.message });
+      }
+    };
 
     const handleDecideHomeLocationRequest = async (reqItem: any, decision: 'APPROVED' | 'REJECTED') => {
       setHomeLocationDecisionLoadingId(Number(reqItem.id));
@@ -9615,7 +9967,45 @@ export function App() {
       const renderActionButtons = (ex: any, fullWidthMobile = false) => {
         const expStat = String(ex.approval_status || '').toUpperCase();
         const isPaid = String(ex.reimbursement_status || '').toUpperCase() === 'REIMBURSED';
+        const needsHwsOverLimit =
+          Number(ex.requires_hws_approval || 0) === 1 &&
+          String(ex.hws_approval_status || 'PENDING').toUpperCase() !== 'APPROVED' &&
+          expStat !== 'REJECTED';
+
+        if (needsHwsOverLimit) {
+          if (user.role === 'HWS' || user.role === 'ADM') {
+            return (
+              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', width: fullWidthMobile ? '100%' : 'auto' }}>
+                <button
+                  type="button"
+                  className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                  style={{ minHeight: '32px', padding: '0 10px', fontSize: '11.5px', flex: fullWidthMobile ? 1 : undefined }}
+                  onClick={() => handleHwsOverLimitExpenseDecision(ex, 'APPROVED')}
+                >
+                  {t('Approve Over-Limit (HWS)')}
+                </button>
+                <button
+                  type="button"
+                  className="gf-btn gf-btn-outline-danger gf-btn-sm pressable"
+                  style={{ minHeight: '32px', padding: '0 10px', fontSize: '11.5px', flex: fullWidthMobile ? 1 : undefined }}
+                  onClick={() => handleHwsOverLimitExpenseDecision(ex, 'REJECTED')}
+                >
+                  {t('Reject')}
+                </button>
+              </div>
+            );
+          }
+          return (
+            <span style={{ fontSize: '11px', fontWeight: 800, color: '#92400e', background: '#fef3c7', padding: '4px 8px', borderRadius: '6px', border: '1px solid #fcd34d' }}>
+              {t('Awaiting Head of WS (Over-Limit)')}
+            </span>
+          );
+        }
+
         if (['PENDING', 'SUBMITTED'].includes(expStat)) {
+          if (user.role === 'HWS') {
+            return <span className="type-caption" style={{ color: 'var(--color-text-secondary)' }}>{t('Pending FM')}</span>;
+          }
           return (
             <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', width: fullWidthMobile ? '100%' : 'auto' }}>
               <button
@@ -9745,6 +10135,20 @@ export function App() {
                     <span>{t('Reimburse')}</span>
                     {actionReimbItems.length > 0 && (
                       <span style={badgeStyle(adminExpenseViewTab === 'REIMBURSEMENT')}>{actionReimbItems.length}</span>
+                    )}
+                  </button>
+                  <button
+                    id="admin-expenses-tab-standby"
+                    type="button"
+                    role="tab"
+                    aria-selected={adminExpenseViewTab === 'STANDBY'}
+                    className="pressable"
+                    onClick={() => setAdminExpenseViewTab('STANDBY')}
+                    style={pillStyle(adminExpenseViewTab === 'STANDBY')}
+                  >
+                    <span>{t('Standby / Block')}</span>
+                    {pendingStandbyRequests.length > 0 && (
+                      <span style={badgeStyle(adminExpenseViewTab === 'STANDBY')}>{pendingStandbyRequests.length}</span>
                     )}
                   </button>
                   <button
@@ -9900,6 +10304,135 @@ export function App() {
               vehicles={vehicles}
               onPreviewReceipt={(item) => setViewingReceiptModal(item)}
             />
+          ) : adminExpenseViewTab === 'STANDBY' ? (
+            standbyRequests.length === 0 ? (
+              <EmptyState message={t('No Executive Standby requests yet.')} />
+            ) : (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '10px' }}>
+                {standbyRequests.map((sb) => {
+                  const st = String(sb.status || '').toUpperCase();
+                  const busy = standbyActionLoadingId === Number(sb.id);
+                  const canHwsDecide = (user.role === 'HWS' || user.role === 'ADM') && st === 'PENDING_HWS';
+                  const canManageActive = ['FM', 'HWS', 'ADM'].includes(user.role) && st === 'ACTIVE';
+                  const usedAmt = Number(sb.expense_used || 0);
+                  const limitAmt = Number(sb.expense_limit || 0);
+                  const isOver = usedAmt > limitAmt && limitAmt >= 0 && usedAmt > 0;
+                  return (
+                    <div key={sb.id} className="gf-proto-card" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '6px' }}>
+                        <div style={{ minWidth: 0 }}>
+                          <span style={{ fontSize: '10.5px', fontWeight: 800, color: '#92400e', textTransform: 'uppercase' }}>
+                            {t('Executive Standby')}
+                          </span>
+                          <div style={{ fontWeight: 800, fontSize: '14px', color: 'var(--color-text-primary)' }}>
+                            {sb.driver_name}
+                            {sb.vehicle_plate ? (
+                              <span className="mono" style={{ fontSize: '11.5px', color: '#64748b', marginLeft: '6px' }}>
+                                {sb.vehicle_plate}
+                              </span>
+                            ) : null}
+                          </div>
+                        </div>
+                        <StatusBadge
+                          label={
+                            st === 'ACTIVE'
+                              ? t('Active Block')
+                              : st === 'PENDING_HWS'
+                              ? t('Pending HWS')
+                              : st === 'RELEASED'
+                              ? t('Released')
+                              : t('Rejected')
+                          }
+                          tone={st === 'ACTIVE' ? 'blue' : st === 'PENDING_HWS' ? 'amber' : st === 'REJECTED' ? 'red' : 'neutral'}
+                        />
+                      </div>
+
+                      <div
+                        style={{
+                          padding: '8px 10px',
+                          borderRadius: '8px',
+                          background: st === 'ACTIVE' ? '#fef3c7' : 'var(--color-bg-subtle)',
+                          border: st === 'ACTIVE' ? '1px solid #f59e0b' : '1px solid var(--color-border)',
+                          fontSize: '12px',
+                        }}
+                      >
+                        <div style={{ fontWeight: 800, color: st === 'ACTIVE' ? '#92400e' : 'var(--color-text-primary)' }}>
+                          {sb.purpose}
+                        </div>
+                        <div className="mono" style={{ fontSize: '11.5px', marginTop: '4px', color: isOver ? '#b91c1c' : '#334155', fontWeight: 700 }}>
+                          {t('Limit')}: {formatIdr(limitAmt)} • {t('Used')}: {formatIdr(usedAmt)}
+                        </div>
+                        {sb.end_time && (
+                          <div className="type-caption" style={{ fontSize: '11px', marginTop: '2px' }}>
+                            {t('Until')}: {new Date(sb.end_time).toLocaleString('id-ID', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}
+                          </div>
+                        )}
+                      </div>
+
+                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: '6px', fontSize: '11px', color: 'var(--color-text-secondary)' }}>
+                        <span><strong>FM:</strong> {sb.requested_by_name}</span>
+                        <span><strong>HWS:</strong> {sb.hws_by_name ? `${sb.hws_by_name} (${st === 'REJECTED' ? t('Rejected') : '✓'})` : t('Pending')}</span>
+                      </div>
+
+                      {sb.notes && (
+                        <div className="type-caption" style={{ fontSize: '11.5px' }}>
+                          <strong>{t('Notes')}:</strong> {sb.notes}
+                        </div>
+                      )}
+
+                      {canHwsDecide && (
+                        <div style={{ display: 'flex', gap: '6px' }}>
+                          <button
+                            id={`btn-approve-standby-${sb.id}`}
+                            type="button"
+                            className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                            style={{ flex: 1, minHeight: '34px', fontSize: '12px' }}
+                            disabled={busy}
+                            onClick={() => handleDecideStandbyRequest(sb, 'APPROVED')}
+                          >
+                            <CheckCircle2 size={14} /> {t('Approve & Block')}
+                          </button>
+                          <button
+                            id={`btn-reject-standby-${sb.id}`}
+                            type="button"
+                            className="gf-btn gf-btn-outline-danger gf-btn-sm pressable"
+                            style={{ flex: 1, minHeight: '34px', fontSize: '12px' }}
+                            disabled={busy}
+                            onClick={() => handleDecideStandbyRequest(sb, 'REJECTED')}
+                          >
+                            {t('Reject')}
+                          </button>
+                        </div>
+                      )}
+
+                      {canManageActive && (
+                        <div style={{ display: 'flex', gap: '6px' }}>
+                          <button
+                            type="button"
+                            className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                            style={{ flex: 1, minHeight: '32px', fontSize: '11.5px' }}
+                            disabled={busy}
+                            onClick={() => handleUpdateStandbyLimit(sb)}
+                          >
+                            {t('Adjust Limit')}
+                          </button>
+                          <button
+                            id={`btn-release-standby-${sb.id}`}
+                            type="button"
+                            className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                            style={{ flex: 1, minHeight: '32px', fontSize: '11.5px' }}
+                            disabled={busy}
+                            onClick={() => handleReleaseStandbyRequest(sb)}
+                          >
+                            {t('Release to Active')}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )
           ) : adminExpenseViewTab === 'HOME_LOCATIONS' ? (
             homeLocationRequests.length === 0 ? (
               <EmptyState message={t('No driver home base requests yet.')} />
@@ -10186,6 +10719,17 @@ export function App() {
                                       Trip #{ex.trip_request_id}
                                     </span>
                                   )}
+                                  {ex.standby_request_id && (
+                                    <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', background: '#fef3c7', color: '#92400e', border: '1px solid #f59e0b' }}>
+                                      Standby: {ex.standby_purpose || t('Executive Standby')}
+                                    </span>
+                                  )}
+                                  {Number(ex.is_over_limit) === 1 && (
+                                    <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', background: '#fef2f2', color: '#b91c1c', border: '1px solid #fca5a5' }}>
+                                      Over-Limit +{formatIdr(ex.over_limit_amount || 0)}
+                                      {String(ex.hws_approval_status || '').toUpperCase() === 'APPROVED' ? ' • HWS ✓' : ' • HWS'}
+                                    </span>
+                                  )}
                                   {Number(ex.no_receipt) === 1 && (
                                     <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', background: '#fef3c7', color: '#92400e', border: '1px solid #fcd34d' }}>
                                       {t('No Receipt')}
@@ -10300,6 +10844,17 @@ export function App() {
                           {ex.trip_request_id && (
                             <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', background: '#f1f5f9', color: '#0f172a', border: '1px solid #cbd5e1' }}>
                               Trip #{ex.trip_request_id}
+                            </span>
+                          )}
+                          {ex.standby_request_id && (
+                            <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', background: '#fef3c7', color: '#92400e', border: '1px solid #f59e0b' }}>
+                              Standby: {ex.standby_purpose || t('Executive Standby')}
+                            </span>
+                          )}
+                          {Number(ex.is_over_limit) === 1 && (
+                            <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', background: '#fef2f2', color: '#b91c1c', border: '1px solid #fca5a5' }}>
+                              Over-Limit +{formatIdr(ex.over_limit_amount || 0)}
+                              {String(ex.hws_approval_status || '').toUpperCase() === 'APPROVED' ? ' • HWS ✓' : ' • HWS'}
                             </span>
                           )}
                           {Number(ex.no_receipt) === 1 && (
@@ -12317,7 +12872,26 @@ export function App() {
                                   </td>
                                   <td>
                                     <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-start' }}>
-                                      <StatusBadge label={d.availability_status} tone={toneFromStatus(d.availability_status)} />
+                                      {Number(d.is_standby_blocked) === 1 ? (
+                                        <>
+                                          <StatusBadge label={t('Executive Standby')} tone="amber" />
+                                          <span style={{ fontSize: '10.5px', fontWeight: 700, color: '#92400e' }}>
+                                            {d.standby_purpose || t('Priority Duty')}
+                                          </span>
+                                          <span className="mono" style={{ fontSize: '10px', color: '#475569' }}>
+                                            {formatIdr(d.standby_expense_used || 0)} / {formatIdr(d.standby_expense_limit || 0)}
+                                          </span>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <StatusBadge label={d.availability_status} tone={toneFromStatus(d.availability_status)} />
+                                          {d.pending_standby_request && (
+                                            <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', background: '#fef3c7', color: '#92400e', border: '1px solid #fcd34d' }}>
+                                              {t('Standby')}: {t('Pending HWS')}
+                                            </span>
+                                          )}
+                                        </>
+                                      )}
                                       {d.commute_status && d.commute_status !== 'OFFLINE' && (
                                         <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', background: '#ebf5ff', color: '#005bb5', border: '1px solid #93c5fd' }}>
                                           {d.commute_status === 'COMMUTING_TO_FACTORY'
@@ -12333,22 +12907,73 @@ export function App() {
                                     <select
                                       className="gf-select"
                                       style={{ minHeight: '36px', padding: '0 8px' }}
-                                      value={d.availability_status}
+                                      value={Number(d.is_standby_blocked) === 1 ? 'Active' : d.availability_status}
+                                      disabled={Number(d.is_standby_blocked) === 1}
                                       onChange={async (e) => {
-                                        await apiRequest(`/api/drivers/${d.id}`, {
-                                          method: 'PATCH',
-                                          body: JSON.stringify({ availability_status: e.target.value }),
-                                        });
-                                        await loadAllData(user);
+                                        try {
+                                          await apiRequest(`/api/drivers/${d.id}`, {
+                                            method: 'PATCH',
+                                            body: JSON.stringify({ availability_status: e.target.value }),
+                                          });
+                                          await loadAllData(user);
+                                        } catch (err: any) {
+                                          setStatusBanner({ type: 'danger', text: err.message });
+                                        }
                                       }}
                                     >
                                       <option value="Active">Active</option>
                                       <option value="On Leave">On Leave</option>
-                                      <option value="Unavailable">Unavailable</option>
                                     </select>
                                   </td>
                                   <td>
                                     <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                                      {Number(d.is_standby_blocked) === 1 && d.standby_request_id ? (
+                                        <>
+                                          <button
+                                            type="button"
+                                            className="gf-btn gf-btn-secondary"
+                                            style={{ minHeight: '32px', padding: '0 9px', fontSize: '11.5px' }}
+                                            onClick={() =>
+                                              handleUpdateStandbyLimit({
+                                                id: d.standby_request_id,
+                                                driver_name: d.full_name,
+                                                expense_limit: d.standby_expense_limit,
+                                              })
+                                            }
+                                          >
+                                            {t('Adjust Limit')}
+                                          </button>
+                                          <button
+                                            type="button"
+                                            className="gf-btn gf-btn-primary"
+                                            style={{ minHeight: '32px', padding: '0 9px', fontSize: '11.5px' }}
+                                            onClick={() => handleReleaseStandbyRequest({ id: d.standby_request_id })}
+                                          >
+                                            {t('Release to Active')}
+                                          </button>
+                                        </>
+                                      ) : (
+                                        <button
+                                          id={`btn-driver-standby-${d.id}`}
+                                          type="button"
+                                          className="gf-btn gf-btn-secondary"
+                                          style={{ minHeight: '32px', padding: '0 9px', fontSize: '11.5px', borderColor: '#f59e0b', color: '#92400e', background: '#fef3c7' }}
+                                          onClick={() => {
+                                            const drvCar = vehicles.find((v) => Number(v.default_driver_id) === Number(d.id));
+                                            setStandbyModalTarget({
+                                              driverId: d.id,
+                                              driverName: d.full_name,
+                                              vehicleLabel: drvCar ? `${drvCar.make} ${drvCar.model} (${drvCar.registration_plate})` : undefined,
+                                              purpose: 'Executive Escort',
+                                              expense_limit: '500000',
+                                              end_time: '',
+                                              notes: '',
+                                            });
+                                          }}
+                                        >
+                                          <Lock size={12} /> {t('Standby / Block')}
+                                        </button>
+                                      )}
                                       <button
                                         type="button"
                                         className="gf-btn gf-btn-secondary"
@@ -12426,8 +13051,21 @@ export function App() {
                                   </div>
                                 </div>
                               </div>
-                              <StatusBadge label={d.availability_status} tone={toneFromStatus(d.availability_status)} />
+                              <StatusBadge
+                                label={Number(d.is_standby_blocked) === 1 ? t('Executive Standby') : d.availability_status}
+                                tone={Number(d.is_standby_blocked) === 1 ? 'amber' : toneFromStatus(d.availability_status)}
+                              />
                             </div>
+                            {Number(d.is_standby_blocked) === 1 && (
+                              <div style={{ padding: '7px 9px', borderRadius: '8px', background: '#fef3c7', border: '1px solid #f59e0b', fontSize: '11.5px', color: '#92400e', fontWeight: 700 }}>
+                                {d.standby_purpose || t('Executive Standby')} • {t('Used')}: {formatIdr(d.standby_expense_used || 0)} / {formatIdr(d.standby_expense_limit || 0)}
+                              </div>
+                            )}
+                            {Number(d.is_standby_blocked) !== 1 && d.pending_standby_request && (
+                              <div style={{ padding: '6px 9px', borderRadius: '8px', background: '#fef3c7', border: '1px solid #fcd34d', fontSize: '11px', color: '#92400e', fontWeight: 700 }}>
+                                {t('Executive Standby')}: {d.pending_standby_request.purpose} ({t('Pending HWS')})
+                              </div>
+                            )}
                             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
                               <select
                                 className="gf-select notranslate"
@@ -12451,21 +13089,71 @@ export function App() {
                               <select
                                 className="gf-select"
                                 aria-label={`Mobile availability for ${d.full_name}`}
-                                value={d.availability_status}
+                                value={Number(d.is_standby_blocked) === 1 ? 'Active' : d.availability_status}
+                                disabled={Number(d.is_standby_blocked) === 1}
                                 onChange={async (e) => {
-                                  await apiRequest(`/api/drivers/${d.id}`, {
-                                    method: 'PATCH',
-                                    body: JSON.stringify({ availability_status: e.target.value }),
-                                  });
-                                  await loadAllData(user);
+                                  try {
+                                    await apiRequest(`/api/drivers/${d.id}`, {
+                                      method: 'PATCH',
+                                      body: JSON.stringify({ availability_status: e.target.value }),
+                                    });
+                                    await loadAllData(user);
+                                  } catch (err: any) {
+                                    setStatusBanner({ type: 'danger', text: err.message });
+                                  }
                                 }}
                               >
                                 <option value="Active">Active</option>
                                 <option value="On Leave">On Leave</option>
-                                <option value="Unavailable">Unavailable</option>
                               </select>
                             </div>
                             <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', paddingTop: '4px', borderTop: '1px solid var(--color-divider)' }}>
+                              {Number(d.is_standby_blocked) === 1 && d.standby_request_id ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="gf-proto-btn gf-proto-btn-g gf-proto-btn-s pressable"
+                                    style={{ flex: '1 1 100px' }}
+                                    onClick={() =>
+                                      handleUpdateStandbyLimit({
+                                        id: d.standby_request_id,
+                                        driver_name: d.full_name,
+                                        expense_limit: d.standby_expense_limit,
+                                      })
+                                    }
+                                  >
+                                    {t('Adjust Limit')}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="gf-proto-btn gf-proto-btn-s pressable"
+                                    style={{ flex: '1 1 110px', background: '#0072de', color: '#ffffff', border: 'none' }}
+                                    onClick={() => handleReleaseStandbyRequest({ id: d.standby_request_id })}
+                                  >
+                                    {t('Release to Active')}
+                                  </button>
+                                </>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="gf-proto-btn gf-proto-btn-s pressable"
+                                  style={{ flex: '1 1 120px', background: '#fef3c7', color: '#92400e', border: '1px solid #f59e0b' }}
+                                  onClick={() => {
+                                    const drvCar = vehicles.find((v) => Number(v.default_driver_id) === Number(d.id));
+                                    setStandbyModalTarget({
+                                      driverId: d.id,
+                                      driverName: d.full_name,
+                                      vehicleLabel: drvCar ? `${drvCar.make} ${drvCar.model} (${drvCar.registration_plate})` : undefined,
+                                      purpose: 'Executive Escort',
+                                      expense_limit: '500000',
+                                      end_time: '',
+                                      notes: '',
+                                    });
+                                  }}
+                                >
+                                  <Lock size={12} /> {t('Standby / Block')}
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 className="gf-proto-btn gf-proto-btn-g gf-proto-btn-s pressable"
@@ -14262,6 +14950,10 @@ export function App() {
                   null;
                 const isCommutingToFactory = activeCommute?.commute_type === 'COMMUTE_TO_FACTORY';
                 const isCommutingToHome = activeCommute?.commute_type === 'COMMUTE_TO_HOME';
+                const activeStandbyCard =
+                  driverCommuteInfo?.activeStandby ||
+                  standbyRequests.find((s: any) => s.status === 'ACTIVE') ||
+                  null;
                 const distToFactoryMeters = myCoords ? calcGpsDistanceMeters(myCoords.lat, myCoords.lon, -6.288812, 107.134738) : null;
                 const distToHomeMeters =
                   myCoords && hasHomePin
@@ -14299,8 +14991,8 @@ export function App() {
                     id="driver-smart-commute-card"
                     className="gf-proto-card"
                     style={{
-                      borderColor: driverCheckedInReady || activeCommute ? 'var(--color-samsung-blue)' : 'var(--color-divider)',
-                      background: driverCheckedInReady || activeCommute ? 'var(--color-samsung-blue-tint)' : 'var(--color-bg-surface)',
+                      borderColor: activeStandbyCard ? '#f59e0b' : driverCheckedInReady || activeCommute ? 'var(--color-samsung-blue)' : 'var(--color-divider)',
+                      background: activeStandbyCard ? '#fffbeb' : driverCheckedInReady || activeCommute ? 'var(--color-samsung-blue-tint)' : 'var(--color-bg-surface)',
                       display: 'flex',
                       flexDirection: 'column',
                       gap: '10px',
@@ -14314,14 +15006,20 @@ export function App() {
                             width: '12px',
                             height: '12px',
                             borderRadius: '50%',
-                            background: driverCheckedInReady || activeCommute ? '#0072de' : '#94a3b8',
-                            boxShadow: driverCheckedInReady || activeCommute ? '0 0 0 3px rgba(0, 114, 222, 0.2)' : 'none',
+                            background: activeStandbyCard ? '#d97706' : driverCheckedInReady || activeCommute ? '#0072de' : '#94a3b8',
+                            boxShadow: activeStandbyCard
+                              ? '0 0 0 3px rgba(217, 119, 6, 0.22)'
+                              : driverCheckedInReady || activeCommute
+                              ? '0 0 0 3px rgba(0, 114, 222, 0.2)'
+                              : 'none',
                             flexShrink: 0,
                           }}
                         />
                         <div style={{ minWidth: 0 }}>
                           <div className="type-body" style={{ fontWeight: 800, fontSize: '13.5px' }}>
-                            {isCommutingToFactory
+                            {activeStandbyCard
+                              ? `${t('Executive Standby')} • ${activeStandbyCard.purpose}`
+                              : isCommutingToFactory
                               ? t('Heading to SEIN-P')
                               : isCommutingToHome
                               ? t('Heading Home')
@@ -14329,13 +15027,14 @@ export function App() {
                               ? t('Online • Ready')
                               : t('Offline')}
                           </div>
-                          {driverCheckedInReady && todayIn?.actual_end_time && !activeCommute && (
+                          {driverCheckedInReady && todayIn?.actual_end_time && !activeCommute && !activeStandbyCard && (
                             <div className="type-caption" style={{ color: 'var(--color-text-secondary)', fontSize: '11px' }}>
                               {t('Arrived at SEIN-P')}: {new Date(todayIn.actual_end_time).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}
                             </div>
                           )}
                         </div>
                       </div>
+                      {!activeStandbyCard && (
                       <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
                         <button
                           id="driver-online-toggle-sheet-btn"
@@ -14376,7 +15075,44 @@ export function App() {
                           <Power size={14} /> {driverCheckedInReady ? t('Go Offline') : t('Online')}
                         </button>
                       </div>
+                      )}
                     </div>
+
+                    {/* Executive Standby Active Strip (No Home <-> SEIN-P commute required!) */}
+                    {activeStandbyCard && (
+                      <div
+                        style={{
+                          padding: '10px 12px',
+                          borderRadius: '10px',
+                          background: '#ffffff',
+                          border: '1.5px solid #f59e0b',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '6px',
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                          <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#92400e' }}>
+                            {t('Flexible Standby Mode')}
+                          </span>
+                          <span className="mono" style={{ fontSize: '11.5px', fontWeight: 800, color: '#0f172a' }}>
+                            {t('Remaining')}: {formatIdr(activeStandbyCard.expense_remaining ?? Math.max(0, Number(activeStandbyCard.expense_limit || 0) - Number(activeStandbyCard.expense_used || 0)))}
+                          </span>
+                        </div>
+                        <div style={{ fontSize: '11px', color: '#475569' }}>
+                          {t('Limit')}: {formatIdr(activeStandbyCard.expense_limit || 0)} • {t('Used')}: {formatIdr(activeStandbyCard.expense_used || 0)}
+                        </div>
+                        <button
+                          id="btn-driver-standby-expense"
+                          type="button"
+                          className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                          style={{ minHeight: '34px', fontSize: '12px', fontWeight: 800 }}
+                          onClick={() => setShowDriverExpenseModal(true)}
+                        >
+                          <Camera size={13} /> + {t('Claim Standby Toll / Parking / Reimburse')}
+                        </button>
+                      </div>
+                    )}
 
                     {/* Registered Driver Home Base Strip */}
                     <div
@@ -16643,8 +17379,14 @@ export function App() {
           busyVehicleIdsOnSelectedDate.add(Number(t.vehicle_id));
         }
       }
+      const standbyBlockedVehicles = vehicles.filter(
+        (v) => v.status === 'Standby' || Number(v.default_driver_standby_blocked) === 1
+      );
       const availableVehiclesCount = vehicles.filter(
-        (v) => v.status === 'Available' && !busyVehicleIdsOnSelectedDate.has(Number(v.id))
+        (v) =>
+          v.status === 'Available' &&
+          Number(v.default_driver_standby_blocked) !== 1 &&
+          !busyVehicleIdsOnSelectedDate.has(Number(v.id))
       ).length;
 
       const visibleVehicles = vehicles.filter((v) => {
@@ -16652,7 +17394,11 @@ export function App() {
           return Boolean(myDedicatedVehicle && v.id === myDedicatedVehicle.id);
         }
         if (scheduleFilterTab === 'AVAILABLE') {
-          return v.status === 'Available' && !busyVehicleIdsOnSelectedDate.has(Number(v.id));
+          return (
+            v.status === 'Available' &&
+            Number(v.default_driver_standby_blocked) !== 1 &&
+            !busyVehicleIdsOnSelectedDate.has(Number(v.id))
+          );
         }
         if (scheduleFilterTab === 'BOOKED') {
           return calendarTripsOnSelectedDate.some((t) => Number(t.vehicle_id) === Number(v.id));
@@ -16782,6 +17528,46 @@ export function App() {
               </div>
             )}
           </div>
+
+          {/* Executive Standby / Priority Block Availability Notice for Users */}
+          {!isDriverRole && standbyBlockedVehicles.length > 0 && (
+            <div
+              id="user-standby-availability-banner"
+              style={{
+                padding: '9px 12px',
+                borderRadius: '12px',
+                background: '#fef3c7',
+                border: '1px solid #f59e0b',
+                color: '#92400e',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '4px',
+              }}
+            >
+              <div style={{ fontSize: '12px', fontWeight: 800 }}>
+                {t('Executive Standby')} ({standbyBlockedVehicles.length}) — {t('Blocked for Priority Duty')}
+              </div>
+              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                {standbyBlockedVehicles.map((sv) => (
+                  <span
+                    key={sv.id}
+                    style={{
+                      fontSize: '11px',
+                      fontWeight: 700,
+                      padding: '2px 8px',
+                      borderRadius: '9999px',
+                      background: '#ffffff',
+                      border: '1px solid #fcd34d',
+                      color: '#78350f',
+                    }}
+                  >
+                    <span className="mono">{sv.registration_plate}</span>
+                    {sv.default_driver_name ? ` (${sv.default_driver_name})` : ''} • {sv.default_driver_standby_purpose || sv.standby_reason || t('Executive Standby')}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Google Calendar–style day view: one column per car & driver, bookings blocked from start → end with the booker's name */}
           <DriverScheduleCalendar
@@ -17137,6 +17923,64 @@ export function App() {
                 {t('Book Now')} →
               </button>
             </div>
+
+            {/* Live Executive Standby / Priority Block Availability Strip for Employees */}
+            {(() => {
+              const homeStandbyCars = vehicles.filter(
+                (v) => v.status === 'Standby' || Number(v.default_driver_standby_blocked) === 1
+              );
+              if (homeStandbyCars.length === 0) return null;
+              return (
+                <div
+                  id="home-standby-availability-strip"
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: '14px',
+                    background: '#fef3c7',
+                    border: '1px solid #f59e0b',
+                    color: '#92400e',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '6px',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                    <span style={{ fontSize: '12px', fontWeight: 800 }}>
+                      {t('Executive Standby')} ({homeStandbyCars.length})
+                    </span>
+                    <button
+                      type="button"
+                      className="pressable"
+                      style={{ background: 'transparent', border: 'none', color: '#005bb5', fontSize: '11.5px', fontWeight: 800, cursor: 'pointer', padding: 0 }}
+                      onClick={() => {
+                        setBookingStep('SCHEDULE_VIEW');
+                        setSheetSnap('full');
+                      }}
+                    >
+                      {t('View Schedule')} →
+                    </button>
+                  </div>
+                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                    {homeStandbyCars.map((sv) => (
+                      <span
+                        key={sv.id}
+                        style={{
+                          fontSize: '11px',
+                          fontWeight: 700,
+                          padding: '2px 8px',
+                          borderRadius: '9999px',
+                          background: '#ffffff',
+                          border: '1px solid #fcd34d',
+                          color: '#78350f',
+                        }}
+                      >
+                        {sv.default_driver_name || sv.registration_plate} • {sv.default_driver_standby_purpose || sv.standby_reason || t('Priority Duty')}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* 5. Gojek "Pilihan cepat buatmu" Quick Destinations */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', width: '100%' }}>
@@ -19847,6 +20691,10 @@ export function App() {
                 : null
               : null;
             const canConfirmMapArrival = mapTargetDistMeters !== null && mapTargetDistMeters <= 500;
+            const activeMapStandby =
+              driverCommuteInfo?.activeStandby ||
+              standbyRequests.find((s: any) => s.status === 'ACTIVE') ||
+              null;
 
             const handleToggleDriverPower = async () => {
               if (driverActivatingOnline || commuteActionLoading) return;
@@ -19867,7 +20715,7 @@ export function App() {
                 detectAndReportUserLocation(true);
                 const coords = await getCurrentGpsCoordsQuick();
                 let startedMorningCommute = false;
-                if (!driverCommuteInfo?.todayCommuteIn && !activeCommuteMapTrip) {
+                if (!activeMapStandby && !driverCommuteInfo?.todayCommuteIn && !activeCommuteMapTrip) {
                   try {
                     const cRes = await apiRequest('/api/driver/commute/start', {
                       method: 'POST',
@@ -19904,7 +20752,9 @@ export function App() {
                   setGpsNoticeAccepted(true);
                   setGpsReportingActive(true);
                   setDriverActivatingToast(
-                    startedMorningCommute
+                    activeMapStandby
+                      ? `${t('Executive Standby')}: ${activeMapStandby.purpose}`
+                      : startedMorningCommute
                       ? t('Online! Navigating to Samsung Factory (SEIN-P)')
                       : t('You are now online')
                   );
@@ -20126,8 +20976,49 @@ export function App() {
                   </div>
                 )}
 
+                {/* Executive Standby Floating Mode Banner on Full Driver Map */}
+                {isDriverFullMap && activeMapStandby && !activeCommuteMapTrip && !driverActivatingOnline && (
+                  <div
+                    id="driver-standby-mode-banner"
+                    style={{
+                      position: 'absolute',
+                      top: 'calc(72px + var(--safe-top, 0px))',
+                      left: '12px',
+                      right: '64px',
+                      zIndex: 470,
+                      background: 'rgba(255, 251, 235, 0.97)',
+                      border: '1.5px solid #f59e0b',
+                      borderRadius: '14px',
+                      padding: '8px 10px',
+                      boxShadow: '0 6px 20px rgba(0, 0, 0, 0.14)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '8px',
+                    }}
+                  >
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ fontSize: '11.5px', fontWeight: 800, color: '#92400e', lineHeight: 1.25, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {t('Executive Standby')} • {activeMapStandby.purpose}
+                      </div>
+                      <div className="mono" style={{ fontSize: '10.5px', color: '#78350f', fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {t('Remaining')}: {formatIdr(activeMapStandby.expense_remaining ?? Math.max(0, Number(activeMapStandby.expense_limit || 0) - Number(activeMapStandby.expense_used || 0)))} / {formatIdr(activeMapStandby.expense_limit || 0)}
+                      </div>
+                    </div>
+                    <button
+                      id="driver-map-standby-claim-btn"
+                      type="button"
+                      className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                      style={{ minHeight: '30px', padding: '0 10px', fontSize: '11px', fontWeight: 800, whiteSpace: 'nowrap', flexShrink: 0 }}
+                      onClick={() => setShowDriverExpenseModal(true)}
+                    >
+                      <Camera size={12} /> + {t('Claims')}
+                    </button>
+                  </div>
+                )}
+
                 {/* Driver Home Base Registration Prompt Banner when Starting Point is not yet approved */}
-                {isDriverFullMap && !activeCommuteMapTrip && !driverActivatingOnline && !isMapHomeVerified && (
+                {isDriverFullMap && !activeMapStandby && !activeCommuteMapTrip && !driverActivatingOnline && !isMapHomeVerified && (
                   <div
                     id="driver-home-register-banner"
                     style={{

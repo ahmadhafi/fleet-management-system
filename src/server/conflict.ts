@@ -24,8 +24,24 @@ export function checkVehicleConflict(
   excludeTripRequestId?: number,
   customBufferMinutes?: number
 ): ConflictCheckResult {
-  const vehicle = db.prepare('SELECT id, registration_plate, status, standby_reason FROM vehicles WHERE id = ?').get(vehicleId) as
-    | { id: number; registration_plate: string; status: string; standby_reason: string | null }
+  const vehicle = db
+    .prepare(
+      `SELECT v.id, v.registration_plate, v.status, v.standby_reason,
+              dp.full_name as default_driver_name, dp.is_standby_blocked as driver_standby_blocked, dp.standby_purpose as driver_standby_purpose
+       FROM vehicles v
+       LEFT JOIN driver_profiles dp ON dp.id = v.default_driver_id
+       WHERE v.id = ?`
+    )
+    .get(vehicleId) as
+    | {
+        id: number;
+        registration_plate: string;
+        status: string;
+        standby_reason: string | null;
+        default_driver_name?: string | null;
+        driver_standby_blocked?: number | null;
+        driver_standby_purpose?: string | null;
+      }
     | undefined;
 
   if (!vehicle) {
@@ -33,10 +49,18 @@ export function checkVehicleConflict(
   }
 
   if (vehicle.status !== 'Available') {
-    const extra = vehicle.standby_reason ? ` (${vehicle.standby_reason})` : '';
+    const extra = vehicle.standby_reason || vehicle.driver_standby_purpose ? ` (${vehicle.standby_reason || vehicle.driver_standby_purpose})` : '';
     return {
       hasConflict: true,
       reason: `Vehicle ${vehicle.registration_plate} is currently unavailable with status: ${vehicle.status}${extra} (BKG-08)`,
+    };
+  }
+
+  if (Number(vehicle.driver_standby_blocked) === 1) {
+    const extra = vehicle.driver_standby_purpose ? ` (${vehicle.driver_standby_purpose})` : '';
+    return {
+      hasConflict: true,
+      reason: `Vehicle ${vehicle.registration_plate} & Driver ${vehicle.default_driver_name || ''} sedang Executive Standby / Diblokir${extra} (BKG-08)`,
     };
   }
 
@@ -122,7 +146,9 @@ export function checkDriverConflict(
 ): ConflictCheckResult {
   const driver = db
     .prepare(
-      `SELECT dp.id, dp.full_name, dp.licence_expiry, dp.availability_status, u.is_active, u.approval_status
+      `SELECT dp.id, dp.full_name, dp.licence_expiry, dp.availability_status,
+              dp.is_standby_blocked, dp.standby_purpose,
+              u.is_active, u.approval_status
        FROM driver_profiles dp
        JOIN users u ON u.id = dp.user_id
        WHERE dp.id = ?`
@@ -133,6 +159,8 @@ export function checkDriverConflict(
         full_name: string;
         licence_expiry: string;
         availability_status: string;
+        is_standby_blocked?: number;
+        standby_purpose?: string | null;
         is_active: number;
         approval_status: string;
       }
@@ -144,6 +172,13 @@ export function checkDriverConflict(
 
   if (driver.is_active === 0 || driver.approval_status !== 'APPROVED') {
     return { hasConflict: true, reason: `Driver ${driver.full_name} account is not active (DRV-01)` };
+  }
+
+  if (Number(driver.is_standby_blocked) === 1) {
+    return {
+      hasConflict: true,
+      reason: `Driver ${driver.full_name} sedang Executive Standby / Diblokir (${driver.standby_purpose || 'Keperluan Khusus'}) (DRV-04)`,
+    };
   }
 
   if (driver.availability_status !== 'Active') {

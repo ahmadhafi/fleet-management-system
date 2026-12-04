@@ -803,6 +803,81 @@ function initializeSchema(db: AppDatabase) {
       );
     `);
   } catch {}
+  // Executive Standby / Special Driver Block & Flexible Expense Limit columns
+  try {
+    db.exec('ALTER TABLE driver_profiles ADD COLUMN is_standby_blocked INTEGER NOT NULL DEFAULT 0;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE driver_profiles ADD COLUMN standby_purpose TEXT;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE driver_profiles ADD COLUMN standby_expense_limit REAL NOT NULL DEFAULT 0;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE driver_profiles ADD COLUMN standby_request_id INTEGER;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE driver_profiles ADD COLUMN standby_started_at TEXT;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE driver_profiles ADD COLUMN standby_until TEXT;');
+  } catch {}
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS driver_standby_requests (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        driver_profile_id INTEGER NOT NULL REFERENCES driver_profiles(id),
+        vehicle_id INTEGER REFERENCES vehicles(id),
+        requested_by_user_id INTEGER NOT NULL REFERENCES users(id),
+        requested_by_name TEXT NOT NULL,
+        purpose TEXT NOT NULL,
+        expense_limit REAL NOT NULL DEFAULT 0,
+        start_time TEXT,
+        end_time TEXT,
+        notes TEXT,
+        status TEXT NOT NULL DEFAULT 'PENDING_HWS' CHECK (status IN ('PENDING_HWS', 'ACTIVE', 'REJECTED', 'RELEASED')),
+        hws_user_id INTEGER REFERENCES users(id),
+        hws_by_name TEXT,
+        hws_decided_at TEXT,
+        hws_notes TEXT,
+        released_by_user_id INTEGER REFERENCES users(id),
+        released_by_name TEXT,
+        released_at TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+    `);
+  } catch {}
+  try {
+    db.exec('ALTER TABLE expenses ADD COLUMN standby_request_id INTEGER REFERENCES driver_standby_requests(id);');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE expenses ADD COLUMN standby_purpose TEXT;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE expenses ADD COLUMN is_over_limit INTEGER NOT NULL DEFAULT 0;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE expenses ADD COLUMN over_limit_amount REAL NOT NULL DEFAULT 0;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE expenses ADD COLUMN requires_hws_approval INTEGER NOT NULL DEFAULT 0;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE expenses ADD COLUMN hws_approval_status TEXT;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE expenses ADD COLUMN hws_approved_by INTEGER REFERENCES users(id);');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE expenses ADD COLUMN hws_approved_by_name TEXT;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE expenses ADD COLUMN hws_approved_at TEXT;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE expenses ADD COLUMN hws_notes TEXT;');
+  } catch {}
   // Safely widen expenses.category CHECK constraint on existing databases to support Car Care & Maintenance
   try {
     const expTableDef = db
