@@ -124,59 +124,43 @@ function richTone(freq, t) {
   );
 }
 
+function beepTrain(sampleRate, durationSec, beeps, freq, beepLen, gap, groupGap) {
+  // Simple clean "bip bip bip bip" (pure sine, soft attack/release, no harmonics)
+  return createWavBuffer(sampleRate, durationSec, (t) => {
+    const period = beepLen + gap;
+    for (let i = 0; i < beeps.length; i++) {
+      const start = beeps[i];
+      if (t >= start && t < start + beepLen) {
+        const lt = t - start;
+        const env = Math.min(1, lt / 0.008) * Math.min(1, (beepLen - lt) / 0.02);
+        return Math.sin(2 * Math.PI * freq * lt) * env;
+      }
+    }
+    return 0;
+  });
+}
+
 function generateAudioAssets() {
   const rawDir = path.join(RES_DIR, 'raw');
   ensureDir(rawDir);
-
   const sampleRate = 44100;
+  const beepLen = 0.11;
+  const step = 0.2;
 
-  // Urgent Dispatch / Order / SOS Alarm (3.2s repeating multi-tone pattern: 880 Hz -> 1174.66 Hz -> 1567.98 Hz)
-  const urgentSegments = [
-    [0.0, 0.24, 880.0],
-    [0.26, 0.50, 1174.66],
-    [0.52, 0.88, 1567.98],
-    [1.05, 1.29, 880.0],
-    [1.31, 1.55, 1174.66],
-    [1.57, 1.93, 1567.98],
-    [2.10, 2.34, 880.0],
-    [2.36, 2.60, 1174.66],
-    [2.62, 3.05, 1567.98],
-  ];
+  // General notification: bip bip bip bip (4 short beeps)
+  const notifyBeeps = [0, 1, 2, 3].map((i) => i * step);
+  fs.writeFileSync(
+    path.join(rawDir, 'fleet_notify_loud.wav'),
+    beepTrain(sampleRate, 1.0, notifyBeeps, 1400, beepLen, step - beepLen)
+  );
 
-  const urgentWav = createWavBuffer(sampleRate, 3.2, (t) => {
-    for (const [s, e, freq] of urgentSegments) {
-      if (t >= s && t <= e) {
-        const localT = t - s;
-        const len = e - s;
-        const attack = Math.min(1, localT / 0.015);
-        const release = Math.min(1, (len - localT) / 0.035);
-        return richTone(freq, localT) * attack * release;
-      }
-    }
-    return 0;
-  });
-  fs.writeFileSync(path.join(rawDir, 'fleet_urgent_alarm.wav'), urgentWav);
-
-  // Crisp General Alert Chime (1.4s loud bright double-chime: 1046.5 Hz -> 1567.98 Hz)
-  const notifySegments = [
-    [0.0, 0.28, 1046.5],
-    [0.32, 0.72, 1567.98],
-    [0.82, 1.25, 1567.98],
-  ];
-  const notifyWav = createWavBuffer(sampleRate, 1.4, (t) => {
-    for (const [s, e, freq] of notifySegments) {
-      if (t >= s && t <= e) {
-        const localT = t - s;
-        const len = e - s;
-        const attack = Math.min(1, localT / 0.012);
-        const decay = Math.exp(-2.2 * localT);
-        const release = Math.min(1, (len - localT) / 0.04);
-        return richTone(freq, localT) * attack * decay * release;
-      }
-    }
-    return 0;
-  });
-  fs.writeFileSync(path.join(rawDir, 'fleet_notify_loud.wav'), notifyWav);
+  // Urgent: same simple bip bip bip bip, repeated 3 times
+  const urgentBeeps = [];
+  for (let g = 0; g < 3; g++) for (let i = 0; i < 4; i++) urgentBeeps.push(g * 1.1 + i * step);
+  fs.writeFileSync(
+    path.join(rawDir, 'fleet_urgent_alarm.wav'),
+    beepTrain(sampleRate, 3.4, urgentBeeps, 1400, beepLen, step - beepLen)
+  );
 }
 
 // 4. Generate deterministic release keystore if missing

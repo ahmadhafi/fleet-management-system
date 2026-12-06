@@ -5763,6 +5763,20 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         expect(sessionRow).toBeDefined();
         expect(sessionRow.expires_at - sessionRow.created_at).toBeGreaterThanOrEqual(29 * 24 * 3600 * 1000);
 
+        // 2b. Regression: driver Home Base request must appear in FM and HWS approval lists
+        const homeSubmit = await request(testApp)
+          .post('/api/driver/home-location-requests')
+          .set('Authorization', `Bearer ${drvApkToken}`)
+          .send({ home_address: 'Jl. Pangeran Jayakarta, Kab Bekasi', home_lat: -6.29, home_lon: 107.15 });
+        expect(homeSubmit.status).toBe(201);
+        const fmLogin = await request(testApp).post('/api/auth/login').send({ group_username: 'fleetmgr', password: 'Fleet@123' });
+        const hwsLogin = await request(testApp).post('/api/auth/login').send({ group_username: 'hws_head', password: 'Hws@123' });
+        for (const tk of [fmLogin.body.token, hwsLogin.body.token]) {
+          const lst = await request(testApp).get('/api/driver/home-location-requests').set('Authorization', `Bearer ${tk}`);
+          expect(lst.status).toBe(200);
+          expect(lst.body.requests.some((r: any) => r.overall_status === 'PENDING_FM')).toBe(true);
+        }
+
         // 3. Driver GPS endpoints (/api/driver/location and /api/gps/report) record FOREGROUND & screen-off BACKGROUND pings, auto-linking dedicated vehicle_id and updating user_locations
         const fgLoc = await request(testApp)
           .post('/api/driver/location')

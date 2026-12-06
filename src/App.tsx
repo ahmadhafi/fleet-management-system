@@ -420,30 +420,21 @@ export function playNotificationChime(): void {
     }
     const now = ctx.currentTime;
 
-    // 3-pulse high-clarity alert chime (gain 0.42) so drivers & users clearly hear alerts in traffic
-    for (let i = 0; i < 3; i++) {
-      const offset = i * 0.48;
-      const osc1 = ctx.createOscillator();
-      const gain1 = ctx.createGain();
-      osc1.type = 'triangle';
-      osc1.frequency.setValueAtTime(1174.66, now + offset);
-      gain1.gain.setValueAtTime(0.42, now + offset);
-      gain1.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.22);
-      osc1.connect(gain1);
-      gain1.connect(ctx.destination);
-      osc1.start(now + offset);
-      osc1.stop(now + offset + 0.22);
-
-      const osc2 = ctx.createOscillator();
-      const gain2 = ctx.createGain();
-      osc2.type = 'sine';
-      osc2.frequency.setValueAtTime(1760.0, now + offset + 0.14);
-      gain2.gain.setValueAtTime(0.42, now + offset + 0.14);
-      gain2.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.42);
-      osc2.connect(gain2);
-      gain2.connect(ctx.destination);
-      osc2.start(now + offset + 0.14);
-      osc2.stop(now + offset + 0.42);
+    // Simple Samsung-style "bip bip bip bip" (4 short clean beeps)
+    for (let i = 0; i < 4; i++) {
+      const at = now + i * 0.2;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(1400, at);
+      gain.gain.setValueAtTime(0.0001, at);
+      gain.gain.linearRampToValueAtTime(0.45, at + 0.008);
+      gain.gain.setValueAtTime(0.45, at + 0.09);
+      gain.gain.linearRampToValueAtTime(0.0001, at + 0.11);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(at);
+      osc.stop(at + 0.12);
     }
   } catch {
     // AudioContext blocked or unsupported in environment

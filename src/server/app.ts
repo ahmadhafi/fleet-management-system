@@ -3053,7 +3053,7 @@ export function createApp() {
              v.model as vehicle_model
       FROM driver_home_change_requests r
       JOIN driver_profiles dp ON dp.id = r.driver_profile_id
-      LEFT JOIN vehicles v ON v.id = dp.assigned_vehicle_id
+      LEFT JOIN vehicles v ON v.id = (SELECT id FROM vehicles WHERE default_driver_id = dp.id ORDER BY id LIMIT 1)
     `;
     let rows: any[] = [];
     if (user.role === 'DRV') {
