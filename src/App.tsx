@@ -782,8 +782,8 @@ export function App() {
   const [usageAnalytics, setUsageAnalytics] = useState<any>(null);
   const [auditEvents, setAuditEvents] = useState<any[]>([]);
 
-  // Booking Form State
-  const defaultStartMs = roundUpTo5MinMs(Date.now() + 2 * 3600000);
+  // Booking Form State (default +5 min for driver mobilization from office to front lobby)
+  const defaultStartMs = roundUpTo5MinMs(Date.now() + 5 * 60000);
   const defaultStart = toLocalDateTimeInput(new Date(defaultStartMs));
   const defaultEnd = toLocalDateTimeInput(new Date(defaultStartMs + 2 * 3600000));
   const [bookPurpose, setBookPurpose] = useState('');
@@ -1044,6 +1044,8 @@ export function App() {
   const [dispatchVehicleId, setDispatchVehicleId] = useState<number>(0);
   const [dispatchDriverId, setDispatchDriverId] = useState<string>('');
   const [dispatchDecisionReason, setDispatchDecisionReason] = useState('');
+  const [dispatchApprovedStart, setDispatchApprovedStart] = useState('');
+  const [dispatchApprovedEnd, setDispatchApprovedEnd] = useState('');
   const [dispatchAvailability, setDispatchAvailability] = useState<{ vehicles: any[]; drivers: any[] } | null>(null);
   const [dispatchAvailabilityLoading, setDispatchAvailabilityLoading] = useState<boolean>(false);
   const [pendingRoleSelections, setPendingRoleSelections] = useState<Record<number, string>>({});
@@ -3587,7 +3589,7 @@ export function App() {
       setBookReservationType('ONE_WAY');
       userEditedBookEndRef.current = false;
       setBookEndAutoEtaMin(null);
-      const nextDefaultMs = roundUpTo5MinMs(Date.now() + 2 * 3600000);
+      const nextDefaultMs = roundUpTo5MinMs(Date.now() + 5 * 60000);
       setBookStart(toLocalDateTimeInput(new Date(nextDefaultMs)));
       setBookEnd(toLocalDateTimeInput(new Date(nextDefaultMs + 2 * 3600000)));
       setFocusedTripId(created.tripId);
@@ -4105,6 +4107,22 @@ export function App() {
     }
   }, [trips, dispatchModalTrip]);
 
+  useEffect(() => {
+    if (!dispatchModalTrip) {
+      setDispatchApprovedStart('');
+      setDispatchApprovedEnd('');
+      return;
+    }
+    if (dispatchModalTrip.start_time) {
+      const s = new Date(dispatchModalTrip.start_time);
+      if (!Number.isNaN(s.getTime())) setDispatchApprovedStart(toLocalDateTimeInput(s));
+    }
+    if (dispatchModalTrip.end_time) {
+      const e = new Date(dispatchModalTrip.end_time);
+      if (!Number.isNaN(e.getTime())) setDispatchApprovedEnd(toLocalDateTimeInput(e));
+    }
+  }, [dispatchModalTrip?.id]);
+
   const handleAdminTripDecision = async (decision: 'APPROVED' | 'REJECTED') => {
     if (!dispatchModalTrip) return;
     const targetTripId = Number(dispatchModalTrip.id);
@@ -4163,6 +4181,17 @@ export function App() {
       );
     }
 
+    const canEditApprovedSchedule =
+      decision === 'APPROVED' && (user.role === 'FM' || user.role === 'ADM') && !dispatchModalTrip.pic_approved;
+    const approvedStartIso =
+      canEditApprovedSchedule && dispatchApprovedStart && !Number.isNaN(new Date(dispatchApprovedStart).getTime())
+        ? new Date(dispatchApprovedStart).toISOString()
+        : undefined;
+    const approvedEndIso =
+      canEditApprovedSchedule && dispatchApprovedEnd && !Number.isNaN(new Date(dispatchApprovedEnd).getTime())
+        ? new Date(dispatchApprovedEnd).toISOString()
+        : undefined;
+
     try {
       const res = await apiRequest(`/api/trips/${targetTripId}/decision`, {
         method: 'POST',
@@ -4172,6 +4201,8 @@ export function App() {
           vehicle_id: chosenVehicleId || Number(dispatchModalTrip.vehicle_id),
           driver_profile_id: chosenDriverNum,
           enforce_fixed_driver_car: Boolean(chosenDriverNum),
+          ...(approvedStartIso ? { approved_start_time: approvedStartIso } : {}),
+          ...(approvedEndIso ? { approved_end_time: approvedEndIso } : {}),
         }),
       });
       setDispatchDecisionReason('');
@@ -6389,6 +6420,47 @@ export function App() {
                           ))
                         )}
                       </select>
+                    </div>
+                  )}
+
+                  {(user.role === 'FM' || user.role === 'ADM') && !dispatchModalTrip.pic_approved && (
+                    <div
+                      style={{
+                        padding: '10px 12px',
+                        borderRadius: '12px',
+                        background: 'var(--color-bg-subtle)',
+                        border: '1px solid var(--color-border)',
+                        display: 'grid',
+                        gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
+                        gap: '8px',
+                      }}
+                    >
+                      <div>
+                        <label className="type-caption" htmlFor="dispatch-approved-start" style={{ fontWeight: 700, display: 'block', marginBottom: '4px', color: 'var(--color-text-primary)' }}>
+                          {t('Approved Departure Time')}
+                        </label>
+                        <input
+                          id="dispatch-approved-start"
+                          type="datetime-local"
+                          className="gf-input"
+                          style={{ fontSize: '12.5px', padding: '7px 9px' }}
+                          value={dispatchApprovedStart}
+                          onChange={(e) => setDispatchApprovedStart(e.target.value)}
+                        />
+                      </div>
+                      <div>
+                        <label className="type-caption" htmlFor="dispatch-approved-end" style={{ fontWeight: 700, display: 'block', marginBottom: '4px', color: 'var(--color-text-primary)' }}>
+                          {t('Approved Return Time')}
+                        </label>
+                        <input
+                          id="dispatch-approved-end"
+                          type="datetime-local"
+                          className="gf-input"
+                          style={{ fontSize: '12.5px', padding: '7px 9px' }}
+                          value={dispatchApprovedEnd}
+                          onChange={(e) => setDispatchApprovedEnd(e.target.value)}
+                        />
+                      </div>
                     </div>
                   )}
 
@@ -11743,93 +11815,211 @@ export function App() {
         const targetCoords = canonicalPoiCoords || rawTargetCoords;
         const hasCoords = Boolean(targetCoords && Number.isFinite(targetCoords.lat) && Number.isFinite(targetCoords.lon));
         const encAddr = encodeURIComponent(targetLabel);
-        const latLonStr = hasCoords ? `${targetCoords!.lat},${targetCoords!.lon}` : '';
-        // Always prefer exact resolved/pinned GPS coordinates when available so Google Maps & Apple Maps
-        // navigate to the exact branch/pin shown on GalaxyFleet (e.g. ShinHeung Lippo vs ShinHeung Jurong)
-        const useCoordsForGoogle = hasCoords;
+        const latStr = hasCoords ? Number(targetCoords!.lat).toFixed(6) : '';
+        const lonStr = hasCoords ? Number(targetCoords!.lon).toFixed(6) : '';
+        const latLonRaw = hasCoords ? `${latStr},${lonStr}` : '';
 
+        // Use raw unencoded lat,lon (never %2C) and omit ambiguous text q= on Waze when coordinates exist
+        // so Google Maps, Waze, Apple Maps, Amap & HERE WeGo always navigate to the exact pin (e.g. ShinHeung I Lippo vs II Jurong)
         const navApps = [
           {
             id: 'google-maps',
             name: 'Google Maps',
             desc: t('Turn-by-turn driving navigation'),
-            url: useCoordsForGoogle
-              ? `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(latLonStr)}&travelmode=driving`
+            bg: '#ffffff',
+            border: 'rgba(15, 23, 42, 0.1)',
+            url: hasCoords
+              ? `https://www.google.com/maps/dir/?api=1&destination=${latLonRaw}&travelmode=driving`
               : `https://www.google.com/maps/dir/?api=1&destination=${encAddr}&travelmode=driving`,
+            iconSvg: (
+              <svg viewBox="0 0 48 48" width="32" height="32" aria-hidden="true">
+                <path fill="#1A73E8" d="M24 6c-7.73 0-14 6.27-14 14 0 3.74 1.48 7.14 3.88 9.65L24 19.53 31.86 9.35C29.62 7.27 26.94 6 24 6z" />
+                <path fill="#EA4335" d="M13.88 29.65C17.4 33.34 22.02 36.8 24 42c1.24-3.26 3.51-5.86 6.08-8.33L19.9 23.48l-6.02 6.17z" />
+                <path fill="#FBBC04" d="M31.86 9.35L24 19.53l6.08 14.14C34.47 29.43 38 25.3 38 20c0-4.26-1.91-8.08-6.14-10.65z" />
+                <path fill="#34A853" d="M24 19.53L13.88 29.65l6.02-6.17L30.08 33.67 24 19.53z" />
+                <circle cx="24" cy="20" r="5.5" fill="#ffffff" />
+              </svg>
+            ),
           },
           {
             id: 'waze',
             name: 'Waze',
             desc: t('Live traffic & community route'),
+            bg: '#33CCFF',
+            border: 'rgba(51, 204, 255, 0.4)',
             url: hasCoords
-              ? `https://waze.com/ul?ll=${encodeURIComponent(latLonStr)}&q=${encAddr}&navigate=yes`
+              ? `https://waze.com/ul?ll=${latLonRaw}&navigate=yes`
               : `https://waze.com/ul?q=${encAddr}&navigate=yes`,
-          },
-          {
-            id: 'amap',
-            name: 'Amap (Gaode Maps)',
-            desc: t('Amap / Gaode car navigation'),
-            url: hasCoords
-              ? `https://uri.amap.com/navigation?to=${encodeURIComponent(`${targetCoords!.lon},${targetCoords!.lat},${targetLabel}`)}&mode=car&callnative=1`
-              : `https://uri.amap.com/search?keyword=${encAddr}&callnative=1`,
+            iconSvg: (
+              <svg viewBox="0 0 48 48" width="32" height="32" aria-hidden="true">
+                <path fill="#ffffff" stroke="#0f172a" strokeWidth="2.4" d="M25 11c-8.2 0-14 5.5-14 12.6 0 2.7.8 4.8 2.1 6.4-.8 1.5-2.2 2.2-3.1 2.4 1.6 1.9 4.7 2.8 7.9 2.8h7.4c8.1 0 13.7-5.1 13.7-12.1C39 16.3 33.1 11 25 11z" />
+                <circle cx="21" cy="21.5" r="2.2" fill="#0f172a" />
+                <circle cx="29.5" cy="21.5" r="2.2" fill="#0f172a" />
+                <path fill="none" stroke="#0f172a" strokeWidth="2.2" strokeLinecap="round" d="M21 26.8c1.4 1.8 6.4 1.8 8 0" />
+                <circle cx="19" cy="36.5" r="3" fill="#0f172a" />
+                <circle cx="30" cy="36.5" r="3" fill="#0f172a" />
+              </svg>
+            ),
           },
           {
             id: 'apple-maps',
             name: 'Apple Maps',
             desc: t('iOS / macOS driving directions'),
-            url: useCoordsForGoogle
-              ? `https://maps.apple.com/?daddr=${encodeURIComponent(latLonStr)}&dirflg=d`
+            bg: 'linear-gradient(135deg, #2563eb 0%, #38bdf8 100%)',
+            border: 'rgba(56, 189, 248, 0.35)',
+            url: hasCoords
+              ? `https://maps.apple.com/?daddr=${latLonRaw}&dirflg=d`
               : `https://maps.apple.com/?daddr=${encAddr}&dirflg=d`,
+            iconSvg: (
+              <svg viewBox="0 0 48 48" width="30" height="30" aria-hidden="true">
+                <circle cx="24" cy="24" r="16" fill="rgba(255,255,255,0.22)" stroke="#ffffff" strokeWidth="2" />
+                <path fill="#ffffff" d="M24 12l8.5 22-8.5-5.2L15.5 34 24 12z" />
+              </svg>
+            ),
+          },
+          {
+            id: 'amap',
+            name: 'Amap',
+            desc: t('Amap / Gaode car navigation'),
+            bg: 'linear-gradient(135deg, #1d4ed8 0%, #60a5fa 100%)',
+            border: 'rgba(96, 165, 250, 0.35)',
+            url: hasCoords
+              ? `https://uri.amap.com/navigation?to=${lonStr},${latStr},${encAddr}&mode=car&callnative=1`
+              : `https://uri.amap.com/search?keyword=${encAddr}&callnative=1`,
+            iconSvg: (
+              <svg viewBox="0 0 48 48" width="30" height="30" aria-hidden="true">
+                <path fill="#ffffff" d="M24 9l13 28-13-6.5L11 37 24 9z" />
+                <path fill="#bfdbfe" d="M24 9v21.5L37 37 24 9z" />
+              </svg>
+            ),
           },
           {
             id: 'here-wego',
             name: 'HERE WeGo',
             desc: t('Offline & highway car navigation'),
+            bg: '#0f172a',
+            border: 'rgba(72, 218, 208, 0.45)',
             url: hasCoords
-              ? `https://share.here.com/r/mylocation/${encodeURIComponent(latLonStr)},${encAddr}`
+              ? `https://share.here.com/r/mylocation/${latLonRaw}`
               : `https://wego.here.com/search/${encAddr}`,
+            iconSvg: (
+              <svg viewBox="0 0 48 48" width="30" height="30" aria-hidden="true">
+                <path fill="#48dad0" d="M12 31l12-18 12 18h-7l-5-8-5 8h-7z" />
+                <circle cx="24" cy="34" r="3" fill="#ffffff" />
+              </svg>
+            ),
           },
         ];
+
+        const handleOpenNavApp = (e: React.MouseEvent, appItem: (typeof navApps)[number]) => {
+          const nativeBridge = typeof window !== 'undefined' ? (window as any).GalaxyFleetNative : null;
+          if (nativeBridge && typeof nativeBridge.openNativeNavigation === 'function' && hasCoords) {
+            e.preventDefault();
+            try {
+              nativeBridge.openNativeNavigation(appItem.id, Number(targetCoords!.lat), Number(targetCoords!.lon), targetLabel);
+            } catch {
+              window.open(appItem.url, '_blank', 'noopener,noreferrer');
+            }
+          }
+          setNavAppModalTarget(null);
+        };
 
         return (
           <div
             id="driver-nav-app-modal"
             className="gf-gcal-sheet-backdrop"
-            style={{ zIndex: 9999 }}
+            style={{ zIndex: 9999, background: 'rgba(2, 6, 23, 0.62)', backdropFilter: 'blur(6px)' }}
             onClick={() => setNavAppModalTarget(null)}
             role="dialog"
             aria-modal="true"
-            aria-label={t('Open Navigation App')}
+            aria-label={t('Choose an app')}
           >
-            <div className="gf-gcal-sheet" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '460px' }}>
-              <div className="gf-gcal-sheet-head">
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div className="gf-gcal-sheet-title">{t('Open Navigation App')}</div>
-                  <div className="gf-gcal-sheet-sub">{t('Choose your preferred navigation app')}</div>
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                width: '100%',
+                maxWidth: '420px',
+                borderRadius: '28px',
+                background: 'rgba(24, 28, 38, 0.96)',
+                color: '#f8fafc',
+                border: '1px solid rgba(255, 255, 255, 0.12)',
+                boxShadow: '0 24px 60px rgba(0, 0, 0, 0.52)',
+                padding: '20px 20px 18px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '14px',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' }}>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: '20px', fontWeight: 800, letterSpacing: '-0.02em', color: '#ffffff' }}>
+                    {t('Choose an app')}
+                  </div>
+                  <div style={{ fontSize: '12px', color: 'rgba(226, 232, 240, 0.72)', marginTop: '2px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    {targetLabel}
+                  </div>
                 </div>
                 <button
                   type="button"
-                  className="gf-icon-btn-48 pressable"
-                  style={{ width: 34, height: 34 }}
+                  style={{
+                    width: 34,
+                    height: 34,
+                    borderRadius: '9999px',
+                    border: '1px solid rgba(255,255,255,0.14)',
+                    background: 'rgba(255,255,255,0.08)',
+                    color: '#e2e8f0',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: 'pointer',
+                    flexShrink: 0,
+                  }}
                   aria-label={t('Close')}
                   onClick={() => setNavAppModalTarget(null)}
                 >
-                  <X size={18} />
+                  <X size={17} />
                 </button>
               </div>
 
               {navAppModalTarget.origin && (
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: '1fr 1fr',
+                    gap: '6px',
+                    padding: '4px',
+                    borderRadius: '14px',
+                    background: 'rgba(255,255,255,0.07)',
+                  }}
+                >
                   <button
                     type="button"
-                    className={`gf-btn gf-btn-sm pressable ${!isPickupMode ? 'gf-btn-primary' : 'gf-btn-secondary'}`}
+                    style={{
+                      padding: '8px 10px',
+                      borderRadius: '10px',
+                      border: 'none',
+                      fontSize: '12.5px',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      background: !isPickupMode ? '#0072de' : 'transparent',
+                      color: !isPickupMode ? '#ffffff' : 'rgba(226,232,240,0.76)',
+                    }}
                     onClick={() => setNavAppModalTarget((prev) => (prev ? { ...prev, targetMode: 'DESTINATION' } : null))}
                   >
                     {t('Destination')}
                   </button>
                   <button
                     type="button"
-                    className={`gf-btn gf-btn-sm pressable ${isPickupMode ? 'gf-btn-primary' : 'gf-btn-secondary'}`}
+                    style={{
+                      padding: '8px 10px',
+                      borderRadius: '10px',
+                      border: 'none',
+                      fontSize: '12.5px',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      background: isPickupMode ? '#0072de' : 'transparent',
+                      color: isPickupMode ? '#ffffff' : 'rgba(226,232,240,0.76)',
+                    }}
                     onClick={() => setNavAppModalTarget((prev) => (prev ? { ...prev, targetMode: 'PICKUP' } : null))}
                   >
                     {t('Pickup Location')}
@@ -11837,24 +12027,15 @@ export function App() {
                 </div>
               )}
 
+              {/* Samsung One UI Squircle App Grid */}
               <div
                 style={{
-                  padding: '8px 10px',
-                  borderRadius: '10px',
-                  background: 'var(--color-bg-subtle)',
-                  border: '1px solid var(--color-border)',
-                  fontSize: '12.5px',
-                  fontWeight: 700,
-                  color: 'var(--color-text-primary)',
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
+                  gap: '14px 10px',
+                  padding: '4px 2px',
                 }}
               >
-                <div style={{ fontSize: '10.5px', fontWeight: 800, color: 'var(--color-samsung-blue-text)', textTransform: 'uppercase', marginBottom: '2px' }}>
-                  {isPickupMode ? t('Pickup Location') : t('Destination')}
-                </div>
-                {targetLabel}
-              </div>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                 {navApps.map((appItem) => (
                   <a
                     key={appItem.id}
@@ -11862,41 +12043,136 @@ export function App() {
                     href={appItem.url}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="gf-btn gf-btn-secondary pressable"
+                    onClick={(e) => handleOpenNavApp(e, appItem)}
                     style={{
-                      minHeight: '44px',
-                      justifyContent: 'space-between',
-                      padding: '8px 12px',
                       textDecoration: 'none',
                       display: 'flex',
+                      flexDirection: 'column',
                       alignItems: 'center',
+                      gap: '7px',
+                      cursor: 'pointer',
                     }}
-                    onClick={() => setNavAppModalTarget(null)}
                   >
-                    <div style={{ textAlign: 'left' }}>
-                      <div style={{ fontSize: '13px', fontWeight: 800, color: 'var(--color-text-primary)' }}>{appItem.name}</div>
-                      <div style={{ fontSize: '11px', fontWeight: 500, color: 'var(--color-text-secondary)' }}>{appItem.desc}</div>
+                    <div
+                      style={{
+                        width: '56px',
+                        height: '56px',
+                        borderRadius: '18px',
+                        background: appItem.bg,
+                        border: `1px solid ${appItem.border}`,
+                        boxShadow: '0 6px 16px rgba(0, 0, 0, 0.28)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                    >
+                      {appItem.iconSvg}
                     </div>
-                    <Navigation size={16} style={{ color: 'var(--color-samsung-blue)', flexShrink: 0 }} />
+                    <span
+                      style={{
+                        fontSize: '11.5px',
+                        fontWeight: 600,
+                        color: '#e2e8f0',
+                        textAlign: 'center',
+                        lineHeight: 1.2,
+                        maxWidth: '76px',
+                      }}
+                    >
+                      {appItem.name}
+                    </span>
                   </a>
                 ))}
 
+                {/* System Android Chooser tile (visible when running inside GalaxyFleet APK) */}
+                {typeof window !== 'undefined' && Boolean((window as any).GalaxyFleetNative?.openSystemMapChooser) && hasCoords && (
+                  <button
+                    type="button"
+                    id="nav-app-system-chooser"
+                    onClick={() => {
+                      try {
+                        (window as any).GalaxyFleetNative.openSystemMapChooser(
+                          Number(targetCoords!.lat),
+                          Number(targetCoords!.lon),
+                          targetLabel
+                        );
+                      } catch {}
+                      setNavAppModalTarget(null);
+                    }}
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      padding: 0,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'center',
+                      gap: '7px',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <div
+                      style={{
+                        width: '56px',
+                        height: '56px',
+                        borderRadius: '18px',
+                        background: 'rgba(255, 255, 255, 0.12)',
+                        border: '1px solid rgba(255, 255, 255, 0.18)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        color: '#ffffff',
+                      }}
+                    >
+                      <Navigation size={24} />
+                    </div>
+                    <span style={{ fontSize: '11.5px', fontWeight: 600, color: '#e2e8f0', textAlign: 'center', lineHeight: 1.2 }}>
+                      {t('Other Apps')}
+                    </span>
+                  </button>
+                )}
+
+                {/* Copy Address tile */}
                 <button
                   type="button"
                   id="nav-app-copy-address"
-                  className="gf-btn gf-btn-secondary gf-btn-sm pressable"
-                  style={{ minHeight: '38px' }}
                   onClick={async () => {
+                    const copyVal = hasCoords ? `${targetLabel} (${latLonRaw})` : targetLabel;
                     try {
-                      await navigator.clipboard?.writeText(targetLabel);
+                      await navigator.clipboard?.writeText(copyVal);
                       setStatusBanner({ type: 'success', text: t('Destination address copied to clipboard.') });
                     } catch {
-                      setStatusBanner({ type: 'info', text: targetLabel });
+                      setStatusBanner({ type: 'info', text: copyVal });
                     }
                     setNavAppModalTarget(null);
                   }}
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    padding: 0,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    gap: '7px',
+                    cursor: 'pointer',
+                  }}
                 >
-                  <Copy size={14} /> {t('Copy Address for Other App')}
+                  <div
+                    style={{
+                      width: '56px',
+                      height: '56px',
+                      borderRadius: '18px',
+                      background: 'rgba(148, 163, 184, 0.18)',
+                      border: '1px solid rgba(255, 255, 255, 0.14)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      color: '#e2e8f0',
+                    }}
+                  >
+                    <Copy size={22} />
+                  </div>
+                  <span style={{ fontSize: '11.5px', fontWeight: 600, color: '#e2e8f0', textAlign: 'center', lineHeight: 1.2 }}>
+                    {t('Copy')}
+                  </span>
                 </button>
               </div>
             </div>
@@ -22946,7 +23222,7 @@ export function App() {
                         if (mode.id === 'DROP_AND_PICKUP') {
                           const baseStartMs = bookStart && !Number.isNaN(new Date(bookStart).getTime())
                             ? new Date(bookStart).getTime()
-                            : roundUpTo5MinMs(Date.now() + 2 * 3600000);
+                            : roundUpTo5MinMs(Date.now() + 5 * 60000);
                           if (!bookStart) setBookStart(toLocalDateTimeInput(new Date(baseStartMs)));
                           const existingRpMs = bookReturnPickupTime ? new Date(bookReturnPickupTime).getTime() : NaN;
                           const targetRpMs = !Number.isNaN(existingRpMs) && existingRpMs > baseStartMs
@@ -22960,7 +23236,7 @@ export function App() {
                             setBookDurationHours(Math.max(1, Math.round((minEndMs - baseStartMs) / 3600000)));
                           }
                         } else if (mode.id === 'FULL_DAY') {
-                          const minLeadMs = roundUpTo5MinMs(Date.now() + 2 * 3600000);
+                          const minLeadMs = roundUpTo5MinMs(Date.now() + 5 * 60000);
                           const todayStart = new Date();
                           todayStart.setHours(8, 0, 0, 0);
                           const todayEnd = new Date();
@@ -23055,15 +23331,15 @@ export function App() {
                 aria-modal="true"
                 aria-label={t('When do you want to leave?')}
               >
-                <div className="gf-gojek-priority-strip">
-                  <ShieldCheck size={14} />
-                  <span>{t('No worries, your booking is our priority')}</span>
-                </div>
-
-                <div style={{ padding: '14px 20px 10px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexShrink: 0, borderBottom: '1px solid var(--color-divider)' }}>
-                  <h2 style={{ fontSize: '18px', fontWeight: 800, margin: 0, color: 'var(--color-text-primary)' }}>
-                    {t('When do you want to leave?')}
-                  </h2>
+                <div style={{ padding: '16px 20px 10px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexShrink: 0, borderBottom: '1px solid var(--color-divider)' }}>
+                  <div>
+                    <h2 style={{ fontSize: '18px', fontWeight: 800, margin: 0, color: 'var(--color-text-primary)' }}>
+                      {t('When do you want to leave?')}
+                    </h2>
+                    <div style={{ fontSize: '11.5px', color: 'var(--color-text-secondary)', marginTop: '2px' }}>
+                      {t('~5 min driver mobilization to front lobby')}
+                    </div>
+                  </div>
                   <button
                     type="button"
                     className="gf-icon-btn-48 pressable"
@@ -23103,8 +23379,11 @@ export function App() {
                                 target.setHours(curH, curM, 0, 0);
                               } else if (tab.id === 'TODAY') {
                                 target.setHours(curH, curM, 0, 0);
+                                if (target.getTime() < Date.now() + 5 * 60000) {
+                                  target.setTime(roundUpTo5MinMs(Date.now() + 5 * 60000));
+                                }
                               } else {
-                                target.setTime(!Number.isNaN(curD.getTime()) ? curD.getTime() : roundUpTo5MinMs(Date.now() + 2 * 3600000));
+                                target.setTime(!Number.isNaN(curD.getTime()) ? curD.getTime() : roundUpTo5MinMs(Date.now() + 5 * 60000));
                               }
                               const sIso = toLocalDateTimeInput(target);
                               setBookStart(sIso);

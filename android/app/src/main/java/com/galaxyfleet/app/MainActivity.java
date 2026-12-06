@@ -405,6 +405,144 @@ public class MainActivity extends AppCompatActivity {
         view.evaluateJavascript(js, null);
     }
 
+    private void showModernSheetDialog(
+            String badgeText,
+            String titleText,
+            String bodyText,
+            String[][] bullets,
+            String primaryLabel,
+            Runnable onPrimary,
+            String secondaryLabel
+    ) {
+        if (isFinishing() || isDestroyed()) return;
+        android.app.Dialog dialog = new android.app.Dialog(this);
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        dialog.setCancelable(true);
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable cardBg = new GradientDrawable();
+        cardBg.setColor(Color.parseColor("#141926"));
+        cardBg.setCornerRadius(dp(26));
+        cardBg.setStroke(dp(1), Color.parseColor("#2A354D"));
+        card.setBackground(cardBg);
+        card.setPadding(dp(22), dp(20), dp(22), dp(18));
+
+        TextView badge = new TextView(this);
+        badge.setText(badgeText);
+        badge.setTextColor(Color.parseColor("#60A5FA"));
+        badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        badge.setTypeface(Typeface.DEFAULT_BOLD);
+        GradientDrawable badgeBg = new GradientDrawable();
+        badgeBg.setColor(Color.parseColor("#1E2D4A"));
+        badgeBg.setCornerRadius(dp(99));
+        badge.setBackground(badgeBg);
+        badge.setPadding(dp(10), dp(4), dp(10), dp(4));
+        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        badgeLp.bottomMargin = dp(10);
+        card.addView(badge, badgeLp);
+
+        TextView title = new TextView(this);
+        title.setText(titleText);
+        title.setTextColor(Color.WHITE);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        card.addView(title);
+
+        TextView desc = new TextView(this);
+        desc.setText(bodyText);
+        desc.setTextColor(Color.parseColor("#CBD5E1"));
+        desc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        desc.setLineSpacing(dp(3), 1.0f);
+        LinearLayout.LayoutParams descLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        descLp.topMargin = dp(8);
+        descLp.bottomMargin = dp(14);
+        card.addView(desc, descLp);
+
+        if (bullets != null && bullets.length > 0) {
+            for (String[] row : bullets) {
+                LinearLayout item = new LinearLayout(this);
+                item.setOrientation(LinearLayout.VERTICAL);
+                GradientDrawable itemBg = new GradientDrawable();
+                itemBg.setColor(Color.parseColor("#1C2333"));
+                itemBg.setCornerRadius(dp(14));
+                item.setBackground(itemBg);
+                item.setPadding(dp(14), dp(10), dp(14), dp(10));
+
+                TextView rTitle = new TextView(this);
+                rTitle.setText(row[0]);
+                rTitle.setTextColor(Color.WHITE);
+                rTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+                rTitle.setTypeface(Typeface.DEFAULT_BOLD);
+                item.addView(rTitle);
+
+                if (row.length > 1 && row[1] != null && !row[1].isEmpty()) {
+                    TextView rSub = new TextView(this);
+                    rSub.setText(row[1]);
+                    rSub.setTextColor(Color.parseColor("#94A3B8"));
+                    rSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                    LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    subLp.topMargin = dp(2);
+                    item.addView(rSub, subLp);
+                }
+
+                LinearLayout.LayoutParams itemLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                itemLp.bottomMargin = dp(8);
+                card.addView(item, itemLp);
+            }
+        }
+
+        Button primaryBtn = new Button(this);
+        primaryBtn.setText(primaryLabel);
+        primaryBtn.setAllCaps(false);
+        primaryBtn.setTextColor(Color.WHITE);
+        primaryBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+        primaryBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        GradientDrawable pBg = new GradientDrawable();
+        pBg.setColor(Color.parseColor("#0072DE"));
+        pBg.setCornerRadius(dp(14));
+        primaryBtn.setBackground(pBg);
+        primaryBtn.setPadding(dp(16), dp(12), dp(16), dp(12));
+        primaryBtn.setOnClickListener(v -> {
+            dialog.dismiss();
+            if (onPrimary != null) onPrimary.run();
+        });
+        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pLp.topMargin = dp(6);
+        card.addView(primaryBtn, pLp);
+
+        if (secondaryLabel != null && !secondaryLabel.isEmpty()) {
+            Button secBtn = new Button(this);
+            secBtn.setText(secondaryLabel);
+            secBtn.setAllCaps(false);
+            secBtn.setTextColor(Color.parseColor("#94A3B8"));
+            secBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+            secBtn.setBackgroundColor(Color.TRANSPARENT);
+            secBtn.setPadding(dp(12), dp(10), dp(12), dp(6));
+            secBtn.setOnClickListener(v -> dialog.dismiss());
+            LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            sLp.topMargin = dp(2);
+            card.addView(secBtn, sLp);
+        }
+
+        dialog.setContentView(card);
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+            dialog.getWindow().setGravity(Gravity.BOTTOM);
+            android.view.WindowManager.LayoutParams lp = dialog.getWindow().getAttributes();
+            lp.width = (int) (getResources().getDisplayMetrics().widthPixels * 0.94f);
+            lp.y = dp(18);
+            dialog.getWindow().setAttributes(lp);
+        }
+        dialog.show();
+    }
+
     private void requestInitialPermissions() {
         List<String> needed = new ArrayList<>();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -422,7 +560,20 @@ public class MainActivity extends AppCompatActivity {
             needed.add(Manifest.permission.CAMERA);
         }
         if (!needed.isEmpty()) {
-            ActivityCompat.requestPermissions(this, needed.toArray(new String[0]), REQ_RUNTIME_PERMS);
+            String[] reqArray = needed.toArray(new String[0]);
+            showModernSheetDialog(
+                    "GALAXYFLEET SETUP",
+                    "Izin Akses Diperlukan",
+                    "Aktifkan izin berikut agar navigasi armada, notifikasi order, dan foto bukti berjalan lancar:",
+                    new String[][]{
+                            {"Lokasi & GPS", "Melacak posisi penjemputan, rute jalan, dan titik kehadiran armada."},
+                            {"Notifikasi & Alarm", "Menampilkan pop-up persetujuan, order masuk, dan peringatan darurat."},
+                            {"Kamera", "Mengambil foto odometer dan struk dana operasional dengan cepat."}
+                    },
+                    "Izinkan & Lanjutkan",
+                    () -> ActivityCompat.requestPermissions(MainActivity.this, reqArray, REQ_RUNTIME_PERMS),
+                    "Nanti Saja"
+            );
         }
     }
 
@@ -449,16 +600,21 @@ public class MainActivity extends AppCompatActivity {
 
             if (hasFine && !hasBg && !Prefs.wasPromptedBgLocation(this)) {
                 Prefs.setPromptedBgLocation(this, true);
-                new AlertDialog.Builder(this)
-                        .setTitle("Aktifkan GPS Layar-Mati untuk Driver")
-                        .setMessage("Agar GPS tetap menyala dan mengirim lokasi ke Fleet Manager walaupun layar HP mati/terkunci, pilih \"Izinkan sepanjang waktu\" (Allow all the time) pada layar berikutnya.")
-                        .setPositiveButton("Lanjutkan", (d, w) -> ActivityCompat.requestPermissions(
+                showModernSheetDialog(
+                        "MODE DRIVER AKTIF",
+                        "Aktifkan GPS Latar Belakang",
+                        "Agar posisi mobil tetap terkirim ke Fleet Manager saat layar HP mati atau aplikasi diminimize:",
+                        new String[][]{
+                                {"Pilih \"Izinkan sepanjang waktu\"", "Pastikan opsi Allow all the time aktif di layar pengaturan lokasi berikutnya."}
+                        },
+                        "Atur Izin Lokasi",
+                        () -> ActivityCompat.requestPermissions(
                                 MainActivity.this,
                                 new String[]{Manifest.permission.ACCESS_BACKGROUND_LOCATION},
                                 REQ_BG_LOCATION
-                        ))
-                        .setNegativeButton("Nanti", null)
-                        .show();
+                        ),
+                        "Nanti"
+                );
                 return;
             }
         }
@@ -468,7 +624,17 @@ public class MainActivity extends AppCompatActivity {
             PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
             if (pm != null && !pm.isIgnoringBatteryOptimizations(getPackageName())) {
                 Prefs.setPromptedBatteryOpt(this, true);
-                openBatteryOptimizationPrompt();
+                showModernSheetDialog(
+                        "KONEKSI REAL-TIME",
+                        "Jangan Batasi Baterai",
+                        "Agar notifikasi order dan pelacakan GPS tidak terputus otomatis oleh mode hemat daya Android:",
+                        new String[][]{
+                                {"Pilih \"Izinkan / Tidak dibatasi\"", "Menjaga alarm order dan GPS tetap siaga walau layar terkunci."}
+                        },
+                        "Aktifkan Sekarang",
+                        this::openBatteryOptimizationPrompt,
+                        "Lewati"
+                );
                 return;
             }
         }
@@ -478,18 +644,21 @@ public class MainActivity extends AppCompatActivity {
             NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm != null && !nm.canUseFullScreenIntent()) {
                 fsiDialogShown = true;
-                new AlertDialog.Builder(this)
-                        .setTitle("Izinkan Pop-Up Layar Kunci")
-                        .setMessage("Aktifkan izin layar penuh agar alarm notifikasi order & SOS bisa muncul langsung di layar kunci HP Anda.")
-                        .setPositiveButton("Buka Pengaturan", (d, w) -> {
+                showModernSheetDialog(
+                        "NOTIFIKASI LAYAR KUNCI",
+                        "Izinkan Pop-Up Layar Penuh",
+                        "Aktifkan tampilan layar penuh agar alarm order masuk & SOS langsung menyala saat layar HP terkunci.",
+                        null,
+                        "Buka Pengaturan",
+                        () -> {
                             try {
                                 Intent i = new Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
                                         Uri.parse("package:" + getPackageName()));
                                 startActivity(i);
                             } catch (Throwable ignored) {}
-                        })
-                        .setNegativeButton("Lewati", null)
-                        .show();
+                        },
+                        "Lewati"
+                );
             }
         }
     }
@@ -639,6 +808,59 @@ public class MainActivity extends AppCompatActivity {
         @JavascriptInterface
         public String getAppVersion() {
             return AppUpdater.getInstalledVersionName(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void openNativeNavigation(String appId, double lat, double lon, String label) {
+            runOnUiThread(() -> {
+                String coords = String.format(Locale.US, "%.6f,%.6f", lat, lon);
+                String safeLabel = label != null ? label : "";
+                try {
+                    if ("google-maps".equals(appId)) {
+                        Intent gIntent = new Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=" + coords + "&mode=d"));
+                        gIntent.setPackage("com.google.android.apps.maps");
+                        gIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        try {
+                            startActivity(gIntent);
+                            return;
+                        } catch (Throwable ignored) {}
+                        Intent webG = new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/maps/dir/?api=1&destination=" + coords + "&travelmode=driving"));
+                        webG.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(webG);
+                        return;
+                    }
+                    if ("waze".equals(appId)) {
+                        Intent wIntent = new Intent(Intent.ACTION_VIEW, Uri.parse("waze://?ll=" + coords + "&navigate=yes"));
+                        wIntent.setPackage("com.waze");
+                        wIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        try {
+                            startActivity(wIntent);
+                            return;
+                        } catch (Throwable ignored) {}
+                        Intent webW = new Intent(Intent.ACTION_VIEW, Uri.parse("https://waze.com/ul?ll=" + coords + "&navigate=yes"));
+                        webW.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(webW);
+                        return;
+                    }
+                    openSystemMapChooser(lat, lon, safeLabel);
+                } catch (Throwable ignored) {
+                    openSystemMapChooser(lat, lon, safeLabel);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void openSystemMapChooser(double lat, double lon, String label) {
+            runOnUiThread(() -> {
+                try {
+                    String coords = String.format(Locale.US, "%.6f,%.6f", lat, lon);
+                    String encLbl = Uri.encode(label != null && !label.isEmpty() ? label : coords);
+                    Intent geoIntent = new Intent(Intent.ACTION_VIEW, Uri.parse("geo:" + coords + "?q=" + coords + "(" + encLbl + ")"));
+                    Intent chooser = Intent.createChooser(geoIntent, "Pilih Aplikasi Navigasi");
+                    chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(chooser);
+                } catch (Throwable ignored) {}
+            });
         }
     }
 }

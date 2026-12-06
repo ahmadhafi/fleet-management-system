@@ -4542,6 +4542,23 @@ export function createApp() {
       return;
     }
 
+    // Allow FM (Stage 1) or Admin to confirm or adjust the approved departure/return time;
+    // the recorded trip schedule always reflects the approved time.
+    const rawApprovedStart = req.body?.approved_start_time ? String(req.body.approved_start_time).trim() : '';
+    const rawApprovedEnd = req.body?.approved_end_time ? String(req.body.approved_end_time).trim() : '';
+    if (decision === 'APPROVED' && (user.role === 'FM' || user.role === 'ADM') && (rawApprovedStart || rawApprovedEnd)) {
+      const nextStart = rawApprovedStart || trip.start_time;
+      const nextEnd = rawApprovedEnd || trip.end_time;
+      const sMs = new Date(nextStart).getTime();
+      const eMs = new Date(nextEnd).getTime();
+      if (Number.isNaN(sMs) || Number.isNaN(eMs) || eMs <= sMs) {
+        res.status(400).json({ error: 'Approved return time must be after approved departure time.' });
+        return;
+      }
+      trip.start_time = new Date(sMs).toISOString();
+      trip.end_time = new Date(eMs).toISOString();
+    }
+
     const modeTag =
       trip.reservation_type === 'FULL_DAY'
         ? ' [Full Day]'
@@ -4688,9 +4705,11 @@ export function createApp() {
                 `UPDATE trip_requests
                  SET vehicle_id = ?,
                      preferred_driver_id = ?,
+                     start_time = ?,
+                     end_time = ?,
                      updated_at = datetime('now')
                  WHERE id = ?`
-              ).run(targetVehicleId, stage1DriverId, tripId);
+              ).run(targetVehicleId, stage1DriverId, trip.start_time, trip.end_time, tripId);
 
               const existingBkg = db.prepare("SELECT id FROM bookings WHERE trip_request_id = ? AND status != 'CANCELLED'").get(tripId) as
                 | { id: number }
@@ -4698,7 +4717,7 @@ export function createApp() {
               let stage1BookingId: number;
               if (existingBkg) {
                 stage1BookingId = existingBkg.id;
-                db.prepare("UPDATE bookings SET vehicle_id = ?, updated_at = datetime('now') WHERE id = ?").run(targetVehicleId, stage1BookingId);
+                db.prepare("UPDATE bookings SET vehicle_id = ?, start_time = ?, end_time = ?, updated_at = datetime('now') WHERE id = ?").run(targetVehicleId, trip.start_time, trip.end_time, stage1BookingId);
               } else {
                 const bRes = db
                   .prepare(
@@ -4807,13 +4826,13 @@ export function createApp() {
           }
         }
 
-        db.prepare("UPDATE trip_requests SET status = 'APPROVED', vehicle_id = ?, updated_at = datetime('now') WHERE id = ?").run(targetVehicleId, tripId);
+        db.prepare("UPDATE trip_requests SET status = 'APPROVED', vehicle_id = ?, start_time = ?, end_time = ?, updated_at = datetime('now') WHERE id = ?").run(targetVehicleId, trip.start_time, trip.end_time, tripId);
 
         const existingBooking = db.prepare("SELECT id FROM bookings WHERE trip_request_id = ? AND status != 'CANCELLED'").get(tripId) as { id: number } | undefined;
         let bookingId: number;
         if (existingBooking) {
           bookingId = existingBooking.id;
-          db.prepare("UPDATE bookings SET vehicle_id = ?, status = 'ACTIVE', updated_at = datetime('now') WHERE id = ?").run(targetVehicleId, bookingId);
+          db.prepare("UPDATE bookings SET vehicle_id = ?, start_time = ?, end_time = ?, status = 'ACTIVE', updated_at = datetime('now') WHERE id = ?").run(targetVehicleId, trip.start_time, trip.end_time, bookingId);
         } else {
           const bRes = db
             .prepare(
@@ -13302,15 +13321,15 @@ export function createApp() {
     }
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.json({
-      versionCode: 2,
-      versionName: '1.1.0',
+      versionCode: 3,
+      versionName: '1.2.0',
       apkUrl: '/GalaxyFleet.apk',
       apkAvailable: Boolean(apkPath),
       apkSizeBytes: apkSize,
       soundVersion,
       notifySoundUrl: '/api/app/sound/notify.wav',
       urgentSoundUrl: '/api/app/sound/urgent.wav',
-      releaseNotes: 'Auto-update aplikasi jarak jauh (OTA), sinkronisasi nada notifikasi bip otomatis tanpa instal ulang, dan perbaikan stabilitas server anti-500.',
+      releaseNotes: 'Tampilan izin modern bergaya One UI, pemilih aplikasi navigasi bergaya Choose an action (Google Maps, Waze, dll.) dengan koordinat akurat, dan pemesanan waktu fleksibel (+5 menit mobilisasi).',
     });
   });
 

@@ -5883,13 +5883,25 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
           .send({ decision: 'REJECTED', reason: 'Premature HWS reject before FM' });
         expect(hwsPrematureReject.status).toBe(400);
 
-        // Stage 1: FM approves -> still PENDING_APPROVAL awaiting HWS -> Driver must NOT see it yet
+        // Stage 1: FM approves with adjusted approved_start_time -> still PENDING_APPROVAL awaiting HWS -> Driver must NOT see it yet
+        const adjustedStartIso = new Date(Date.now() + 4.5 * 3600_000).toISOString();
+        const adjustedEndIso = new Date(Date.now() + 6.5 * 3600_000).toISOString();
         const fmStage1 = await request(testApp)
           .post(`/api/trips/${gatedTripId}/decision`)
           .set('Authorization', `Bearer ${fmLogin.body.token}`)
-          .send({ decision: 'APPROVED', vehicle_id: 1, driver_profile_id: 1, reason: 'FM Stage 1 OK' });
+          .send({
+            decision: 'APPROVED',
+            vehicle_id: 1,
+            driver_profile_id: 1,
+            approved_start_time: adjustedStartIso,
+            approved_end_time: adjustedEndIso,
+            reason: 'FM Stage 1 OK',
+          });
         expect(fmStage1.status).toBe(200);
         expect(fmStage1.body.status).toBe('PENDING_APPROVAL');
+        const updatedTripRow = db.prepare('SELECT start_time, end_time FROM trip_requests WHERE id = ?').get(gatedTripId) as { start_time: string; end_time: string };
+        expect(updatedTripRow.start_time).toBe(adjustedStartIso);
+        expect(updatedTripRow.end_time).toBe(adjustedEndIso);
 
         const drvBeforeHws = await request(testApp)
           .get('/api/driver/dispatches')
@@ -5911,7 +5923,7 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         expect(drvAfterHws.status).toBe(200);
         expect(drvAfterHws.body.dispatches.some((d: any) => Number(d.trip_request_id) === Number(gatedTripId))).toBe(true);
 
-        // 5. Frontend hooks & zero-emoji / zero-green-hex invariants
+        // 5. Frontend hooks & zero-emoji / zero-green-hex / no-Gojek-priority-text invariants
         const fs = await import('fs');
         const path = await import('path');
         const appTsx = fs.readFileSync(path.resolve(__dirname, '../src/App.tsx'), 'utf-8');
@@ -5919,6 +5931,7 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         expect(appTsx).toContain('id="btn-download-android-apk"');
         expect(appTsx).toContain('id="btn-test-native-alarm"');
         expect(appTsx).toContain('id="btn-check-native-update"');
+        expect(appTsx).not.toContain('No worries, your booking is our priority');
         expect(appTsx.match(/[\u2600-\u26FF\u{1F300}-\u{1FAFF}]/gu) || []).toHaveLength(0);
         expect(appTsx.match(/#(10b981|059669|22c55e|16a34a|4ade80|34d399|047857|15803d)/gi) || []).toHaveLength(0);
       }, 30000);
