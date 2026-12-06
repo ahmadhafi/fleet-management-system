@@ -92,6 +92,20 @@ import {
   ErrorState,
 } from './components/ui';
 
+export interface GalaxyFleetNativeBridge {
+  syncDriverState?: (token: string, role: string, nickname: string, gpsActive: boolean, inTrip: boolean) => void;
+  clearSession?: () => void;
+  triggerTestAlert?: (delaySeconds: number) => void;
+  stopAlarm?: () => void;
+  openBatterySettings?: () => void;
+}
+
+declare global {
+  interface Window {
+    GalaxyFleetNative?: GalaxyFleetNativeBridge;
+  }
+}
+
 const FALLBACK_GROUPS = [
   { id: 1, name: 'Innovation G', code: 'INNOVATION_G' },
   { id: 2, name: 'Management Support G', code: 'MGMT_SUPPORT_G' },
@@ -394,6 +408,10 @@ function formatPassengersMultiLine(passengersJson?: string | null, passengerNick
 
 export function playNotificationChime(): void {
   try {
+    if (typeof window !== 'undefined' && window.GalaxyFleetNative) {
+      // Native APK foreground service plays louder USAGE_ALARM audio directly
+      return;
+    }
     const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
     if (!AudioContextClass) return;
     const ctx = new AudioContextClass();
@@ -402,28 +420,31 @@ export function playNotificationChime(): void {
     }
     const now = ctx.currentTime;
 
-    // Harmonic crystalline dual chime (Note 1: E6 1318.51Hz, Note 2: B6 1975.53Hz)
-    const osc1 = ctx.createOscillator();
-    const gain1 = ctx.createGain();
-    osc1.type = 'sine';
-    osc1.frequency.setValueAtTime(1318.51, now);
-    gain1.gain.setValueAtTime(0.18, now);
-    gain1.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
-    osc1.connect(gain1);
-    gain1.connect(ctx.destination);
-    osc1.start(now);
-    osc1.stop(now + 0.35);
+    // 3-pulse high-clarity alert chime (gain 0.42) so drivers & users clearly hear alerts in traffic
+    for (let i = 0; i < 3; i++) {
+      const offset = i * 0.48;
+      const osc1 = ctx.createOscillator();
+      const gain1 = ctx.createGain();
+      osc1.type = 'triangle';
+      osc1.frequency.setValueAtTime(1174.66, now + offset);
+      gain1.gain.setValueAtTime(0.42, now + offset);
+      gain1.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.22);
+      osc1.connect(gain1);
+      gain1.connect(ctx.destination);
+      osc1.start(now + offset);
+      osc1.stop(now + offset + 0.22);
 
-    const osc2 = ctx.createOscillator();
-    const gain2 = ctx.createGain();
-    osc2.type = 'sine';
-    osc2.frequency.setValueAtTime(1975.53, now + 0.08);
-    gain2.gain.setValueAtTime(0.2, now + 0.08);
-    gain2.gain.exponentialRampToValueAtTime(0.001, now + 0.6);
-    osc2.connect(gain2);
-    gain2.connect(ctx.destination);
-    osc2.start(now + 0.08);
-    osc2.stop(now + 0.6);
+      const osc2 = ctx.createOscillator();
+      const gain2 = ctx.createGain();
+      osc2.type = 'sine';
+      osc2.frequency.setValueAtTime(1760.0, now + offset + 0.14);
+      gain2.gain.setValueAtTime(0.42, now + offset + 0.14);
+      gain2.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.42);
+      osc2.connect(gain2);
+      gain2.connect(ctx.destination);
+      osc2.start(now + offset + 0.14);
+      osc2.stop(now + offset + 0.42);
+    }
   } catch {
     // AudioContext blocked or unsupported in environment
   }
@@ -1985,6 +2006,28 @@ export function App() {
 
   const driverTripInProgress = Boolean(activeDriverDispatch && activeDriverDispatch.trip_status === 'IN_PROGRESS');
 
+  // Sync user session, role, screen-off GPS flag, and in-trip cadence with Native Android APK
+  useEffect(() => {
+    try {
+      const nativeBridge = window.GalaxyFleetNative;
+      if (!nativeBridge) return;
+      const token = getStoredToken();
+      if (!user || !token) {
+        nativeBridge.clearSession?.();
+        return;
+      }
+      nativeBridge.syncDriverState?.(
+        token,
+        String(user.role || 'EMP'),
+        String(user.nickname || ''),
+        Boolean(gpsReportingActive && gpsNoticeAccepted),
+        Boolean(driverTripInProgress)
+      );
+    } catch {
+      // ignore if outside native WebView
+    }
+  }, [user, gpsReportingActive, gpsNoticeAccepted, driverTripInProgress]);
+
   const getCurrentGpsCoordsQuick = useCallback((): Promise<{ lat: number; lon: number } | null> => {
     if (myCoords && Number.isFinite(myCoords.lat) && Number.isFinite(myCoords.lon)) {
       return Promise.resolve({ lat: myCoords.lat, lon: myCoords.lon });
@@ -2528,6 +2571,11 @@ export function App() {
   const handleLogout = async () => {
     try {
       await apiRequest('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // ignore
+    }
+    try {
+      window.GalaxyFleetNative?.clearSession?.();
     } catch {
       // ignore
     }
@@ -5046,6 +5094,32 @@ export function App() {
               </button>
             </form>
           )}
+
+          {typeof window !== 'undefined' && !window.GalaxyFleetNative && (
+            <div
+              style={{
+                marginTop: '14px',
+                paddingTop: '12px',
+                borderTop: '1px solid var(--color-divider)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '6px',
+              }}
+            >
+              <a
+                id="btn-download-android-apk"
+                href="/GalaxyFleet.apk"
+                download="GalaxyFleet.apk"
+                className="gf-btn gf-btn-secondary gf-btn-full pressable"
+                style={{ textDecoration: 'none', justifyContent: 'center', fontSize: '12.5px', minHeight: '38px' }}
+              >
+                <Smartphone size={15} style={{ color: '#0072de' }} /> {t('Download Android APK')}
+              </a>
+              <div className="type-caption" style={{ textAlign: 'center', color: 'var(--color-text-secondary)', fontSize: '11px' }}>
+                {t('Keeps Driver GPS active even with screen off and rings loud pop-up alerts for all users.')}
+              </div>
+            </div>
+          )}
         </div>
 
         {showForgotPasswordModal && (
@@ -6379,7 +6453,33 @@ export function App() {
               </button>
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }} className="type-body">
-              <p>GalaxyFleet includes a full PWA manifest and service worker for standalone installation:</p>
+              <div
+                style={{
+                  padding: '12px 14px',
+                  borderRadius: '10px',
+                  background: '#ebf5ff',
+                  border: '1px solid #93c5fd',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '8px',
+                }}
+              >
+                <div style={{ fontWeight: 800, color: '#005bb5', fontSize: '13.5px' }}>
+                  {t('Android APK (Background GPS & Loud Pop-Up)')}
+                </div>
+                <div style={{ fontSize: '12px', color: '#1e293b' }}>
+                  {t('Keeps Driver GPS active even with screen off and rings loud pop-up alerts for all users.')}
+                </div>
+                <a
+                  href="/GalaxyFleet.apk"
+                  download="GalaxyFleet.apk"
+                  className="gf-btn gf-btn-primary gf-btn-full pressable"
+                  style={{ textDecoration: 'none', justifyContent: 'center', fontSize: '13px', minHeight: '40px' }}
+                >
+                  <FileDown size={16} /> {t('Download Android APK')}
+                </a>
+              </div>
+              <p style={{ margin: 0 }}>GalaxyFleet also includes a full PWA manifest and service worker for browser installation:</p>
               <div><strong>Android (Chrome):</strong> Tap the menu (⋮) and choose <strong>Add to Home screen</strong> or <strong>Install app</strong>.</div>
               <div><strong>iOS (Safari):</strong> Tap <strong>Share</strong> then <strong>Add to Home Screen</strong>.</div>
               <div><strong>Desktop (Chrome / Edge):</strong> Click the <strong>Install</strong> button inside the address bar.</div>
@@ -10212,6 +10312,63 @@ export function App() {
                     )}
                   </div>
                 </div>
+
+                {typeof window !== 'undefined' && window.GalaxyFleetNative ? (
+                  <div
+                    style={{
+                      padding: '12px 14px',
+                      borderRadius: '10px',
+                      background: '#ebf5ff',
+                      border: '1px solid #93c5fd',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '8px',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 800, color: '#005bb5', fontSize: '13px' }}>
+                      <Smartphone size={16} /> {t('Native Android APK Connected')}
+                    </div>
+                    <div style={{ fontSize: '11.5px', color: '#334155' }}>
+                      {t('Keeps Driver GPS active even with screen off and rings loud pop-up alerts for all users.')}
+                    </div>
+                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                      <button
+                        id="btn-test-native-alarm"
+                        type="button"
+                        className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                        style={{ flex: '1 1 180px', minHeight: '34px', fontSize: '12px' }}
+                        onClick={() => {
+                          try {
+                            window.GalaxyFleetNative?.triggerTestAlert?.(3);
+                            setProfileStatusBanner({
+                              type: 'success',
+                              text: t('Lock your phone screen within 3 seconds to preview the full-screen alarm.'),
+                            });
+                          } catch {}
+                        }}
+                      >
+                        <Bell size={14} /> {t('Test Pop-Up & Loud Alarm (3s)')}
+                      </button>
+                      <button
+                        type="button"
+                        className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                        style={{ flex: '1 1 160px', minHeight: '34px', fontSize: '12px' }}
+                        onClick={() => window.GalaxyFleetNative?.openBatterySettings?.()}
+                      >
+                        {t('Battery Optimization Settings')}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <a
+                    href="/GalaxyFleet.apk"
+                    download="GalaxyFleet.apk"
+                    className="gf-btn gf-btn-secondary gf-btn-full pressable"
+                    style={{ textDecoration: 'none', justifyContent: 'center', fontSize: '12.5px', minHeight: '36px' }}
+                  >
+                    <Smartphone size={15} style={{ color: '#0072de' }} /> {t('Download Android APK')}
+                  </a>
+                )}
 
                 <div style={{ display: 'flex', gap: '10px', marginTop: '8px' }}>
                   <button

@@ -14,10 +14,12 @@ export function setStoredToken(token: string | null): void {
 
 export async function apiRequest<T = any>(path: string, options: RequestInit = {}): Promise<T> {
   const token = getStoredToken();
+  const isNativeApk = typeof window !== 'undefined' && Boolean((window as any).GalaxyFleetNative);
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'Cache-Control': 'no-cache, no-store, must-revalidate',
     Pragma: 'no-cache',
+    ...(isNativeApk ? { 'X-Client-Platform': 'android-apk' } : {}),
     ...((options.headers as Record<string, string>) || {}),
   };
   if (token) {

@@ -5733,6 +5733,90 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         expect(appTsx).toContain('id="modal-passenger-rate-trip"');
       }, 30000);
     });
+
+    describe('Native Android APK (GalaxyFleet.apk) Background GPS, Extended Session, CORS & Download', () => {
+      it('supports 30-day APK login sessions, WebView CORS, screen-off BACKGROUND GPS reporting (/api/driver/location & /api/gps/report), APK download, and native bridge hooks', async () => {
+        resetDbForTesting(':memory:');
+        const testApp = createApp();
+
+        // 1. CORS preflight for Android WebView / galaxyfleet.web.id
+        const corsRes = await request(testApp)
+          .options('/api/health')
+          .set('Origin', 'https://galaxyfleet.web.id')
+          .set('Access-Control-Request-Method', 'POST')
+          .set('Access-Control-Request-Headers', 'Authorization, Content-Type, X-Client-Platform');
+        expect(corsRes.status).toBe(204);
+        expect(corsRes.headers['access-control-allow-origin']).toBe('https://galaxyfleet.web.id');
+        expect(corsRes.headers['access-control-allow-headers']).toContain('X-Client-Platform');
+
+        // 2. Android APK login receives 30-day session TTL (vs 24h browser default)
+        const apkLogin = await request(testApp)
+          .post('/api/auth/login')
+          .set('X-Client-Platform', 'android-apk')
+          .set('User-Agent', 'GalaxyFleetAndroidAPK/1.0')
+          .send({ group_username: 'drv_budi', password: 'Driver@123' });
+        expect(apkLogin.status).toBe(200);
+        const drvApkToken = apkLogin.body.token;
+        const db = getDb();
+        const sessionKey = String(drvApkToken).split('.')[0];
+        const sessionRow = db.prepare('SELECT created_at, expires_at FROM sessions WHERE token = ?').get(sessionKey) as { created_at: number; expires_at: number };
+        expect(sessionRow).toBeDefined();
+        expect(sessionRow.expires_at - sessionRow.created_at).toBeGreaterThanOrEqual(29 * 24 * 3600 * 1000);
+
+        // 3. Driver GPS endpoints (/api/driver/location and /api/gps/report) record FOREGROUND & screen-off BACKGROUND pings, auto-linking dedicated vehicle_id and updating user_locations
+        const fgLoc = await request(testApp)
+          .post('/api/driver/location')
+          .set('Authorization', `Bearer ${drvApkToken}`)
+          .set('X-Client-Platform', 'android-apk')
+          .send({
+            latitude: -6.3012,
+            longitude: 107.1534,
+            accuracy_meters: 8,
+            captured_at: new Date().toISOString(),
+            permission_state: 'GRANTED',
+            phone_state: 'FOREGROUND',
+          });
+        expect(fgLoc.status).toBe(201);
+        expect(fgLoc.body.report.phone_state).toBe('FOREGROUND');
+        expect(fgLoc.body.report.vehicle_id).toBeTruthy();
+
+        const bgLoc = await request(testApp)
+          .post('/api/gps/report')
+          .set('Authorization', `Bearer ${drvApkToken}`)
+          .set('X-Client-Platform', 'android-apk')
+          .send({
+            latitude: -6.2988,
+            longitude: 107.1499,
+            accuracy_meters: 11,
+            capture_time: new Date().toISOString(),
+            permission_state: 'GRANTED',
+            phone_state: 'BACKGROUND',
+          });
+        expect(bgLoc.status).toBe(201);
+        expect(bgLoc.body.report.phone_state).toBe('BACKGROUND');
+        expect(bgLoc.body.report.vehicle_id).toBeTruthy();
+
+        const userLocRow = db.prepare('SELECT latitude, longitude FROM user_locations WHERE user_id = ?').get(apkLogin.body.user.id) as { latitude: number; longitude: number } | undefined;
+        expect(userLocRow).toBeDefined();
+        expect(userLocRow!.latitude).toBeCloseTo(-6.2988, 4);
+
+        // 4. Unauthenticated APK download route serves application/vnd.android.package-archive
+        const apkDl = await request(testApp).get('/GalaxyFleet.apk');
+        expect(apkDl.status).toBe(200);
+        expect(apkDl.headers['content-type']).toContain('application/vnd.android.package-archive');
+        expect(apkDl.headers['content-disposition']).toContain('GalaxyFleet.apk');
+
+        // 5. Frontend hooks & zero-emoji / zero-green-hex invariants
+        const fs = await import('fs');
+        const path = await import('path');
+        const appTsx = fs.readFileSync(path.resolve(__dirname, '../src/App.tsx'), 'utf-8');
+        expect(appTsx).toContain('GalaxyFleetNative');
+        expect(appTsx).toContain('id="btn-download-android-apk"');
+        expect(appTsx).toContain('id="btn-test-native-alarm"');
+        expect(appTsx.match(/[\u2600-\u26FF\u{1F300}-\u{1FAFF}]/gu) || []).toHaveLength(0);
+        expect(appTsx.match(/#(10b981|059669|22c55e|16a34a|4ade80|34d399|047857|15803d)/gi) || []).toHaveLength(0);
+      }, 30000);
+    });
   });
 });
 

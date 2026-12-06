@@ -102,8 +102,12 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
     | undefined;
 
   const now = Date.now();
+  const isAndroidApkClient =
+    String(req.headers['x-client-platform'] || '').toLowerCase() === 'android-apk' ||
+    String(req.headers['user-agent'] || '').includes('GalaxyFleetAndroidAPK');
   const idleMinutesRow = db.prepare("SELECT value FROM system_settings WHERE key = 'session_idle_timeout_minutes'").get() as { value: string } | undefined;
-  const idleTimeoutMs = (Number(idleMinutesRow?.value) || 60) * 60 * 1000;
+  const baseIdleMs = (Number(idleMinutesRow?.value) || 60) * 60 * 1000;
+  const idleTimeoutMs = isAndroidApkClient ? Math.max(baseIdleMs, 24 * 60 * 60 * 1000) : baseIdleMs;
 
   let userId: number;
 

@@ -256,6 +256,24 @@ export function createApp() {
     next();
   });
 
+  // CORS for Android APK WebView & authorized local/production origins
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const origin = String(req.headers.origin || '');
+    const allowedOriginPattern = /^https?:\/\/(localhost(:\d+)?|127\.0\.0\.1(:\d+)?|([a-z0-9-]+\.)?galaxyfleet\.web\.id)$/i;
+    if (origin && (allowedOriginPattern.test(origin) || origin === 'capacitor://localhost' || origin === 'file://')) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Cache-Control, Pragma, X-Client-Platform, X-Requested-With');
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
   app.use(express.json({ limit: '50mb' }));
   app.use(express.urlencoded({ limit: '50mb', extended: true }));
 
@@ -732,7 +750,11 @@ export function createApp() {
     }
 
     const sessionId = crypto.randomBytes(24).toString('hex');
-    const expiresAt = now + 24 * 3600 * 1000;
+    const isAndroidApkClient =
+      String(req.headers['x-client-platform'] || '').toLowerCase() === 'android-apk' ||
+      String(req.headers['user-agent'] || '').includes('GalaxyFleetAndroidAPK');
+    const sessionTtlMs = isAndroidApkClient ? 30 * 24 * 3600 * 1000 : 24 * 3600 * 1000;
+    const expiresAt = now + sessionTtlMs;
     db.prepare('INSERT INTO sessions (token, user_id, created_at, last_active_at, expires_at, revoked) VALUES (?, ?, ?, ?, ?, 0)').run(
       sessionId,
       user.id,
@@ -749,7 +771,7 @@ export function createApp() {
       httpOnly: true,
       sameSite: 'lax',
       secure: process.env.NODE_ENV === 'production',
-      maxAge: 24 * 3600 * 1000,
+      maxAge: sessionTtlMs,
     });
 
     res.json({
@@ -10074,10 +10096,10 @@ export function createApp() {
     res.json({ pins });
   });
 
-  app.post('/api/gps/report', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), (req: Request, res: Response) => {
+  const handleDriverGpsReport = (req: Request, res: Response) => {
     const db = getDb();
     const user = req.user!;
-    const { latitude, longitude, accuracy_meters, capture_time, permission_state, phone_state, driver_profile_id } = req.body ?? {};
+    const { latitude, longitude, accuracy_meters, capture_time, captured_at, permission_state, phone_state, driver_profile_id } = req.body ?? {};
 
     const targetDriverProfileId = user.driver_profile_id || (driver_profile_id ? Number(driver_profile_id) : 1);
     const permState = permission_state || 'GRANTED';
@@ -10087,7 +10109,7 @@ export function createApp() {
     }
 
     const serverReceiptTime = new Date().toISOString();
-    const clientCaptureTime = capture_time || serverReceiptTime;
+    const clientCaptureTime = capture_time || captured_at || serverReceiptTime;
     const captureMs = new Date(clientCaptureTime).getTime();
     const receiptMs = new Date(serverReceiptTime).getTime();
 
@@ -10114,10 +10136,16 @@ export function createApp() {
     const isOldClock = Math.abs(receiptMs - captureMs) > 60 * 60 * 1000 ? 1 : 0;
     const flagReason = isOldClock ? 'Device capture_time differs from server_receipt_time by more than 60 minutes' : null;
 
-    // GPS-18: Link to active assignment and vehicle at capture time
+    // GPS-18: Link to active assignment and vehicle at capture time (fallback to driver's dedicated car during Commute/Standby)
     const activeAsn = db
       .prepare('SELECT id, vehicle_id FROM assignments WHERE driver_profile_id = ? AND is_current = 1 ORDER BY id DESC LIMIT 1')
       .get(targetDriverProfileId) as { id: number; vehicle_id: number } | undefined;
+    const dedicatedVeh = !activeAsn?.vehicle_id
+      ? (db
+          .prepare('SELECT id FROM vehicles WHERE default_driver_id = ? LIMIT 1')
+          .get(targetDriverProfileId) as { id: number } | undefined)
+      : undefined;
+    const resolvedVehicleId = activeAsn?.vehicle_id ?? dedicatedVeh?.id ?? null;
 
     const result = db
       .prepare(
@@ -10130,7 +10158,7 @@ export function createApp() {
       .run(
         targetDriverProfileId,
         user.id,
-        activeAsn?.vehicle_id ?? null,
+        resolvedVehicleId,
         activeAsn?.id ?? null,
         permState === 'GRANTED' ? Number(latitude) : null,
         permState === 'GRANTED' ? Number(longitude) : null,
@@ -10157,7 +10185,10 @@ export function createApp() {
 
     const report = db.prepare('SELECT * FROM location_reports WHERE id = ?').get(Number(result.lastInsertRowid));
     res.status(201).json({ report });
-  });
+  };
+
+  app.post('/api/gps/report', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), handleDriverGpsReport);
+  app.post('/api/driver/location', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), handleDriverGpsReport);
 
   app.get('/api/gps/latest', requireAuth, requireRoles(['ADM', 'FM', 'HWS']), (req: Request, res: Response) => {
     const db = getDb();
@@ -13100,13 +13131,39 @@ export function createApp() {
     });
   });
 
+  const appRoot = resolveAppRoot();
+  const resolveApkPath = (): string | null => {
+    const candidates = [
+      path.join(appRoot, 'dist', 'GalaxyFleet.apk'),
+      path.join(appRoot, 'public', 'GalaxyFleet.apk'),
+      path.join(process.cwd(), 'dist', 'GalaxyFleet.apk'),
+      path.join(process.cwd(), 'public', 'GalaxyFleet.apk'),
+    ];
+    return candidates.find((p) => fs.existsSync(p)) || null;
+  };
+
+  app.get(['/GalaxyFleet.apk', '/api/app/download-apk'], (_req: Request, res: Response, next: NextFunction) => {
+    const apkPath = resolveApkPath();
+    if (!apkPath) {
+      res.status(404).json({ error: 'Android APK package is not built yet on this server.' });
+      return;
+    }
+    res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+    res.setHeader('Content-Disposition', 'attachment; filename="GalaxyFleet.apk"');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.sendFile(apkPath, (err) => {
+      if (err && !res.headersSent) {
+        next(err);
+      }
+    });
+  });
+
   // Catch-all for unknown /api routes (AUTH-01: unauthenticated requests get 401)
   app.use('/api', requireAuth, (_req: Request, res: Response) => {
     res.status(404).json({ error: 'API endpoint not found' });
   });
 
   // Serve built static frontend assets if dist/ exists (for local prod & preview)
-  const appRoot = resolveAppRoot();
   const candidateDistDir = path.join(appRoot, 'dist');
   const distDir = fs.existsSync(candidateDistDir) ? candidateDistDir : path.join(process.cwd(), 'dist');
   if (fs.existsSync(distDir)) {
@@ -13115,6 +13172,9 @@ export function createApp() {
         if (filePath.endsWith('index.html') || filePath.endsWith('sw.js')) {
           res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
           res.setHeader('Pragma', 'no-cache');
+        } else if (filePath.endsWith('.apk')) {
+          res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+          res.setHeader('Content-Disposition', 'attachment; filename="GalaxyFleet.apk"');
         }
       },
     }));

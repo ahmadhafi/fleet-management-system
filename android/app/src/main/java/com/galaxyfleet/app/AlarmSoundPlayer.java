@@ -1,0 +1,150 @@
+package com.galaxyfleet.app;
+
+import android.content.Context;
+import android.media.AudioAttributes;
+import android.media.MediaPlayer;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.PowerManager;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
+
+public final class AlarmSoundPlayer {
+    private static final Object LOCK = new Object();
+    private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
+    private static MediaPlayer mediaPlayer;
+    private static PowerManager.WakeLock alertWakeLock;
+    private static Runnable autoStopRunnable;
+
+    private AlarmSoundPlayer() {}
+
+    public static void startUrgentAlarm(Context ctx, boolean loopAudio) {
+        final Context appCtx = ctx.getApplicationContext();
+        synchronized (LOCK) {
+            stopInternal();
+
+            try {
+                PowerManager pm = (PowerManager) appCtx.getSystemService(Context.POWER_SERVICE);
+                if (pm != null) {
+                    alertWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "GalaxyFleet::UrgentAlarmWake");
+                    alertWakeLock.setReferenceCounted(false);
+                    alertWakeLock.acquire(30_000L);
+                }
+            } catch (Throwable ignored) {}
+
+            try {
+                MediaPlayer mp = MediaPlayer.create(appCtx, R.raw.fleet_urgent_alarm);
+                if (mp != null) {
+                    mp.setAudioAttributes(
+                            new AudioAttributes.Builder()
+                                    .setUsage(AudioAttributes.USAGE_ALARM)
+                                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                    .build()
+                    );
+                    mp.setLooping(loopAudio);
+                    mp.setVolume(1.0f, 1.0f);
+                    mp.setOnCompletionListener(player -> {
+                        if (!loopAudio) {
+                            stopAlarm(appCtx);
+                        }
+                    });
+                    mp.start();
+                    mediaPlayer = mp;
+                }
+            } catch (Throwable ignored) {}
+
+            vibratePattern(appCtx, new long[]{0, 450, 220, 450, 220, 650, 400}, loopAudio ? 0 : -1);
+
+            autoStopRunnable = () -> stopAlarm(appCtx);
+            MAIN_HANDLER.postDelayed(autoStopRunnable, loopAudio ? 25_000L : 7_000L);
+        }
+    }
+
+    public static void playGeneralAlert(Context ctx) {
+        final Context appCtx = ctx.getApplicationContext();
+        synchronized (LOCK) {
+            stopInternal();
+            try {
+                MediaPlayer mp = MediaPlayer.create(appCtx, R.raw.fleet_notify_loud);
+                if (mp != null) {
+                    mp.setAudioAttributes(
+                            new AudioAttributes.Builder()
+                                    .setUsage(AudioAttributes.USAGE_ALARM)
+                                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                    .build()
+                    );
+                    mp.setLooping(false);
+                    mp.setVolume(1.0f, 1.0f);
+                    mp.setOnCompletionListener(player -> stopAlarm(appCtx));
+                    mp.start();
+                    mediaPlayer = mp;
+                }
+            } catch (Throwable ignored) {}
+
+            vibratePattern(appCtx, new long[]{0, 280, 140, 320}, -1);
+            autoStopRunnable = () -> stopAlarm(appCtx);
+            MAIN_HANDLER.postDelayed(autoStopRunnable, 5_000L);
+        }
+    }
+
+    public static void stopAlarm(Context ctx) {
+        synchronized (LOCK) {
+            stopInternal();
+        }
+        try {
+            Vibrator v = getVibrator(ctx.getApplicationContext());
+            if (v != null) {
+                v.cancel();
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static void stopInternal() {
+        if (autoStopRunnable != null) {
+            MAIN_HANDLER.removeCallbacks(autoStopRunnable);
+            autoStopRunnable = null;
+        }
+        if (mediaPlayer != null) {
+            try {
+                if (mediaPlayer.isPlaying()) {
+                    mediaPlayer.stop();
+                }
+            } catch (Throwable ignored) {}
+            try {
+                mediaPlayer.release();
+            } catch (Throwable ignored) {}
+            mediaPlayer = null;
+        }
+        if (alertWakeLock != null) {
+            try {
+                if (alertWakeLock.isHeld()) {
+                    alertWakeLock.release();
+                }
+            } catch (Throwable ignored) {}
+            alertWakeLock = null;
+        }
+    }
+
+    private static Vibrator getVibrator(Context ctx) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            VibratorManager vm = (VibratorManager) ctx.getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
+            return vm != null ? vm.getDefaultVibrator() : null;
+        }
+        return (Vibrator) ctx.getSystemService(Context.VIBRATOR_SERVICE);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void vibratePattern(Context ctx, long[] pattern, int repeatIndex) {
+        try {
+            Vibrator vib = getVibrator(ctx);
+            if (vib == null || !vib.hasVibrator()) return;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vib.vibrate(VibrationEffect.createWaveform(pattern, repeatIndex));
+            } else {
+                vib.vibrate(pattern, repeatIndex);
+            }
+        } catch (Throwable ignored) {}
+    }
+}

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.GalaxyFleet" parent="Theme.AppCompat.Light.NoActionBar">
+        <item name="colorPrimary">#0072de</item>
+        <item name="colorPrimaryDark">#060d37</item>
+        <item name="colorAccent">#0072de</item>
+        <item name="android:statusBarColor">#060d37</item>
+        <item name="android:navigationBarColor">#060d37</item>
+    </style>
+
+    <style name="Theme.GalaxyFleet.Alert" parent="Theme.AppCompat.NoActionBar">
+        <item name="colorPrimary">#0072de</item>
+        <item name="colorPrimaryDark">#060d37</item>
+        <item name="colorAccent">#0072de</item>
+        <item name="android:statusBarColor">#060d37</item>
+        <item name="android:navigationBarColor">#060d37</item>
+    </style>
+</resources>

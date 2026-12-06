@@ -27,3 +27,9 @@ passenger.*
 .vercel/
 coverage/
 .DS_Store
+
+# Android Gradle build outputs & SDK path
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
