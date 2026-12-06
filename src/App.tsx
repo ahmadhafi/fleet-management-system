@@ -1694,48 +1694,59 @@ export function App() {
         const depTime = scheduleMode === 'SCHEDULE' && bookStart ? new Date(bookStart).toISOString() : new Date().toISOString();
         const baseDepMs = new Date(depTime).getTime() || Date.now();
 
-        let routeRes = await apiRequest(
-          `/api/route?originLat=${encodeURIComponent(origLat)}&originLon=${encodeURIComponent(origLon)}&destLat=${encodeURIComponent(dstLat)}&destLon=${encodeURIComponent(dstLon)}&departureTime=${encodeURIComponent(depTime)}`
-        ).catch(() => null);
-
-        // If server routing failed or fell back (e.g. cPanel outbound restriction), fetch real turn-by-turn road geometry directly in browser
-        if (!routeRes || routeRes.source === 'fallback') {
-          const directUrls = [
-            `https://routing.openstreetmap.de/routed-car/route/v1/driving/${origLon},${origLat};${dstLon},${dstLat}?overview=full&geometries=geojson`,
-            `https://router.project-osrm.org/route/v1/driving/${origLon},${origLat};${dstLon},${dstLat}?overview=full&geometries=geojson`,
-          ];
-          for (const dUrl of directUrls) {
-            try {
-              const dr = await fetch(dUrl, { headers: { Accept: 'application/json' } });
-              if (dr.ok) {
-                const dd = await dr.json();
-                const rt = dd?.routes?.[0];
-                if (rt && typeof rt.distance === 'number' && typeof rt.duration === 'number') {
-                  const dKm = Math.max(0.2, Number((rt.distance / 1000).toFixed(1)));
-                  const dMin = Math.max(2, Math.round((rt.duration * 1.2) / 60));
-                  const etaDate = new Date(baseDepMs + dMin * 60_000);
-                  const geom = Array.isArray(rt.geometry?.coordinates)
-                    ? rt.geometry.coordinates
-                        .filter((pt: any) => Array.isArray(pt) && pt.length >= 2)
-                        .map((pt: any) => [Number(pt[1]), Number(pt[0])] as [number, number])
-                    : undefined;
-                  if (geom && geom.length >= 2) {
-                    routeRes = {
-                      distanceKm: dKm,
-                      durationMin: dMin,
-                      etaIso: etaDate.toISOString(),
-                      etaText: etaDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-                      geometry: geom,
-                      source: 'browser-osrm',
-                    };
-                    break;
-                  }
-                }
-              }
-            } catch {
-              // try next direct router
+        const fetchDirectOsrm = async (dUrl: string) => {
+          const ctrl = new AbortController();
+          const timer = window.setTimeout(() => ctrl.abort(), 7000);
+          try {
+            // Simple GET without custom headers avoids CORS preflight latency in browser & Android WebView
+            const dr = await fetch(dUrl, { signal: ctrl.signal });
+            if (!dr.ok) throw new Error(`HTTP ${dr.status}`);
+            const dd = await dr.json();
+            const rt = dd?.routes?.[0];
+            if (!rt || typeof rt.distance !== 'number' || typeof rt.duration !== 'number') {
+              throw new Error('No OSRM route');
             }
+            const geom = Array.isArray(rt.geometry?.coordinates)
+              ? rt.geometry.coordinates
+                  .filter((pt: any) => Array.isArray(pt) && pt.length >= 2)
+                  .map((pt: any) => [Number(pt[1]), Number(pt[0])] as [number, number])
+              : [];
+            if (geom.length < 2) throw new Error('Empty OSRM geometry');
+            const dKm = Math.max(0.2, Number((rt.distance / 1000).toFixed(1)));
+            const dMin = Math.max(2, Math.round((rt.duration * 1.2) / 60));
+            const etaDate = new Date(baseDepMs + dMin * 60_000);
+            return {
+              distanceKm: dKm,
+              durationMin: dMin,
+              etaIso: etaDate.toISOString(),
+              etaText: etaDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+              geometry: geom,
+              source: 'browser-osrm',
+            };
+          } finally {
+            window.clearTimeout(timer);
           }
+        };
+
+        const fetchServerRoute = async () => {
+          const r = await apiRequest(
+            `/api/route?originLat=${encodeURIComponent(origLat)}&originLon=${encodeURIComponent(origLon)}&destLat=${encodeURIComponent(dstLat)}&destLon=${encodeURIComponent(dstLon)}&departureTime=${encodeURIComponent(depTime)}`
+          );
+          if (!r || r.source === 'fallback' || !Array.isArray(r.geometry) || r.geometry.length < 2) {
+            throw new Error('Server route fell back');
+          }
+          return r;
+        };
+
+        let routeRes: any = null;
+        try {
+          routeRes = await Promise.any([
+            fetchServerRoute(),
+            fetchDirectOsrm(`https://router.project-osrm.org/route/v1/driving/${origLon},${origLat};${dstLon},${dstLat}?overview=full&geometries=geojson`),
+            fetchDirectOsrm(`https://routing.openstreetmap.de/routed-car/route/v1/driving/${origLon},${origLat};${dstLon},${dstLat}?overview=full&geometries=geojson`),
+          ]);
+        } catch {
+          routeRes = null;
         }
 
         if (!cancelled && routeRes && routeRes.distanceKm > 0) {
@@ -2309,44 +2320,58 @@ export function App() {
         return;
       }
 
-      let routeRes = await apiRequest(
-        `/api/route?originLat=${encodeURIComponent(effO.lat)}&originLon=${encodeURIComponent(effO.lon)}&destLat=${encodeURIComponent(effD.lat)}&destLon=${encodeURIComponent(effD.lon)}`
-      ).catch(() => null);
-
-      if (!routeRes || routeRes.source === 'fallback') {
-        const directUrls = [
-          `https://routing.openstreetmap.de/routed-car/route/v1/driving/${effO.lon},${effO.lat};${effD.lon},${effD.lat}?overview=full&geometries=geojson`,
-          `https://router.project-osrm.org/route/v1/driving/${effO.lon},${effO.lat};${effD.lon},${effD.lat}?overview=full&geometries=geojson`,
-        ];
-        for (const dUrl of directUrls) {
-          try {
-            const dr = await fetch(dUrl, { headers: { Accept: 'application/json' } });
-            if (dr.ok) {
-              const dd = await dr.json();
-              const rt = dd?.routes?.[0];
-              if (rt && typeof rt.distance === 'number' && typeof rt.duration === 'number') {
-                const dKm = Math.max(0.2, Number((rt.distance / 1000).toFixed(1)));
-                const dMin = Math.max(2, Math.round((rt.duration * 1.2) / 60));
-                const etaDate = new Date(Date.now() + dMin * 60_000);
-                const geom = Array.isArray(rt.geometry?.coordinates)
-                  ? rt.geometry.coordinates
-                      .filter((pt: any) => Array.isArray(pt) && pt.length >= 2)
-                      .map((pt: any) => [Number(pt[1]), Number(pt[0])] as [number, number])
-                  : undefined;
-                if (geom && geom.length >= 2) {
-                  routeRes = {
-                    distanceKm: dKm,
-                    durationMin: dMin,
-                    etaIso: etaDate.toISOString(),
-                    etaText: etaDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-                    geometry: geom,
-                  };
-                  break;
-                }
-              }
-            }
-          } catch {}
+      const fetchDirectDriverOsrm = async (dUrl: string) => {
+        const ctrl = new AbortController();
+        const timer = window.setTimeout(() => ctrl.abort(), 7000);
+        try {
+          const dr = await fetch(dUrl, { signal: ctrl.signal });
+          if (!dr.ok) throw new Error(`HTTP ${dr.status}`);
+          const dd = await dr.json();
+          const rt = dd?.routes?.[0];
+          if (!rt || typeof rt.distance !== 'number' || typeof rt.duration !== 'number') {
+            throw new Error('No OSRM route');
+          }
+          const geom = Array.isArray(rt.geometry?.coordinates)
+            ? rt.geometry.coordinates
+                .filter((pt: any) => Array.isArray(pt) && pt.length >= 2)
+                .map((pt: any) => [Number(pt[1]), Number(pt[0])] as [number, number])
+            : [];
+          if (geom.length < 2) throw new Error('Empty OSRM geometry');
+          const dKm = Math.max(0.2, Number((rt.distance / 1000).toFixed(1)));
+          const dMin = Math.max(2, Math.round((rt.duration * 1.2) / 60));
+          const etaDate = new Date(Date.now() + dMin * 60_000);
+          return {
+            distanceKm: dKm,
+            durationMin: dMin,
+            etaIso: etaDate.toISOString(),
+            etaText: etaDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            geometry: geom,
+            source: 'browser-osrm',
+          };
+        } finally {
+          window.clearTimeout(timer);
         }
+      };
+
+      const fetchServerDriverRoute = async () => {
+        const r = await apiRequest(
+          `/api/route?originLat=${encodeURIComponent(effO.lat)}&originLon=${encodeURIComponent(effO.lon)}&destLat=${encodeURIComponent(effD.lat)}&destLon=${encodeURIComponent(effD.lon)}`
+        );
+        if (!r || r.source === 'fallback' || !Array.isArray(r.geometry) || r.geometry.length < 2) {
+          throw new Error('Server route fell back');
+        }
+        return r;
+      };
+
+      let routeRes: any = null;
+      try {
+        routeRes = await Promise.any([
+          fetchServerDriverRoute(),
+          fetchDirectDriverOsrm(`https://router.project-osrm.org/route/v1/driving/${effO.lon},${effO.lat};${effD.lon},${effD.lat}?overview=full&geometries=geojson`),
+          fetchDirectDriverOsrm(`https://routing.openstreetmap.de/routed-car/route/v1/driving/${effO.lon},${effO.lat};${effD.lon},${effD.lat}?overview=full&geometries=geojson`),
+        ]);
+      } catch {
+        routeRes = null;
       }
 
       if (cancelled) return;

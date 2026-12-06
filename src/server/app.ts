@@ -261,7 +261,7 @@ export function createApp() {
     res.setHeader('X-XSS-Protection', '1; mode=block');
     res.setHeader(
       'Content-Security-Policy',
-      "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://translate.google.com https://translate.googleapis.com https://translate-pa.googleapis.com https://www.gstatic.com https://ssl.gstatic.com; style-src 'self' 'unsafe-inline' https://translate.google.com https://translate.googleapis.com https://www.gstatic.com https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com https://ssl.gstatic.com; img-src 'self' data: blob: https://*.basemaps.cartocdn.com https://server.arcgisonline.com https://*.arcgisonline.com https://*.opentopomap.org https://*.maptiler.com https://api.maptiler.com https://*.openstreetmap.org https://www.google.com https://*.google.com https://translate.google.com https://translate.googleapis.com https://www.gstatic.com https://ssl.gstatic.com; connect-src 'self' https://api.maptiler.com https://nominatim.openstreetmap.org https://photon.komoot.io https://geocode.arcgis.com https://router.project-osrm.org https://routing.openstreetmap.de https://translate.googleapis.com https://translate-pa.googleapis.com https://translate.google.com; frame-src 'self' https://translate.google.com https://translate.googleapis.com; frame-ancestors 'none'; form-action 'self'; base-uri 'self';"
+      "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://translate.google.com https://translate.googleapis.com https://translate-pa.googleapis.com https://www.gstatic.com https://ssl.gstatic.com; style-src 'self' 'unsafe-inline' https://translate.google.com https://translate.googleapis.com https://www.gstatic.com https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com https://ssl.gstatic.com; img-src 'self' data: blob: https://*.basemaps.cartocdn.com https://server.arcgisonline.com https://*.arcgisonline.com https://*.opentopomap.org https://*.maptiler.com https://api.maptiler.com https://*.openstreetmap.org https://www.google.com https://*.google.com https://translate.google.com https://translate.googleapis.com https://www.gstatic.com https://ssl.gstatic.com; connect-src 'self' https://api.maptiler.com https://nominatim.openstreetmap.org https://photon.komoot.io https://geocode.arcgis.com https://router.project-osrm.org https://routing.openstreetmap.de https://valhalla1.openstreetmap.de https://translate.googleapis.com https://translate-pa.googleapis.com https://translate.google.com; frame-src 'self' https://translate.google.com https://translate.googleapis.com; frame-ancestors 'none'; form-action 'self'; base-uri 'self';"
     );
     res.setHeader('Permissions-Policy', 'camera=(self), geolocation=(self), microphone=()');
     next();
@@ -1460,7 +1460,37 @@ export function createApp() {
       return;
     }
 
-    const routingEndpoints = [
+    const decodePolyline6 = (encoded: string): Array<[number, number]> => {
+      const pts: Array<[number, number]> = [];
+      let index = 0;
+      let lat = 0;
+      let lon = 0;
+      while (index < encoded.length) {
+        let b = 0;
+        let shift = 0;
+        let result = 0;
+        do {
+          b = encoded.charCodeAt(index++) - 63;
+          result |= (b & 0x1f) << shift;
+          shift += 5;
+        } while (b >= 0x20 && index < encoded.length);
+        lat += result & 1 ? ~(result >> 1) : result >> 1;
+
+        shift = 0;
+        result = 0;
+        do {
+          b = encoded.charCodeAt(index++) - 63;
+          result |= (b & 0x1f) << shift;
+          shift += 5;
+        } while (b >= 0x20 && index < encoded.length);
+        lon += result & 1 ? ~(result >> 1) : result >> 1;
+
+        pts.push([Number((lat / 1e6).toFixed(6)), Number((lon / 1e6).toFixed(6))]);
+      }
+      return pts;
+    };
+
+    const osrmProviders = [
       {
         name: 'osrm',
         url: `https://router.project-osrm.org/route/v1/driving/${encodeURIComponent(String(originLon))},${encodeURIComponent(String(originLat))};${encodeURIComponent(String(destLon))},${encodeURIComponent(String(destLat))}?overview=full&geometries=geojson`,
@@ -1471,65 +1501,98 @@ export function createApp() {
       },
     ];
 
-    for (const provider of routingEndpoints) {
-      try {
+    const providerPromises: Array<Promise<{ distanceKm: number; durationMin: number; geometry: Array<[number, number]>; source: string }>> = [
+      ...osrmProviders.map(async (provider) => {
         const resp = await fetch(provider.url, {
           headers: {
             'User-Agent': 'GalaxyFleetManagement/2.0 (Indonesian Fleet System)',
             Accept: 'application/json',
           },
-          signal: AbortSignal.timeout(4000),
+          signal: AbortSignal.timeout(6000),
         });
-
-        if (resp.ok) {
-          const data = (await resp.json()) as {
-            code?: string;
-            routes?: Array<{
-              distance?: number;
-              duration?: number;
-              geometry?: { coordinates?: Array<[number, number]> };
-            }>;
-          };
-          const route = data.routes?.[0];
-          if (route && typeof route.distance === 'number' && typeof route.duration === 'number') {
-            const distanceKm = Math.max(0.2, Number((route.distance / 1000).toFixed(1)));
-            // Apply realistic urban traffic factor (1.20x on raw free-flow OSRM duration)
-            const durationMin = Math.max(2, Math.round((route.duration * 1.20) / 60));
-            const etaDate = new Date(baseDepartureMs + durationMin * 60_000);
-            const etaText = etaDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-            const coords = Array.isArray(route.geometry?.coordinates)
-              ? route.geometry!.coordinates
-                  .filter((pt) => Array.isArray(pt) && pt.length >= 2)
-                  .map((pt) => [Number(pt[1]), Number(pt[0])] as [number, number])
-              : ([
-                  [originLat, originLon],
-                  [destLat, destLon],
-                ] as Array<[number, number]>);
-            const finalGeometry =
-              coords.length >= 2 ? coords : ([[originLat, originLon], [destLat, destLon]] as Array<[number, number]>);
-
-            setBoundedCache(routeCalcCache, routeCacheKey, {
-              expiresAt: Date.now() + 15 * 60_000,
-              distanceKm,
-              durationMin,
-              geometry: finalGeometry,
-              source: provider.name,
-            });
-
-            res.json({
-              distanceKm,
-              durationMin,
-              etaIso: etaDate.toISOString(),
-              etaText,
-              geometry: finalGeometry,
-              source: provider.name,
-            });
-            return;
-          }
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const data = (await resp.json()) as {
+          routes?: Array<{
+            distance?: number;
+            duration?: number;
+            geometry?: { coordinates?: Array<[number, number]> };
+          }>;
+        };
+        const route = data.routes?.[0];
+        if (!route || typeof route.distance !== 'number' || typeof route.duration !== 'number') {
+          throw new Error('No OSRM route');
         }
-      } catch {
-        // Try next routing provider
-      }
+        const coords = Array.isArray(route.geometry?.coordinates)
+          ? route.geometry!.coordinates
+              .filter((pt) => Array.isArray(pt) && pt.length >= 2)
+              .map((pt) => [Number(pt[1]), Number(pt[0])] as [number, number])
+          : [];
+        if (coords.length < 2) throw new Error('Empty OSRM geometry');
+        return {
+          distanceKm: Math.max(0.2, Number((route.distance / 1000).toFixed(1))),
+          durationMin: Math.max(2, Math.round((route.duration * 1.2) / 60)),
+          geometry: coords,
+          source: provider.name,
+        };
+      }),
+      (async () => {
+        const vPayload = JSON.stringify({
+          locations: [
+            { lat: originLat, lon: originLon },
+            { lat: destLat, lon: destLon },
+          ],
+          costing: 'auto',
+          units: 'kilometers',
+        });
+        const resp = await fetch(`https://valhalla1.openstreetmap.de/route?json=${encodeURIComponent(vPayload)}`, {
+          headers: {
+            'User-Agent': 'GalaxyFleetManagement/2.0 (Indonesian Fleet System)',
+            Accept: 'application/json',
+          },
+          signal: AbortSignal.timeout(6000),
+        });
+        if (!resp.ok) throw new Error(`Valhalla HTTP ${resp.status}`);
+        const data = (await resp.json()) as any;
+        const leg = data?.trip?.legs?.[0];
+        const summary = data?.trip?.summary;
+        const shape = typeof leg?.shape === 'string' ? leg.shape : '';
+        const coords = shape ? decodePolyline6(shape) : [];
+        if (coords.length < 2 || !summary || typeof summary.length !== 'number') {
+          throw new Error('Empty Valhalla route');
+        }
+        return {
+          distanceKm: Math.max(0.2, Number(summary.length.toFixed(1))),
+          durationMin: Math.max(2, Math.round((Number(summary.time || 600) * 1.2) / 60)),
+          geometry: coords,
+          source: 'valhalla',
+        };
+      })(),
+    ];
+
+    try {
+      const best = await Promise.any(providerPromises);
+      const etaDate = new Date(baseDepartureMs + best.durationMin * 60_000);
+      const etaText = etaDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+      setBoundedCache(routeCalcCache, routeCacheKey, {
+        expiresAt: Date.now() + 15 * 60_000,
+        distanceKm: best.distanceKm,
+        durationMin: best.durationMin,
+        geometry: best.geometry,
+        source: best.source,
+      });
+
+      res.json({
+        distanceKm: best.distanceKm,
+        durationMin: best.durationMin,
+        etaIso: etaDate.toISOString(),
+        etaText,
+        geometry: best.geometry,
+        source: best.source,
+      });
+      return;
+    } catch {
+      // All external routing providers failed; fall back below
     }
 
     // Smooth non-zigzagging Bezier arc fallback when external routing servers are temporarily unreachable
