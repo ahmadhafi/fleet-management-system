@@ -20,6 +20,8 @@ public final class Prefs {
     private static final String KEY_RECENT_ALERT_KEYS = "recent_alert_keys";
     private static final String KEY_PROMPTED_BATTERY_OPT = "prompted_battery_opt";
     private static final String KEY_PROMPTED_BG_LOC = "prompted_bg_loc";
+    private static final String KEY_SOUND_VERSION = "sound_version";
+    private static final String KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms";
 
     private Prefs() {}
 
@@ -164,6 +166,23 @@ public final class Prefs {
 
     public static void setPromptedBgLocation(Context ctx, boolean prompted) {
         sp(ctx).edit().putBoolean(KEY_PROMPTED_BG_LOC, prompted).apply();
+    }
+
+    public static String getSoundVersion(Context ctx) {
+        String v = sp(ctx).getString(KEY_SOUND_VERSION, "");
+        return v == null ? "" : v.trim();
+    }
+
+    public static void setSoundVersion(Context ctx, String version) {
+        sp(ctx).edit().putString(KEY_SOUND_VERSION, version == null ? "" : version.trim()).apply();
+    }
+
+    public static long getLastUpdateCheckMs(Context ctx) {
+        return sp(ctx).getLong(KEY_LAST_UPDATE_CHECK_MS, 0L);
+    }
+
+    public static void setLastUpdateCheckMs(Context ctx, long epochMs) {
+        sp(ctx).edit().putLong(KEY_LAST_UPDATE_CHECK_MS, epochMs).apply();
     }
 
     public static void clearSession(Context ctx) {

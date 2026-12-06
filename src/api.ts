@@ -27,14 +27,32 @@ export async function apiRequest<T = any>(path: string, options: RequestInit = {
   }
 
   const normalizedPath = path.startsWith('http') || path.startsWith('/') ? path : `/${path}`;
+  const method = String(options.method || 'GET').toUpperCase();
+  const isRetryableMethod = method === 'GET' || method === 'HEAD';
 
-  const res = await fetch(normalizedPath, {
-    cache: 'no-store',
-    ...options,
-    headers,
-  });
+  let res: Response;
+  let rawText = '';
+  let attempt = 0;
+  while (true) {
+    res = await fetch(normalizedPath, {
+      cache: 'no-store',
+      ...options,
+      headers,
+    });
+    rawText = await res.text().catch(() => '');
+    const isTransientHtml5xx =
+      isRetryableMethod &&
+      attempt === 0 &&
+      (res.status === 500 || res.status === 502 || res.status === 503 || res.status === 504) &&
+      (!rawText.trim() || rawText.trim().startsWith('<'));
+    if (isTransientHtml5xx) {
+      attempt += 1;
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      continue;
+    }
+    break;
+  }
 
-  const rawText = await res.text().catch(() => '');
   let data: any = {};
   if (rawText) {
     try {

@@ -237,6 +237,17 @@ export function broadcastTripUpdate(db: AppDatabase, tripId: number, eventType =
   }
 }
 
+const activeSseStreams = new Set<() => void>();
+
+export function closeAllLiveStreams(): void {
+  for (const closeFn of Array.from(activeSseStreams)) {
+    try {
+      closeFn();
+    } catch {}
+  }
+  activeSseStreams.clear();
+}
+
 export function createApp() {
   const app = express();
   app.set('trust proxy', true);
@@ -814,9 +825,25 @@ export function createApp() {
     });
   });
 
+  // Track latest SSE stream per (user.id + clientType) so LiteSpeed lsnode never accumulates duplicate hanging connections
+  const userSseStreams = new Map<string, () => void>();
+
   // Real-Time Server-Sent Events (SSE) Stream for Ultra-Low Latency Updates (< 50ms)
+  // Auto-rotates cleanly every 25s so cPanel LiteSpeed/lsnode never hits Connection Timeout (HTTP 500)
   app.get('/api/live/stream', requireAuth, (req: Request, res: Response) => {
     const user = req.user!;
+    const isNativeSse =
+      String(req.headers['x-client-platform'] || '').toLowerCase() === 'android-apk' ||
+      String(req.headers['user-agent'] || '').includes('GalaxyFleetAndroidAPK');
+    const streamKey = `${user.id}:${isNativeSse ? 'apk' : 'web'}`;
+
+    // Replace any older lingering stream for the same user+client
+    const prevClose = userSseStreams.get(streamKey);
+    if (prevClose) {
+      try {
+        prevClose();
+      } catch {}
+    }
 
     res.writeHead(200, {
       'Content-Type': 'text/event-stream',
@@ -828,9 +855,11 @@ export function createApp() {
       res.flushHeaders();
     }
 
-    res.write(`retry: 1500\n: connected (user ${user.id}, role ${user.role})\n\n`);
+    res.write(`retry: 2000\n: connected (user ${user.id}, role ${user.role})\n\n`);
 
+    let closed = false;
     const onLiveEvent = (event: LiveEvent) => {
+      if (closed || res.writableEnded) return;
       try {
         const matchesUser = event.userId === undefined || Number(event.userId) === Number(user.id);
         const matchesRole =
@@ -845,28 +874,54 @@ export function createApp() {
           }
         }
       } catch {
-        // Socket closed
+        cleanup();
       }
     };
 
-    liveEvents.on('live_event', onLiveEvent);
-
     const heartbeatTimer = setInterval(() => {
+      if (closed || res.writableEnded) {
+        cleanup();
+        return;
+      }
       try {
         res.write(': heartbeat\n\n');
         if (typeof (res as any).flush === 'function') {
           (res as any).flush();
         }
       } catch {
-        clearInterval(heartbeatTimer);
+        cleanup();
       }
-    }, 10_000);
+    }, 8_000);
     heartbeatTimer.unref();
 
-    req.on('close', () => {
+    // Cleanly rotate stream after 25s so LiteSpeed reverse proxy never hits Request Timeout (HTTP 500)
+    const maxLifeTimer = setTimeout(() => {
+      cleanup();
+    }, 25_000);
+    maxLifeTimer.unref();
+
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
       clearInterval(heartbeatTimer);
+      clearTimeout(maxLifeTimer);
       liveEvents.removeListener('live_event', onLiveEvent);
-    });
+      activeSseStreams.delete(cleanup);
+      if (userSseStreams.get(streamKey) === cleanup) {
+        userSseStreams.delete(streamKey);
+      }
+      if (!res.writableEnded) {
+        try {
+          res.end();
+        } catch {}
+      }
+    };
+
+    activeSseStreams.add(cleanup);
+    userSseStreams.set(streamKey, cleanup);
+    liveEvents.on('live_event', onLiveEvent);
+    req.on('close', cleanup);
+    res.on('error', cleanup);
   });
 
   // User Profile: View current account details
@@ -13141,6 +13196,76 @@ export function createApp() {
     ];
     return candidates.find((p) => fs.existsSync(p)) || null;
   };
+
+  const resolveSoundPath = (fileName: string): string | null => {
+    const candidates = [
+      path.join(appRoot, 'dist', 'sounds', fileName),
+      path.join(appRoot, 'public', 'sounds', fileName),
+      path.join(process.cwd(), 'dist', 'sounds', fileName),
+      path.join(process.cwd(), 'public', 'sounds', fileName),
+      path.join(appRoot, 'android', 'app', 'src', 'main', 'res', 'raw', fileName),
+    ];
+    return candidates.find((p) => fs.existsSync(p)) || null;
+  };
+
+  app.get('/api/app/version', (_req: Request, res: Response) => {
+    const apkPath = resolveApkPath();
+    const notifyPath = resolveSoundPath('fleet_notify_loud.wav');
+    const urgentPath = resolveSoundPath('fleet_urgent_alarm.wav');
+    const hash = crypto.createHash('sha256');
+    for (const p of [notifyPath, urgentPath]) {
+      if (p) {
+        try {
+          hash.update(fs.readFileSync(p));
+        } catch {}
+      }
+    }
+    const soundVersion = hash.digest('hex').slice(0, 12);
+    let apkSize = 0;
+    if (apkPath) {
+      try {
+        apkSize = fs.statSync(apkPath).size;
+      } catch {}
+    }
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.json({
+      versionCode: 2,
+      versionName: '1.1.0',
+      apkUrl: '/GalaxyFleet.apk',
+      apkAvailable: Boolean(apkPath),
+      apkSizeBytes: apkSize,
+      soundVersion,
+      notifySoundUrl: '/api/app/sound/notify.wav',
+      urgentSoundUrl: '/api/app/sound/urgent.wav',
+      releaseNotes: 'Auto-update aplikasi jarak jauh (OTA), sinkronisasi nada notifikasi bip otomatis tanpa instal ulang, dan perbaikan stabilitas server anti-500.',
+    });
+  });
+
+  app.get('/api/app/sound/:kind', (req: Request, res: Response, next: NextFunction) => {
+    const kind = String(req.params.kind || '').toLowerCase();
+    const fileName =
+      kind === 'urgent' || kind === 'urgent.wav' || kind === 'fleet_urgent_alarm.wav'
+        ? 'fleet_urgent_alarm.wav'
+        : kind === 'notify' || kind === 'notify.wav' || kind === 'fleet_notify_loud.wav'
+        ? 'fleet_notify_loud.wav'
+        : null;
+    if (!fileName) {
+      res.status(404).json({ error: 'Unknown alert sound asset.' });
+      return;
+    }
+    const soundPath = resolveSoundPath(fileName);
+    if (!soundPath) {
+      res.status(404).json({ error: 'Alert sound asset not found on server.' });
+      return;
+    }
+    res.setHeader('Content-Type', 'audio/wav');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.sendFile(soundPath, (err) => {
+      if (err && !res.headersSent) {
+        next(err);
+      }
+    });
+  });
 
   app.get(['/GalaxyFleet.apk', '/api/app/download-apk'], (_req: Request, res: Response, next: NextFunction) => {
     const apkPath = resolveApkPath();

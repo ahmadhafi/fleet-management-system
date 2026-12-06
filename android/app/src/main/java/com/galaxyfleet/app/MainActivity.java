@@ -115,6 +115,7 @@ public class MainActivity extends AppCompatActivity {
         }
 
         loadMainPage();
+        AppUpdater.checkAndPromptAppUpdate(this, false);
     }
 
     @Override
@@ -628,6 +629,16 @@ public class MainActivity extends AppCompatActivity {
         public void setServerUrl(String url) {
             Prefs.setServerUrl(MainActivity.this, url);
             runOnUiThread(MainActivity.this::loadMainPage);
+        }
+
+        @JavascriptInterface
+        public void checkForAppUpdate() {
+            runOnUiThread(() -> AppUpdater.checkAndPromptAppUpdate(MainActivity.this, true));
+        }
+
+        @JavascriptInterface
+        public String getAppVersion() {
+            return AppUpdater.getInstalledVersionName(MainActivity.this);
         }
     }
 }

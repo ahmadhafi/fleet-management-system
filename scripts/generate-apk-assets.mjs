@@ -147,20 +147,21 @@ function generateAudioAssets() {
   const beepLen = 0.11;
   const step = 0.2;
 
+  const publicSoundsDir = path.join(ROOT, 'public', 'sounds');
+  ensureDir(publicSoundsDir);
+
   // General notification: bip bip bip bip (4 short beeps)
   const notifyBeeps = [0, 1, 2, 3].map((i) => i * step);
-  fs.writeFileSync(
-    path.join(rawDir, 'fleet_notify_loud.wav'),
-    beepTrain(sampleRate, 1.0, notifyBeeps, 1400, beepLen, step - beepLen)
-  );
+  const notifyBuf = beepTrain(sampleRate, 1.0, notifyBeeps, 1400, beepLen, step - beepLen);
+  fs.writeFileSync(path.join(rawDir, 'fleet_notify_loud.wav'), notifyBuf);
+  fs.writeFileSync(path.join(publicSoundsDir, 'fleet_notify_loud.wav'), notifyBuf);
 
   // Urgent: same simple bip bip bip bip, repeated 3 times
   const urgentBeeps = [];
   for (let g = 0; g < 3; g++) for (let i = 0; i < 4; i++) urgentBeeps.push(g * 1.1 + i * step);
-  fs.writeFileSync(
-    path.join(rawDir, 'fleet_urgent_alarm.wav'),
-    beepTrain(sampleRate, 3.4, urgentBeeps, 1400, beepLen, step - beepLen)
-  );
+  const urgentBuf = beepTrain(sampleRate, 3.4, urgentBeeps, 1400, beepLen, step - beepLen);
+  fs.writeFileSync(path.join(rawDir, 'fleet_urgent_alarm.wav'), urgentBuf);
+  fs.writeFileSync(path.join(publicSoundsDir, 'fleet_urgent_alarm.wav'), urgentBuf);
 }
 
 // 4. Generate deterministic release keystore if missing

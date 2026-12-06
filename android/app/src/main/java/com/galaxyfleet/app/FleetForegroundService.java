@@ -102,6 +102,7 @@ public class FleetForegroundService extends Service {
         sseExecutor = Executors.newSingleThreadExecutor();
         scheduler = Executors.newScheduledThreadPool(2);
         locationManager = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
+        AppUpdater.syncRemoteSoundsAsync(this);
         startScheduledLoops();
         startSseLoop();
     }
@@ -389,7 +390,7 @@ public class FleetForegroundService extends Service {
                     conn = (HttpURLConnection) new URL(streamUrl).openConnection();
                     conn.setRequestMethod("GET");
                     conn.setConnectTimeout(15_000);
-                    conn.setReadTimeout(65_000);
+                    conn.setReadTimeout(32_000);
                     conn.setRequestProperty("Accept", "text/event-stream");
                     conn.setRequestProperty("Cache-Control", "no-cache");
                     conn.setRequestProperty("User-Agent", USER_AGENT);

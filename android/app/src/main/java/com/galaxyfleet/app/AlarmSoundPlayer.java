@@ -11,6 +11,8 @@ import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
 
+import java.io.File;
+
 public final class AlarmSoundPlayer {
     private static final Object LOCK = new Object();
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
@@ -19,6 +21,28 @@ public final class AlarmSoundPlayer {
     private static Runnable autoStopRunnable;
 
     private AlarmSoundPlayer() {}
+
+    private static MediaPlayer createAlertPlayer(Context appCtx, String otaFileName, int fallbackRawResId, AudioAttributes attrs) {
+        try {
+            File otaFile = new File(new File(appCtx.getFilesDir(), "sounds"), otaFileName);
+            if (otaFile.exists() && otaFile.length() > 100) {
+                MediaPlayer mp = new MediaPlayer();
+                mp.setAudioAttributes(attrs);
+                mp.setDataSource(otaFile.getAbsolutePath());
+                mp.prepare();
+                return mp;
+            }
+        } catch (Throwable ignored) {}
+        try {
+            MediaPlayer mp = MediaPlayer.create(appCtx, fallbackRawResId);
+            if (mp != null) {
+                mp.setAudioAttributes(attrs);
+            }
+            return mp;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
 
     public static void startUrgentAlarm(Context ctx, boolean loopAudio) {
         final Context appCtx = ctx.getApplicationContext();
@@ -35,14 +59,12 @@ public final class AlarmSoundPlayer {
             } catch (Throwable ignored) {}
 
             try {
-                MediaPlayer mp = MediaPlayer.create(appCtx, R.raw.fleet_urgent_alarm);
+                AudioAttributes attrs = new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build();
+                MediaPlayer mp = createAlertPlayer(appCtx, "fleet_urgent_alarm.wav", R.raw.fleet_urgent_alarm, attrs);
                 if (mp != null) {
-                    mp.setAudioAttributes(
-                            new AudioAttributes.Builder()
-                                    .setUsage(AudioAttributes.USAGE_ALARM)
-                                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                                    .build()
-                    );
                     mp.setLooping(loopAudio);
                     mp.setVolume(1.0f, 1.0f);
                     mp.setOnCompletionListener(player -> {
@@ -67,14 +89,12 @@ public final class AlarmSoundPlayer {
         synchronized (LOCK) {
             stopInternal();
             try {
-                MediaPlayer mp = MediaPlayer.create(appCtx, R.raw.fleet_notify_loud);
+                AudioAttributes attrs = new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build();
+                MediaPlayer mp = createAlertPlayer(appCtx, "fleet_notify_loud.wav", R.raw.fleet_notify_loud, attrs);
                 if (mp != null) {
-                    mp.setAudioAttributes(
-                            new AudioAttributes.Builder()
-                                    .setUsage(AudioAttributes.USAGE_ALARM)
-                                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                                    .build()
-                    );
                     mp.setLooping(false);
                     mp.setVolume(1.0f, 1.0f);
                     mp.setOnCompletionListener(player -> stopAlarm(appCtx));

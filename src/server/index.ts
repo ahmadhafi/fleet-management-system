@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { createApp } from './app.ts';
+import { createApp, closeAllLiveStreams } from './app.ts';
 import { checkpointDb, flushAndCloseDb } from './db.ts';
 import { ensureSqlEngineLoaded, isSqlEngineReady } from './sqlite-compat.ts';
 
@@ -72,6 +72,11 @@ function gracefulShutdown(signal: string) {
   isShuttingDown = true;
   console.log(`\n[GalaxyFleet] Received ${signal}. Initiating graceful connection draining...`);
 
+  // Close all long-lived SSE streams first so server.close() drains immediately instead of timing out with exit(1)
+  try {
+    closeAllLiveStreams();
+  } catch {}
+
   if (!server) {
     flushAndCloseDb();
     process.exit(0);
@@ -97,18 +102,37 @@ function gracefulShutdown(signal: string) {
     process.exit(0);
   });
 
-  // Failsafe timeout: force exit if long-lived keep-alive connections do not drain in 10s
+  if (typeof (server as any).closeIdleConnections === 'function') {
+    try {
+      (server as any).closeIdleConnections();
+    } catch {}
+  }
+
+  // Failsafe timeout: flush DB and exit cleanly with 0 so LiteSpeed/Passenger restarts cleanly without HTTP 500
   setTimeout(() => {
-    console.error('[GalaxyFleet] Connection draining timed out after 10s. Forcing exit.');
-    process.exit(1);
-  }, 10000).unref();
+    console.warn('[GalaxyFleet] Connection draining timed out after 5s. Closing remaining sockets and exiting cleanly.');
+    if (typeof (server as any).closeAllConnections === 'function') {
+      try {
+        (server as any).closeAllConnections();
+      } catch {}
+    }
+    try {
+      flushAndCloseDb();
+    } catch {}
+    process.exit(0);
+  }, 5000).unref();
 }
 
 process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
 process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 
 // Top-level crash isolation traps
-process.on('uncaughtException', (err) => {
+process.on('uncaughtException', (err: any) => {
+  const code = String(err?.code || '');
+  if (code === 'EPIPE' || code === 'ECONNRESET' || code === 'ERR_STREAM_WRITE_AFTER_END' || code === 'ECANCELED') {
+    console.warn(`[GalaxyFleet WARN] Ignored benign socket error (${code}):`, err?.message || err);
+    return;
+  }
   console.error('[GalaxyFleet FATAL] Uncaught Exception:', err);
   try {
     flushAndCloseDb();

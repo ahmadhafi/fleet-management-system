@@ -10341,6 +10341,19 @@ export function App() {
                         <Bell size={14} /> {t('Test Pop-Up & Loud Alarm (3s)')}
                       </button>
                       <button
+                        id="btn-check-native-update"
+                        type="button"
+                        className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                        style={{ flex: '1 1 150px', minHeight: '34px', fontSize: '12px' }}
+                        onClick={() => {
+                          try {
+                            (window.GalaxyFleetNative as any)?.checkForAppUpdate?.();
+                          } catch {}
+                        }}
+                      >
+                        <RefreshCw size={14} /> {t('Check App Update')}
+                      </button>
+                      <button
                         type="button"
                         className="gf-btn gf-btn-secondary gf-btn-sm pressable"
                         style={{ flex: '1 1 160px', minHeight: '34px', fontSize: '12px' }}

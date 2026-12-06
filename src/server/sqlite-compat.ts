@@ -123,17 +123,32 @@ class SqlJsDatabaseAdapter implements SqliteDatabaseEngine {
 
   private loadFromDisk(): void {
     if (this.filePath !== ':memory:' && fs.existsSync(this.filePath)) {
-      const stat = fs.statSync(this.filePath);
-      const buf = fs.readFileSync(this.filePath);
-      if (this.db) {
+      for (let attempt = 0; attempt < 2; attempt++) {
         try {
-          this.db.close();
-        } catch {}
+          const stat = fs.statSync(this.filePath);
+          const buf = fs.readFileSync(this.filePath);
+          const nextDb = buf.length > 0 ? new sqlJsModule.Database(new Uint8Array(buf)) : new sqlJsModule.Database();
+          if (this.db) {
+            try {
+              this.db.close();
+            } catch {}
+          }
+          this.db = nextDb;
+          this.lastDiskMtimeMs = stat.mtimeMs;
+          this.lastDiskSize = stat.size;
+          this.lastDiskIno = stat.ino;
+          return;
+        } catch (err) {
+          if (attempt === 1) {
+            if (this.db) {
+              console.error('[SQL.js Load] Transient disk read error; keeping current DB snapshot:', err);
+              return;
+            }
+            console.error('[SQL.js Load] Failed to open DB file, initializing fresh instance:', err);
+            this.db = new sqlJsModule.Database();
+          }
+        }
       }
-      this.db = buf.length > 0 ? new sqlJsModule.Database(new Uint8Array(buf)) : new sqlJsModule.Database();
-      this.lastDiskMtimeMs = stat.mtimeMs;
-      this.lastDiskSize = stat.size;
-      this.lastDiskIno = stat.ino;
     } else if (!this.db) {
       this.db = new sqlJsModule.Database();
       this.lastDiskMtimeMs = 0;

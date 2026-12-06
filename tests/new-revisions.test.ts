@@ -5814,11 +5814,44 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         expect(userLocRow).toBeDefined();
         expect(userLocRow!.latitude).toBeCloseTo(-6.2988, 4);
 
-        // 4. Unauthenticated APK download route serves application/vnd.android.package-archive
+        // 4. Unauthenticated APK download, OTA version manifest & remote alert sound routes
         const apkDl = await request(testApp).get('/GalaxyFleet.apk');
         expect(apkDl.status).toBe(200);
         expect(apkDl.headers['content-type']).toContain('application/vnd.android.package-archive');
         expect(apkDl.headers['content-disposition']).toContain('GalaxyFleet.apk');
+
+        const verRes = await request(testApp).get('/api/app/version');
+        expect(verRes.status).toBe(200);
+        expect(verRes.body.versionCode).toBeGreaterThanOrEqual(2);
+        expect(verRes.body.soundVersion).toBeTruthy();
+        expect(verRes.body.apkUrl).toBe('/GalaxyFleet.apk');
+
+        const notifyWavRes = await request(testApp).get('/api/app/sound/notify.wav');
+        expect(notifyWavRes.status).toBe(200);
+        expect(notifyWavRes.headers['content-type']).toContain('audio/wav');
+
+        const urgentWavRes = await request(testApp).get('/api/app/sound/urgent.wav');
+        expect(urgentWavRes.status).toBe(200);
+        expect(urgentWavRes.headers['content-type']).toContain('audio/wav');
+
+        // 4b. Zero-500 smoke sweep across core GET endpoints for FM, HWS & DRV
+        const coreEndpoints = [
+          '/api/health',
+          '/api/trips',
+          '/api/vehicles',
+          '/api/drivers',
+          '/api/notifications',
+          '/api/driver/home-location-requests',
+          '/api/driver/standby-requests',
+          '/api/operational-funds/topup-requests',
+          '/api/sos-incidents',
+        ];
+        for (const ep of coreEndpoints) {
+          const rFm = await request(testApp).get(ep).set('Authorization', `Bearer ${fmLogin.body.token}`);
+          expect(rFm.status).toBeLessThan(500);
+          const rHws = await request(testApp).get(ep).set('Authorization', `Bearer ${hwsLogin.body.token}`);
+          expect(rHws.status).toBeLessThan(500);
+        }
 
         // 5. Frontend hooks & zero-emoji / zero-green-hex invariants
         const fs = await import('fs');
@@ -5827,6 +5860,7 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         expect(appTsx).toContain('GalaxyFleetNative');
         expect(appTsx).toContain('id="btn-download-android-apk"');
         expect(appTsx).toContain('id="btn-test-native-alarm"');
+        expect(appTsx).toContain('id="btn-check-native-update"');
         expect(appTsx.match(/[\u2600-\u26FF\u{1F300}-\u{1FAFF}]/gu) || []).toHaveLength(0);
         expect(appTsx.match(/#(10b981|059669|22c55e|16a34a|4ade80|34d399|047857|15803d)/gi) || []).toHaveLength(0);
       }, 30000);

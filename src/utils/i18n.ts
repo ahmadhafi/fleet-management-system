@@ -1660,6 +1660,7 @@ export const TRANSLATION_ITEMS: TranslationItem[] = [
   { en: 'Android APK (Background GPS & Loud Pop-Up)', id: 'Aplikasi Android APK (GPS Layar Mati & Alarm Pop-Up)', ko: 'Android APK (화면 꺼짐 GPS 및 대형 팝업 알림)' },
   { en: 'Keeps Driver GPS active even with screen off and rings loud pop-up alerts for all users.', id: 'Menjaga GPS Driver tetap menyala walau layar HP mati & membunyikan notifikasi pop-up nyaring.', ko: '화면이 꺼져도 기사 GPS를 유지하고 모든 사용자에게 강력한 팝업 알림을 울립니다.' },
   { en: 'Test Pop-Up & Loud Alarm (3s)', id: 'Tes Pop-Up & Alarm Nyaring (3 dtk)', ko: '팝업 및 대형 알람 테스트 (3초 후)' },
+  { en: 'Check App Update', id: 'Cek Update Aplikasi', ko: '앱 업데이트 확인' },
   { en: 'Lock your phone screen within 3 seconds to preview the full-screen alarm.', id: 'Kunci layar HP dalam 3 detik untuk melihat pratinjau alarm layar penuh.', ko: '전체 화면 알람을 미리 보려면 3초 이내에 화면을 잠그세요.' },
   { en: 'Battery Optimization Settings', id: 'Pengaturan Baterai Latar Belakang', ko: '백그라운드 배터리 설정' },
   { en: 'Native Android APK Connected', id: 'Aplikasi Android (APK) Aktif', ko: 'Android APK 연결됨' },

@@ -16,8 +16,8 @@ import android.os.PowerManager;
 import androidx.core.app.NotificationCompat;
 
 public final class NotificationHelper {
-    public static final String CHANNEL_URGENT = "galaxyfleet_urgent_v2";
-    public static final String CHANNEL_GENERAL = "galaxyfleet_general_v2";
+    public static final String CHANNEL_URGENT = "galaxyfleet_urgent_v3";
+    public static final String CHANNEL_GENERAL = "galaxyfleet_general_v3";
     public static final String CHANNEL_SERVICE = "galaxyfleet_service_v2";
 
     private NotificationHelper() {}
@@ -27,13 +27,11 @@ public final class NotificationHelper {
         NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm == null) return;
 
-        AudioAttributes alarmAttrs = new AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ALARM)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build();
-
-        Uri urgentSoundUri = Uri.parse(ContentResolver.SCHEME_ANDROID_RESOURCE + "://" + ctx.getPackageName() + "/" + R.raw.fleet_urgent_alarm);
-        Uri generalSoundUri = Uri.parse(ContentResolver.SCHEME_ANDROID_RESOURCE + "://" + ctx.getPackageName() + "/" + R.raw.fleet_notify_loud);
+        // Clean up legacy v2 channels so old cached OS channel sounds never double-play
+        try {
+            nm.deleteNotificationChannel("galaxyfleet_urgent_v2");
+            nm.deleteNotificationChannel("galaxyfleet_general_v2");
+        } catch (Throwable ignored) {}
 
         NotificationChannel urgentCh = new NotificationChannel(
                 CHANNEL_URGENT,
@@ -47,7 +45,8 @@ public final class NotificationHelper {
         urgentCh.setVibrationPattern(new long[]{0, 450, 220, 450, 220, 650});
         urgentCh.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
         urgentCh.setBypassDnd(true);
-        urgentCh.setSound(urgentSoundUri, alarmAttrs);
+        // Audio is played by AlarmSoundPlayer from remotely-synced WAVs (no double-play, OTA updatable)
+        urgentCh.setSound(null, null);
         nm.createNotificationChannel(urgentCh);
 
         NotificationChannel generalCh = new NotificationChannel(
@@ -61,7 +60,7 @@ public final class NotificationHelper {
         generalCh.enableVibration(true);
         generalCh.setVibrationPattern(new long[]{0, 280, 140, 320});
         generalCh.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
-        generalCh.setSound(generalSoundUri, alarmAttrs);
+        generalCh.setSound(null, null);
         nm.createNotificationChannel(generalCh);
 
         NotificationChannel serviceCh = new NotificationChannel(
