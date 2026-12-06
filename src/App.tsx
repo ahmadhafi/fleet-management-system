@@ -11714,9 +11714,9 @@ export function App() {
         const hasCoords = Boolean(targetCoords && Number.isFinite(targetCoords.lat) && Number.isFinite(targetCoords.lon));
         const encAddr = encodeURIComponent(targetLabel);
         const latLonStr = hasCoords ? `${targetCoords!.lat},${targetCoords!.lon}` : '';
-        // For Pickup: bare street names (no comma/city) are ambiguous across Indonesia, so prefer exact resolved coordinates when available
-        const isBareStreet = !targetLabel.includes(',');
-        const useCoordsForGoogle = hasCoords && (isPickupMode && isBareStreet ? true : !targetLabel);
+        // Always prefer exact resolved/pinned GPS coordinates when available so Google Maps & Apple Maps
+        // navigate to the exact branch/pin shown on GalaxyFleet (e.g. ShinHeung Lippo vs ShinHeung Jurong)
+        const useCoordsForGoogle = hasCoords;
 
         const navApps = [
           {
