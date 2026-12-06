@@ -5876,6 +5876,13 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         expect(tripReq.status).toBe(201);
         const gatedTripId = tripReq.body.tripId;
 
+        // Stage 0: Head of WS MUST NOT be able to reject (or approve) before Fleet Manager approves Stage 1
+        const hwsPrematureReject = await request(testApp)
+          .post(`/api/trips/${gatedTripId}/decision`)
+          .set('Authorization', `Bearer ${hwsLogin.body.token}`)
+          .send({ decision: 'REJECTED', reason: 'Premature HWS reject before FM' });
+        expect(hwsPrematureReject.status).toBe(400);
+
         // Stage 1: FM approves -> still PENDING_APPROVAL awaiting HWS -> Driver must NOT see it yet
         const fmStage1 = await request(testApp)
           .post(`/api/trips/${gatedTripId}/decision`)

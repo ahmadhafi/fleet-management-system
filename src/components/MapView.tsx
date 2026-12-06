@@ -640,7 +640,7 @@ export const MapView: React.FC<MapViewProps> = ({
     // Pause auto-follow briefly if driver manually dragged the map to inspect another area
     if (Date.now() - lastManualDragMsRef.current < 10_000) return;
 
-    // Ignore minor GPS jitter (< 15m) so the map camera stays rock-steady
+    // Ignore GPS drift (< 45m) so a parked or slow car NEVER shakes the map camera
     if (lastFollowedCoordsRef.current) {
       const movedMeters = haversineKm(
         lastFollowedCoordsRef.current.lat,
@@ -648,41 +648,45 @@ export const MapView: React.FC<MapViewProps> = ({
         myCoords.lat,
         myCoords.lon
       ) * 1000;
-      if (movedMeters < 15) return;
+      if (movedMeters < 45) return;
     }
 
     const size = map.getSize();
     const pt = map.latLngToContainerPoint([myCoords.lat, myCoords.lon]);
-    const marginX = size.x * 0.22;
-    const marginTop = size.y * 0.22;
+    const marginX = size.x * 0.2;
+    const marginTop = size.y * 0.2;
     const marginBottom = size.y * 0.24;
     const nearOrPastEdge =
       size.x > 0 &&
       size.y > 0 &&
       (pt.x < marginX || pt.x > size.x - marginX || pt.y < marginTop || pt.y > size.y - marginBottom);
 
-    const curZoom = map.getZoom();
+    // Only re-center when the car actually approaches the edge of the screen (keeps map rock-steady while parked/driving inside view)
     if (nearOrPastEdge) {
       lastFollowedCoordsRef.current = { lat: myCoords.lat, lon: myCoords.lon };
+      const curZoom = map.getZoom();
       const targetZoom = curZoom >= 15 ? 14 : curZoom;
       map.setView([myCoords.lat, myCoords.lon], targetZoom, { animate: true, duration: 0.75 });
-    } else if (driverTripInProgress) {
-      lastFollowedCoordsRef.current = { lat: myCoords.lat, lon: myCoords.lon };
-      const targetZoom = curZoom > 15 ? 14 : curZoom;
-      if (targetZoom !== curZoom) {
-        map.setView([myCoords.lat, myCoords.lon], targetZoom, { animate: true, duration: 0.65 });
-      } else {
-        map.panTo([myCoords.lat, myCoords.lon], { animate: true, duration: 0.65 });
-      }
     }
   }, [myCoords, locateTrigger, userPins, currentUserId, fleetPositions, showRoute, driverMapMode, followDriver, driverTripInProgress]);
 
-  // Smoothly follow assigned driver's live GPS for passengers during IN_TRIP
+  // Smoothly follow assigned driver's live GPS for passengers during IN_TRIP (with 45m deadband to avoid jitter)
   useEffect(() => {
     const map = mapInstanceRef.current;
-    if (!map || !driverActive || !driverCoords || !Number.isFinite(driverCoords.lat) || !Number.isFinite(driverCoords.lon)) return;
+    if (!map || driverMapMode || !driverActive || !driverCoords || !Number.isFinite(driverCoords.lat) || !Number.isFinite(driverCoords.lon)) return;
+    if (Date.now() - lastManualDragMsRef.current < 10_000) return;
+    if (lastFollowedCoordsRef.current) {
+      const movedMeters = haversineKm(
+        lastFollowedCoordsRef.current.lat,
+        lastFollowedCoordsRef.current.lon,
+        driverCoords.lat,
+        driverCoords.lon
+      ) * 1000;
+      if (movedMeters < 45) return;
+    }
+    lastFollowedCoordsRef.current = { lat: driverCoords.lat, lon: driverCoords.lon };
     map.panTo([driverCoords.lat, driverCoords.lon], { animate: true, duration: 0.65 });
-  }, [driverActive, driverCoords?.lat, driverCoords?.lon]);
+  }, [driverMapMode, driverActive, driverCoords?.lat, driverCoords?.lon]);
 
   // Handle Pin-on-Map Drag, Tap-to-Pin & Reverse Geocoding
   useEffect(() => {
@@ -1323,16 +1327,10 @@ export const MapView: React.FC<MapViewProps> = ({
         }
       };
 
-      const routeFitKey = `${effOrigin[0].toFixed(4)},${effOrigin[1].toFixed(4)}|${effDest[0].toFixed(4)},${effDest[1].toFixed(4)}|${hasFullGeometry ? 'road' : 'est'}`;
+      const routeFitKey = `${effOrigin[0].toFixed(3)},${effOrigin[1].toFixed(3)}|${effDest[0].toFixed(3)},${effDest[1].toFixed(3)}`;
       if (routeFitKey !== lastFittedRouteKeyRef.current) {
         lastFittedRouteKeyRef.current = routeFitKey;
         fitGojekRouteCamera(true);
-        const settleTimer = window.setTimeout(() => {
-          fitGojekRouteCamera(false);
-        }, 320);
-        return () => {
-          window.clearTimeout(settleTimer);
-        };
       }
       return;
     } else if (driverActive && driverCoords && Number.isFinite(driverCoords.lat) && Number.isFinite(driverCoords.lon) && !pinMode) {

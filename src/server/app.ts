@@ -4591,6 +4591,15 @@ export function createApp() {
       return;
     }
 
+    // Strict Approval Hierarchy: Head of WS CANNOT approve or reject before Fleet Operation PIC (FM) has reviewed/approved Stage 1
+    if (user.role === 'HWS' && !picApprovedPrior) {
+      recordAudit(db, user, 'PRE_PIC_HWS_DECISION_REFUSED', 'TRIP_REQUEST', tripId, { status: trip.status, pic_approved: false }, { attempted_decision: decision });
+      res.status(400).json({
+        error: 'Approval Hierarchy: Fleet Operation PIC must consent first before Head Of WS Part can approve or reject this request.',
+      });
+      return;
+    }
+
     if (decision === 'REJECTED' && (!reason || !String(reason).trim())) {
       res.status(400).json({ error: 'A rejection reason is mandatory when rejecting a trip request (REQ-05)' });
       return;

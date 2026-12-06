@@ -2255,20 +2255,28 @@ export function App() {
     ): Promise<{ lat: number; lon: number } | null> => {
       const cleaned = cleanPlaceQuery(queryStr);
       if (!cleaned || cleaned.length < 2) return null;
+      const qLow = cleaned.toLowerCase();
+      if (qLow.includes('shinheung') || qLow.includes('shin heung')) {
+        const isPlant2 = qLow.includes('jurong') || qLow.includes('jababeka') || /\b(ii|2)\b/.test(qLow);
+        const poi = QUICK_CORPORATE_POIS.find((p) =>
+          isPlant2 ? p.tag === 'Jurong' : p.tag === 'Lippo'
+        );
+        if (poi) return { lat: poi.lat, lon: poi.lon };
+      }
+      const exactCorporate = QUICK_CORPORATE_POIS.find(
+        (p) => qLow.includes(p.name.toLowerCase()) || qLow.includes(p.label.toLowerCase())
+      );
+      if (exactCorporate) return { lat: exactCorporate.lat, lon: exactCorporate.lon };
+      if (qLow.includes('samsung') && (qLow.includes('sein') || qLow.includes('cikarang') || qLow.includes('factory') || qLow.includes('jababeka'))) {
+        return { lat: SAMSUNG_JABABEKA_FACILITY.lat, lon: SAMSUNG_JABABEKA_FACILITY.lon };
+      }
       const nearQs =
         bias && Number.isFinite(bias.lat) && Number.isFinite(bias.lon)
           ? `&nearLat=${encodeURIComponent(bias.lat)}&nearLon=${encodeURIComponent(bias.lon)}`
           : '';
       const gServer = await apiRequest(`/api/geocode/search?q=${encodeURIComponent(cleaned)}${nearQs}`).catch(() => null);
       if (Array.isArray(gServer?.results) && gServer.results.length > 0) {
-        if (bias && Number.isFinite(bias.lat) && Number.isFinite(bias.lon)) {
-          const sorted = [...gServer.results].sort((a: any, b: any) => {
-            const da = Math.hypot(Number(a.lat) - bias.lat, Number(a.lon) - bias.lon);
-            const db = Math.hypot(Number(b.lat) - bias.lat, Number(b.lon) - bias.lon);
-            return da - db;
-          });
-          return { lat: Number(sorted[0].lat), lon: Number(sorted[0].lon) };
-        }
+        // Trust server's top relevance-ranked match (never override exact name match like ShinHeung I Lippo with a closer unrelated branch)
         return { lat: Number(gServer.results[0].lat), lon: Number(gServer.results[0].lon) };
       }
       const locParam =
@@ -2408,7 +2416,8 @@ export function App() {
       cancelled = true;
     };
   }, [
-    user,
+    user?.id,
+    user?.role,
     activeDriverDispatch?.trip_request_id,
     activeDriverDispatch?.origin,
     activeDriverDispatch?.destination,
@@ -6401,6 +6410,7 @@ export function App() {
                       type="button"
                       className="gf-btn gf-btn-outline-danger"
                       style={{ flex: 1 }}
+                      disabled={user.role === 'HWS' && dispatchModalTrip.requires_dual_approval && !dispatchModalTrip.pic_approved}
                       onClick={() => handleAdminTripDecision('REJECTED')}
                     >
                       {t('Reject')}
@@ -11710,9 +11720,27 @@ export function App() {
         const isPickupMode = navAppModalTarget.targetMode === 'PICKUP' && Boolean(navAppModalTarget.origin);
         const rawTargetLabel = isPickupMode ? String(navAppModalTarget.origin || '') : String(navAppModalTarget.destination || '');
         const targetLabel = cleanNavLabel(rawTargetLabel) || rawTargetLabel;
-        const targetCoords = isPickupMode
+        const rawTargetCoords = isPickupMode
           ? navAppModalTarget.originCoords || (Number(activeDriverDispatch?.trip_request_id) === Number(navAppModalTarget.tripId) ? driverOriginCoords : null)
           : navAppModalTarget.destCoords || (Number(activeDriverDispatch?.trip_request_id) === Number(navAppModalTarget.tripId) ? driverDestCoords : null);
+        // Canonical corporate plant disambiguation so ShinHeung I (Lippo) & ShinHeung II (Jurong) never get swapped
+        const lblLow = rawTargetLabel.toLowerCase();
+        const canonicalPoiCoords = (() => {
+          if (lblLow.includes('shinheung') || lblLow.includes('shin heung')) {
+            const isPlant2 = lblLow.includes('jurong') || lblLow.includes('jababeka') || /\b(ii|2)\b/.test(lblLow);
+            const poi = QUICK_CORPORATE_POIS.find((p) => (isPlant2 ? p.tag === 'Jurong' : p.tag === 'Lippo'));
+            return poi ? { lat: poi.lat, lon: poi.lon } : null;
+          }
+          if (lblLow.includes('daehwa') || lblLow.includes('dae hwa')) {
+            const poi = QUICK_CORPORATE_POIS.find((p) => p.tag === 'DaeHwa');
+            return poi ? { lat: poi.lat, lon: poi.lon } : null;
+          }
+          if (lblLow.includes('samsung') && (lblLow.includes('sein') || lblLow.includes('cikarang') || lblLow.includes('factory') || lblLow.includes('jababeka'))) {
+            return { lat: SAMSUNG_JABABEKA_FACILITY.lat, lon: SAMSUNG_JABABEKA_FACILITY.lon };
+          }
+          return null;
+        })();
+        const targetCoords = canonicalPoiCoords || rawTargetCoords;
         const hasCoords = Boolean(targetCoords && Number.isFinite(targetCoords.lat) && Number.isFinite(targetCoords.lon));
         const encAddr = encodeURIComponent(targetLabel);
         const latLonStr = hasCoords ? `${targetCoords!.lat},${targetCoords!.lon}` : '';
