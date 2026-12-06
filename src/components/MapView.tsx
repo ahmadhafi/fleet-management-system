@@ -316,6 +316,8 @@ export const MapView: React.FC<MapViewProps> = ({
   const markerMapRef = useRef<Map<number, L.Marker>>(new Map());
   const prevVehicleCoordsRef = useRef<Map<string, [number, number]>>(new Map());
   const vehicleHeadingRef = useRef<Map<string, number>>(new Map());
+  const lastFittedRouteKeyRef = useRef<string>('');
+  const lastFollowedCoordsRef = useRef<{ lat: number; lon: number } | null>(null);
   const computeLiveHeading = (
     key: string,
     lat: number,
@@ -632,8 +634,22 @@ export const MapView: React.FC<MapViewProps> = ({
     const shouldFollow = driverMapMode || followDriver || driverTripInProgress;
     if (!shouldFollow) return;
 
+    // When driver is inspecting an assigned route before starting the trip, keep the fitted route steady instead of pulling back to myCoords
+    if (driverMapMode && showRoute && !driverTripInProgress) return;
+
     // Pause auto-follow briefly if driver manually dragged the map to inspect another area
     if (Date.now() - lastManualDragMsRef.current < 10_000) return;
+
+    // Ignore minor GPS jitter (< 15m) so the map camera stays rock-steady
+    if (lastFollowedCoordsRef.current) {
+      const movedMeters = haversineKm(
+        lastFollowedCoordsRef.current.lat,
+        lastFollowedCoordsRef.current.lon,
+        myCoords.lat,
+        myCoords.lon
+      ) * 1000;
+      if (movedMeters < 15) return;
+    }
 
     const size = map.getSize();
     const pt = map.latLngToContainerPoint([myCoords.lat, myCoords.lon]);
@@ -647,11 +663,11 @@ export const MapView: React.FC<MapViewProps> = ({
 
     const curZoom = map.getZoom();
     if (nearOrPastEdge) {
-      // Driver reached/crossed viewport edge: smoothly re-center and slightly zoom out (e.g. 15/16 -> 14)
-      // so the driver can clearly see the road & direction ahead
+      lastFollowedCoordsRef.current = { lat: myCoords.lat, lon: myCoords.lon };
       const targetZoom = curZoom >= 15 ? 14 : curZoom;
       map.setView([myCoords.lat, myCoords.lon], targetZoom, { animate: true, duration: 0.75 });
     } else if (driverTripInProgress) {
+      lastFollowedCoordsRef.current = { lat: myCoords.lat, lon: myCoords.lon };
       const targetZoom = curZoom > 15 ? 14 : curZoom;
       if (targetZoom !== curZoom) {
         map.setView([myCoords.lat, myCoords.lon], targetZoom, { animate: true, duration: 0.65 });
@@ -1307,27 +1323,18 @@ export const MapView: React.FC<MapViewProps> = ({
         }
       };
 
-      fitGojekRouteCamera(true);
-      const settleTimer1 = window.setTimeout(() => {
+      const routeFitKey = `${effOrigin[0].toFixed(4)},${effOrigin[1].toFixed(4)}|${effDest[0].toFixed(4)},${effDest[1].toFixed(4)}|${hasFullGeometry ? 'road' : 'est'}`;
+      if (routeFitKey !== lastFittedRouteKeyRef.current) {
+        lastFittedRouteKeyRef.current = routeFitKey;
         fitGojekRouteCamera(true);
-      }, 280);
-      const settleTimer2 = window.setTimeout(() => {
-        fitGojekRouteCamera(true);
-      }, 540);
-
-      let resizeObs: ResizeObserver | null = null;
-      if (typeof ResizeObserver !== 'undefined' && mapContainerRef.current) {
-        resizeObs = new ResizeObserver(() => {
+        const settleTimer = window.setTimeout(() => {
           fitGojekRouteCamera(false);
-        });
-        resizeObs.observe(mapContainerRef.current);
+        }, 320);
+        return () => {
+          window.clearTimeout(settleTimer);
+        };
       }
-
-      return () => {
-        window.clearTimeout(settleTimer1);
-        window.clearTimeout(settleTimer2);
-        if (resizeObs) resizeObs.disconnect();
-      };
+      return;
     } else if (driverActive && driverCoords && Number.isFinite(driverCoords.lat) && Number.isFinite(driverCoords.lon) && !pinMode) {
       const liveCarPoint: [number, number] = [driverCoords.lat, driverCoords.lon];
       L.polyline([liveCarPoint, effOrigin], {
@@ -1367,12 +1374,19 @@ export const MapView: React.FC<MapViewProps> = ({
       });
       L.marker(liveCarPoint, { icon: drvIcon, zIndexOffset: 700 }).addTo(group);
 
-      const bounds = L.latLngBounds([effOrigin, liveCarPoint]);
-      if (bounds.isValid()) {
-        map.fitBounds(bounds, { padding: [72, 72], maxZoom: 16, animate: true });
+      const approachKey = `approach|${effOrigin[0].toFixed(4)},${effOrigin[1].toFixed(4)}`;
+      if (lastFittedRouteKeyRef.current !== approachKey) {
+        lastFittedRouteKeyRef.current = approachKey;
+        const bounds = L.latLngBounds([effOrigin, liveCarPoint]);
+        if (bounds.isValid()) {
+          map.fitBounds(bounds, { padding: [72, 72], maxZoom: 16, animate: true });
+        }
       }
-    } else if (Boolean(origin && origin.trim()) && !pinMode) {
-      map.setView(effOrigin, 15, { animate: false });
+    } else {
+      lastFittedRouteKeyRef.current = '';
+      if (Boolean(origin && origin.trim()) && !pinMode && !driverMapMode) {
+        map.setView(effOrigin, 15, { animate: false });
+      }
     }
   }, [effOrigin, effDest, routeGeometry, metrics.etaText, metrics.durationMin, metrics.distanceKm, showRoute, pinMode, driverActive, origin, destination, driverCoords, driverName, driverToPickupEta, activeVehicleModel, driverMapMode]);
 

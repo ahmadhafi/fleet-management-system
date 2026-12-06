@@ -1555,6 +1555,7 @@ Action Required: Fresh Stage 1 (Fleet Operation PIC) & Stage 2 (Head of WS) appr
       LEFT JOIN users u ON u.id = tr.requester_id
       LEFT JOIN departments d ON d.id = tr.department_id
       WHERE a.is_current = 1
+      AND (a.trip_request_id IS NULL OR tr.status IN ('APPROVED', 'IN_PROGRESS', 'COMPLETED'))
       ${B?"AND a.driver_profile_id = ?":""}
       ORDER BY a.effective_start DESC
     `,p=(B?E.prepare(s).all(B):E.prepare(s).all()).map(m=>({...m,stops:m.trip_request_id?cA(E,Number(m.trip_request_id)):[]}));a.json({dispatches:p})});let M={name:"Samsung Electronics Indonesia Factory (SEIN-P)",address:"Jl. Jababeka Raya Blok F. 29 No.31, Harja Mekar, Kec. Cikarang Utara, Kabupaten Bekasi, Jawa Barat 17530",lat:-6.288812,lon:107.134738,geofenceRadiusMeters:500},b=500,x=Q=>Q>=1e3?`${(Q/1e3).toFixed(1)} km`:`${Q} m`,P=(Q,a,E,t)=>{let B=d=>d*Math.PI/180,u=B(E-Q),p=B(t-a),m=Math.sin(u/2)*Math.sin(u/2)+Math.cos(B(Q))*Math.cos(B(E))*Math.sin(p/2)*Math.sin(p/2);return Math.round(6371e3*2*Math.atan2(Math.sqrt(m),Math.sqrt(1-m)))},z=(Q,a,E)=>{let t=(a.role==="ADM"||a.role==="FM")&&E?E:a.driver_profile_id??null;return(t?Q.prepare("SELECT * FROM driver_profiles WHERE id = ?").get(t):Q.prepare("SELECT * FROM driver_profiles WHERE user_id = ?").get(a.id))||null},J=(Q,a,E)=>{if(E){let s=Q.prepare("SELECT * FROM vehicles WHERE id = ?").get(E);if(s)return s}let t=Q.prepare("SELECT * FROM vehicles WHERE default_driver_id = ? ORDER BY id ASC LIMIT 1").get(a);if(t)return t;let B=Q.prepare(`SELECT v.* FROM assignments a JOIN vehicles v ON v.id = a.vehicle_id

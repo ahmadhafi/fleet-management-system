@@ -7036,6 +7036,7 @@ export function createApp() {
       LEFT JOIN users u ON u.id = tr.requester_id
       LEFT JOIN departments d ON d.id = tr.department_id
       WHERE a.is_current = 1
+      AND (a.trip_request_id IS NULL OR tr.status IN ('APPROVED', 'IN_PROGRESS', 'COMPLETED'))
       ${filterDriverProfileId ? 'AND a.driver_profile_id = ?' : ''}
       ORDER BY a.effective_start DESC
     `;

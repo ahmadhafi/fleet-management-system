@@ -1995,15 +1995,17 @@ export function App() {
   // Active dispatch selected for the Driver map route & live tracking (auto-prioritizes IN_PROGRESS trip)
   const activeDriverDispatch = useMemo(() => {
     if (!user || user.role !== 'DRV' || dispatches.length === 0) return null;
+    const isActionableStatus = (d: any) =>
+      !d.trip_request_id || d.trip_status === 'APPROVED' || d.trip_status === 'IN_PROGRESS';
     if (driverSelectedTripId != null) {
       const explicit = dispatches.find(
-        (d) => Number(d.trip_request_id) === Number(driverSelectedTripId) && d.trip_status !== 'COMPLETED' && d.trip_status !== 'CANCELLED'
+        (d) => Number(d.trip_request_id) === Number(driverSelectedTripId) && isActionableStatus(d)
       );
       if (explicit) return explicit;
     }
     const inProg = dispatches.find((d) => d.trip_status === 'IN_PROGRESS');
     if (inProg) return inProg;
-    return dispatches.find((d) => d.trip_status !== 'COMPLETED' && d.trip_status !== 'CANCELLED' && d.trip_status !== 'REJECTED') || null;
+    return dispatches.find((d) => isActionableStatus(d)) || null;
   }, [user, dispatches, driverSelectedTripId]);
 
   const driverTripInProgress = Boolean(activeDriverDispatch && activeDriverDispatch.trip_status === 'IN_PROGRESS');

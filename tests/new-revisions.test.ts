@@ -5853,6 +5853,57 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
           expect(rHws.status).toBeLessThan(500);
         }
 
+        // 4c. Regression: Driver must NOT see a trip in /api/driver/dispatches after FM Stage-1 approval; ONLY after Head of WS Stage-2 approval
+        const empLogin = await request(testApp).post('/api/auth/login').send({ group_username: 'emp_alex', password: 'Emp@123' });
+        const startIso = new Date(Date.now() + 4 * 3600_000).toISOString();
+        const endIso = new Date(Date.now() + 6 * 3600_000).toISOString();
+        const tripReq = await request(testApp)
+          .post('/api/trips')
+          .set('Authorization', `Bearer ${empLogin.body.token}`)
+          .send({
+            vehicle_id: 1,
+            purpose: 'Vendor Visit ShinHeung Lippo',
+            origin: 'Samsung Electronics Indonesia (SEIN-P)',
+            destination: 'PT ShinHeung Indonesia I (Lippo Cikarang)',
+            origin_lat: -6.288812,
+            origin_lon: 107.134738,
+            dest_lat: -6.3455,
+            dest_lon: 107.1475,
+            start_time: startIso,
+            end_time: endIso,
+            passenger_count: 1,
+          });
+        expect(tripReq.status).toBe(201);
+        const gatedTripId = tripReq.body.tripId;
+
+        // Stage 1: FM approves -> still PENDING_APPROVAL awaiting HWS -> Driver must NOT see it yet
+        const fmStage1 = await request(testApp)
+          .post(`/api/trips/${gatedTripId}/decision`)
+          .set('Authorization', `Bearer ${fmLogin.body.token}`)
+          .send({ decision: 'APPROVED', vehicle_id: 1, driver_profile_id: 1, reason: 'FM Stage 1 OK' });
+        expect(fmStage1.status).toBe(200);
+        expect(fmStage1.body.status).toBe('PENDING_APPROVAL');
+
+        const drvBeforeHws = await request(testApp)
+          .get('/api/driver/dispatches')
+          .set('Authorization', `Bearer ${drvApkToken}`);
+        expect(drvBeforeHws.status).toBe(200);
+        expect(drvBeforeHws.body.dispatches.some((d: any) => Number(d.trip_request_id) === Number(gatedTripId))).toBe(false);
+
+        // Stage 2: Head of WS approves -> APPROVED -> Driver MUST receive it now
+        const hwsStage2 = await request(testApp)
+          .post(`/api/trips/${gatedTripId}/decision`)
+          .set('Authorization', `Bearer ${hwsLogin.body.token}`)
+          .send({ decision: 'APPROVED', reason: 'HWS Final Approved' });
+        expect(hwsStage2.status).toBe(200);
+        expect(hwsStage2.body.status).toBe('APPROVED');
+
+        const drvAfterHws = await request(testApp)
+          .get('/api/driver/dispatches')
+          .set('Authorization', `Bearer ${drvApkToken}`);
+        expect(drvAfterHws.status).toBe(200);
+        expect(drvAfterHws.body.dispatches.some((d: any) => Number(d.trip_request_id) === Number(gatedTripId))).toBe(true);
+
         // 5. Frontend hooks & zero-emoji / zero-green-hex invariants
         const fs = await import('fs');
         const path = await import('path');
