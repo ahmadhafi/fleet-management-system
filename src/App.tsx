@@ -472,6 +472,27 @@ export function playNotificationChime(): void {
   }
 }
 
+let continuousWebAlarmTimer: number | null = null;
+
+export function stopContinuousWebAlarm(): void {
+  if (continuousWebAlarmTimer !== null && typeof window !== 'undefined') {
+    window.clearInterval(continuousWebAlarmTimer);
+    continuousWebAlarmTimer = null;
+  }
+}
+
+export function startContinuousWebAlarm(): void {
+  if (typeof window === 'undefined' || window.GalaxyFleetNative) {
+    // Native Android APK handles continuous USAGE_ALARM audio in AlarmSoundPlayer
+    return;
+  }
+  stopContinuousWebAlarm();
+  playNotificationChime();
+  continuousWebAlarmTimer = window.setInterval(() => {
+    playNotificationChime();
+  }, 2200);
+}
+
 export function compressImageFileToDataUrl(file: File, maxDim = 1200, quality = 0.72): Promise<string> {
   return new Promise((resolve) => {
     const reader = new FileReader();
@@ -693,12 +714,117 @@ export function App() {
   const [pushSubscribed, setPushSubscribed] = useState<boolean>(false);
   const [showInstallGuideModal, setShowInstallGuideModal] = useState<boolean>(false);
   const [latestApkMeta, setLatestApkMeta] = useState<{ versionCode: number; versionName: string; downloadUrl: string }>({
-    versionCode: 6,
-    versionName: '1.5.0',
-    downloadUrl: '/api/app/download-apk?v=1.5.0&c=6',
+    versionCode: 7,
+    versionName: '1.6.0',
+    downloadUrl: '/api/app/download-apk?v=1.6.0&c=7',
   });
+  const [activeAlarmRinging, setActiveAlarmRinging] = useState<boolean>(false);
+  const [showAdminNotifTesterModal, setShowAdminNotifTesterModal] = useState<boolean>(false);
+  const [adminNotifCatalog, setAdminNotifCatalog] = useState<
+    Array<{
+      preset: string;
+      label: string;
+      category: string;
+      targetRole: string;
+      tier: string;
+      triggerType: string;
+      title: string;
+      body: string;
+    }>
+  >([]);
+  const [adminNotifCatalogLoading, setAdminNotifCatalogLoading] = useState<boolean>(false);
+  const [adminNotifDelaySec, setAdminNotifDelaySec] = useState<0 | 5>(0);
+  const [adminNotifFilter, setAdminNotifFilter] = useState<'ALL' | 'TIER_1' | 'TIER_2' | 'DRIVER' | 'EMPLOYEE' | 'ADMIN_OPS'>('ALL');
+  const [adminNotifPreview, setAdminNotifPreview] = useState<{
+    preset: string;
+    label: string;
+    targetRole: string;
+    tier: string;
+    triggerType: string;
+    title: string;
+    body: string;
+  } | null>(null);
+  const [adminNotifSendingPreset, setAdminNotifSendingPreset] = useState<string | null>(null);
+  const [adminNotifTestFeedback, setAdminNotifTestFeedback] = useState<{ type: 'info' | 'error'; text: string } | null>(null);
   const [notifications, setNotifications] = useState<any[]>([]);
   const [showNotificationPromptBanner, setShowNotificationPromptBanner] = useState<boolean>(false);
+
+  const handleSilenceActiveAlarm = useCallback(() => {
+    stopContinuousWebAlarm();
+    setActiveAlarmRinging(false);
+    try {
+      window.GalaxyFleetNative?.stopAlarm?.();
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    const onAppOpenedOrFocused = () => {
+      if (document.visibilityState === 'visible' && activeAlarmRinging) {
+        handleSilenceActiveAlarm();
+      }
+    };
+    window.addEventListener('focus', onAppOpenedOrFocused);
+    document.addEventListener('visibilitychange', onAppOpenedOrFocused);
+    return () => {
+      window.removeEventListener('focus', onAppOpenedOrFocused);
+      document.removeEventListener('visibilitychange', onAppOpenedOrFocused);
+    };
+  }, [activeAlarmRinging, handleSilenceActiveAlarm]);
+
+  const openAdminNotifTester = useCallback(async () => {
+    setShowAdminNotifTesterModal(true);
+    setAdminNotifTestFeedback(null);
+    if (adminNotifCatalog.length > 0) return;
+    setAdminNotifCatalogLoading(true);
+    try {
+      const res = await apiRequest('/api/admin/notifications/test-catalog');
+      const list = Array.isArray(res?.presets) ? res.presets : [];
+      setAdminNotifCatalog(list);
+      if (list.length > 0 && !adminNotifPreview) {
+        setAdminNotifPreview(list[0]);
+      }
+    } catch (err: any) {
+      setAdminNotifTestFeedback({ type: 'error', text: err?.message || 'Failed to load notification test catalog.' });
+    } finally {
+      setAdminNotifCatalogLoading(false);
+    }
+  }, [adminNotifCatalog.length, adminNotifPreview]);
+
+  const handleRunAdminNotifTest = useCallback(
+    async (item: {
+      preset: string;
+      label: string;
+      targetRole: string;
+      tier: string;
+      triggerType: string;
+      title: string;
+      body: string;
+    }) => {
+      setAdminNotifPreview(item);
+      setAdminNotifSendingPreset(item.preset);
+      setAdminNotifTestFeedback(null);
+      try {
+        const res = await apiRequest('/api/admin/notifications/test', {
+          method: 'POST',
+          body: JSON.stringify({
+            preset: item.preset,
+            delaySeconds: adminNotifDelaySec,
+          }),
+        });
+        setAdminNotifTestFeedback({
+          type: 'info',
+          text: res?.scheduled
+            ? `${item.label} scheduled in ${res.delaySeconds}s. Lock your phone or switch apps now.`
+            : `${item.label} dispatched now (${item.triggerType}).`,
+        });
+      } catch (err: any) {
+        setAdminNotifTestFeedback({ type: 'error', text: err?.message || 'Failed to dispatch test notification.' });
+      } finally {
+        setAdminNotifSendingPreset(null);
+      }
+    },
+    [adminNotifDelaySec]
+  );
 
   useEffect(() => {
     let active = true;
@@ -706,7 +832,7 @@ export function App() {
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!active || !data || !data.versionName) return;
-        const code = Number(data.versionCode || 6);
+        const code = Number(data.versionCode || 7);
         const name = String(data.versionName);
         setLatestApkMeta({
           versionCode: code,
@@ -1218,6 +1344,8 @@ export function App() {
     showPreBookingConfirmModal,
     showProfileModal,
     showSettingsModal,
+    showAdminNotifTesterModal,
+    activeAlarmRinging,
     dispatchModalTrip,
     summaryPicker,
   ]);
@@ -2690,9 +2818,13 @@ export function App() {
   const forceSessionSignOut = useCallback(
     (reasonMessage?: string) => {
       clearLastActivityMs();
+      stopContinuousWebAlarm();
+      setActiveAlarmRinging(false);
       setShowProfileModal(false);
       setShowSettingsModal(false);
+      setShowAdminNotifTesterModal(false);
       try {
+        window.GalaxyFleetNative?.stopAlarm?.();
         window.GalaxyFleetNative?.clearSession?.();
       } catch {
         // ignore
@@ -2710,8 +2842,11 @@ export function App() {
 
   const handleLogout = async () => {
     clearLastActivityMs();
+    stopContinuousWebAlarm();
+    setActiveAlarmRinging(false);
     setShowProfileModal(false);
     setShowSettingsModal(false);
+    setShowAdminNotifTesterModal(false);
     try {
       await apiRequest('/api/auth/logout', { method: 'POST' });
     } catch {
@@ -3231,7 +3366,12 @@ export function App() {
       const tag = isDepRem
         ? `departure-reminder-${relatedEntityId || 'trip'}`
         : `${triggerType || 'fleet'}-${notifId || relatedEntityId || Date.now()}`;
-      playNotificationChime();
+      if (isTier1) {
+        startContinuousWebAlarm();
+        setActiveAlarmRinging(true);
+      } else {
+        playNotificationChime();
+      }
       triggerSystemNotification(tTitle, {
         body: tBody,
         tag,
@@ -10936,6 +11076,19 @@ export function App() {
                     setProfileTab('PASSWORD');
                   }}
                 />
+                {user.role === 'ADM' && (
+                  <ListRow
+                    icon={<Bell size={18} style={{ color: 'var(--color-samsung-blue)' }} />}
+                    title={t('Notification Test Center (Admin)')}
+                    subtitle={t('Test all notification types, alarm ringing & content')}
+                    showChevron
+                    id="admin-open-notif-tester-settings-btn"
+                    onClick={() => {
+                      setShowSettingsModal(false);
+                      void openAdminNotifTester();
+                    }}
+                  />
+                )}
                 {!(typeof window !== 'undefined' && window.GalaxyFleetNative) && (
                   <ListRow
                     icon={<Smartphone size={18} />}
@@ -10961,7 +11114,7 @@ export function App() {
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 700, fontSize: '13px', color: 'var(--color-text-primary)' }}>
                     <Smartphone size={16} style={{ color: 'var(--color-samsung-blue)' }} />
-                    <span>{t('Installed App')} • GalaxyFleet Android v1.5.0</span>
+                    <span>{t('Installed App')} • GalaxyFleet Android v1.6.0</span>
                   </div>
                   <div className="type-caption">
                     {t('Stay updated effortlessly with automatic background checks.')}
@@ -10978,6 +11131,282 @@ export function App() {
                 </a>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {activeAlarmRinging && user && (
+        <div
+          style={{
+            position: 'fixed',
+            top: '14px',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 10050,
+            maxWidth: '460px',
+            width: 'calc(100% - 24px)',
+          }}
+        >
+          <button
+            id="btn-silence-active-alarm"
+            type="button"
+            className="gf-btn pressable"
+            onClick={handleSilenceActiveAlarm}
+            style={{
+              width: '100%',
+              background: '#dc2626',
+              color: '#ffffff',
+              border: '2px solid #fecaca',
+              borderRadius: '14px',
+              padding: '12px 16px',
+              fontWeight: 800,
+              fontSize: '13.5px',
+              boxShadow: '0 10px 28px rgba(220, 38, 38, 0.45)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '8px',
+            }}
+          >
+            <Bell size={16} />
+            <span>{t('Alarm Ringing — Tap to Silence')}</span>
+          </button>
+        </div>
+      )}
+
+      {showAdminNotifTesterModal && user?.role === 'ADM' && (
+        <div
+          id="admin-notification-tester-modal"
+          className="gf-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('Notification Test Center (Admin)')}
+          style={{ zIndex: 10020, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px', background: 'rgba(0, 0, 0, 0.72)' }}
+          onClick={() => setShowAdminNotifTesterModal(false)}
+        >
+          <div
+            className="gf-modal-card"
+            style={{ maxWidth: '640px', width: '100%', maxHeight: '90vh', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '12px' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--color-border)', paddingBottom: '12px', gap: '10px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <div
+                  style={{
+                    width: '38px',
+                    height: '38px',
+                    borderRadius: '10px',
+                    background: 'var(--color-samsung-blue)',
+                    color: '#fff',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    flexShrink: 0,
+                  }}
+                >
+                  <Bell size={20} />
+                </div>
+                <div>
+                  <h2 className="type-title" style={{ margin: 0, fontSize: '17px' }}>{t('Notification Test Center (Admin)')}</h2>
+                  <p className="type-caption" style={{ margin: 0 }}>{t('Test all notification types, alarm ringing & content')}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="gf-btn gf-btn-secondary"
+                style={{ padding: '4px 10px', minHeight: '32px' }}
+                onClick={() => setShowAdminNotifTesterModal(false)}
+                aria-label="Close"
+              >
+                ✕
+              </button>
+            </div>
+
+            {/* Delay mode + Silence Alarm bar */}
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', padding: '10px 12px', borderRadius: '12px', background: 'var(--color-bg-subtle)' }}>
+              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className={`gf-btn gf-btn-sm pressable ${adminNotifDelaySec === 0 ? 'gf-btn-primary' : 'gf-btn-secondary'}`}
+                  style={{ minHeight: '32px', fontSize: '12px' }}
+                  onClick={() => setAdminNotifDelaySec(0)}
+                >
+                  {t('Immediate (0s)')}
+                </button>
+                <button
+                  type="button"
+                  className={`gf-btn gf-btn-sm pressable ${adminNotifDelaySec === 5 ? 'gf-btn-primary' : 'gf-btn-secondary'}`}
+                  style={{ minHeight: '32px', fontSize: '12px' }}
+                  onClick={() => setAdminNotifDelaySec(5)}
+                >
+                  {t('Lock Screen Test (5s)')}
+                </button>
+              </div>
+              <button
+                id="admin-notif-silence-btn"
+                type="button"
+                className="gf-btn gf-btn-sm pressable"
+                onClick={handleSilenceActiveAlarm}
+                style={{ minHeight: '32px', fontSize: '12px', background: '#fef2f2', color: '#dc2626', border: '1px solid #fecaca', fontWeight: 700 }}
+              >
+                {t('Silence Active Alarm')}
+              </button>
+            </div>
+
+            {adminNotifDelaySec === 5 && (
+              <div style={{ padding: '8px 12px', borderRadius: '8px', background: '#ebf5ff', border: '1px solid #93c5fd', color: '#005bb5', fontSize: '12px', fontWeight: 600 }}>
+                {t('Lock your phone screen or switch apps within 5 seconds to verify background / lock-screen delivery.')}
+              </div>
+            )}
+
+            {adminNotifTestFeedback && (
+              <div
+                style={{
+                  padding: '9px 12px',
+                  borderRadius: '8px',
+                  fontSize: '12.5px',
+                  fontWeight: 600,
+                  background: adminNotifTestFeedback.type === 'error' ? '#fef2f2' : '#ebf5ff',
+                  color: adminNotifTestFeedback.type === 'error' ? '#991b1b' : '#005bb5',
+                  border: `1px solid ${adminNotifTestFeedback.type === 'error' ? '#fecaca' : '#93c5fd'}`,
+                }}
+              >
+                {adminNotifTestFeedback.text}
+              </div>
+            )}
+
+            {/* Filter Chips */}
+            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+              {[
+                { key: 'ALL', label: t('All Types') },
+                { key: 'TIER_1', label: t('Continuous Alarm (Tier 1)') },
+                { key: 'TIER_2', label: t('Standard Banner (Tier 2)') },
+                { key: 'DRIVER', label: 'Driver' },
+                { key: 'EMPLOYEE', label: 'Employee' },
+                { key: 'ADMIN_OPS', label: 'FM / HWS / Admin' },
+              ].map((flt) => (
+                <Chip
+                  key={flt.key}
+                  active={adminNotifFilter === flt.key}
+                  onClick={() => setAdminNotifFilter(flt.key as any)}
+                >
+                  {flt.label}
+                </Chip>
+              ))}
+            </div>
+
+            {/* Content Preview Card */}
+            {adminNotifPreview && (
+              <div
+                id="admin-notif-content-preview"
+                style={{
+                  padding: '12px 14px',
+                  borderRadius: '12px',
+                  background: 'var(--color-bg-subtle)',
+                  border: '1.5px solid var(--color-samsung-blue)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '6px',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: '11px', fontWeight: 800, color: 'var(--color-samsung-blue)', textTransform: 'uppercase' }}>
+                    {t('Content Preview')} • {adminNotifPreview.triggerType}
+                  </span>
+                  <StatusBadge
+                    label={adminNotifPreview.tier === 'TIER_1_CONTINUOUS_ALARM' ? 'TIER 1 • CONTINUOUS ALARM' : 'TIER 2 • STANDARD BANNER'}
+                    tone={adminNotifPreview.tier === 'TIER_1_CONTINUOUS_ALARM' ? 'red' : 'blue'}
+                  />
+                </div>
+                <div style={{ fontWeight: 800, fontSize: '14px', color: 'var(--color-text-primary)' }}>
+                  {translateNotificationText(adminNotifPreview.title, lang)}
+                </div>
+                <pre
+                  style={{
+                    margin: 0,
+                    whiteSpace: 'pre-wrap',
+                    fontFamily: 'inherit',
+                    fontSize: '12.5px',
+                    lineHeight: 1.45,
+                    color: 'var(--color-text-secondary)',
+                  }}
+                >
+                  {translateNotificationText(adminNotifPreview.body, lang)}
+                </pre>
+              </div>
+            )}
+
+            {/* Catalog List */}
+            {adminNotifCatalogLoading ? (
+              <div className="type-caption" style={{ padding: '16px', textAlign: 'center' }}>{t('Loading...')}</div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                {adminNotifCatalog
+                  .filter((item) => {
+                    if (adminNotifFilter === 'ALL') return true;
+                    if (adminNotifFilter === 'TIER_1') return item.tier === 'TIER_1_CONTINUOUS_ALARM';
+                    if (adminNotifFilter === 'TIER_2') return item.tier === 'TIER_2_STANDARD_BANNER';
+                    return item.category === adminNotifFilter;
+                  })
+                  .map((item) => {
+                    const isTier1 = item.tier === 'TIER_1_CONTINUOUS_ALARM';
+                    const isSending = adminNotifSendingPreset === item.preset;
+                    return (
+                      <div
+                        key={item.preset}
+                        style={{
+                          padding: '10px 12px',
+                          borderRadius: '12px',
+                          background: 'var(--color-bg-subtle)',
+                          border: `1px solid ${isTier1 ? 'rgba(220, 38, 38, 0.35)' : 'var(--color-border)'}`,
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: '10px',
+                          flexWrap: 'wrap',
+                        }}
+                      >
+                        <div style={{ flex: '1 1 240px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                            <span style={{ fontWeight: 700, fontSize: '13px', color: 'var(--color-text-primary)' }}>
+                              {item.label}
+                            </span>
+                            <StatusBadge
+                              label={isTier1 ? 'Tier 1' : 'Tier 2'}
+                              tone={isTier1 ? 'red' : 'blue'}
+                            />
+                            <span className="type-caption" style={{ fontSize: '11px' }}>({item.targetRole})</span>
+                          </div>
+                          <div className="type-caption" style={{ fontSize: '11.5px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {item.title}
+                          </div>
+                        </div>
+                        <div style={{ display: 'flex', gap: '6px', flexShrink: 0 }}>
+                          <button
+                            type="button"
+                            className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                            style={{ minHeight: '32px', fontSize: '11.5px', padding: '0 10px' }}
+                            onClick={() => setAdminNotifPreview(item)}
+                          >
+                            {t('Preview Content')}
+                          </button>
+                          <button
+                            type="button"
+                            className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                            style={{ minHeight: '32px', fontSize: '11.5px', padding: '0 10px' }}
+                            disabled={isSending}
+                            onClick={() => {
+                              void handleRunAdminNotifTest(item);
+                            }}
+                          >
+                            {isSending ? '...' : t('Send Test')}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -15526,15 +15955,28 @@ export function App() {
                   ))}
                 </div>
                 {user?.role === 'ADM' && (
-                  <button
-                    type="button"
-                    className="gf-btn pressable"
-                    onClick={() => setShowResetModal(true)}
-                    style={{ background: '#fef2f2', color: '#dc2626', border: '1.5px solid #fecaca', fontWeight: 800, fontSize: '12px', minHeight: '34px', padding: '0 12px', display: 'flex', alignItems: 'center', gap: '6px' }}
-                    title="Reset test operational data to insert real data"
-                  >
-                    <Trash2 size={14} /> Reset Data / Production Setup
-                  </button>
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                    <button
+                      id="admin-open-notif-tester-btn"
+                      type="button"
+                      className="gf-btn gf-btn-secondary pressable"
+                      onClick={() => {
+                        void openAdminNotifTester();
+                      }}
+                      style={{ fontWeight: 800, fontSize: '12px', minHeight: '34px', padding: '0 12px', display: 'flex', alignItems: 'center', gap: '6px' }}
+                    >
+                      <Bell size={14} style={{ color: 'var(--color-samsung-blue)' }} /> {t('Test Notifications')}
+                    </button>
+                    <button
+                      type="button"
+                      className="gf-btn pressable"
+                      onClick={() => setShowResetModal(true)}
+                      style={{ background: '#fef2f2', color: '#dc2626', border: '1.5px solid #fecaca', fontWeight: 800, fontSize: '12px', minHeight: '34px', padding: '0 12px', display: 'flex', alignItems: 'center', gap: '6px' }}
+                      title="Reset test operational data to insert real data"
+                    >
+                      <Trash2 size={14} /> Reset Data / Production Setup
+                    </button>
+                  </div>
                 )}
               </div>
 
@@ -21311,7 +21753,7 @@ export function App() {
 
             {/* Clean Driver App Version Footer */}
             <div style={{ textAlign: 'center', padding: '8px 0', color: 'var(--color-text-secondary)', fontSize: '12px' }}>
-              GalaxyFleet Driver v1.5.0 (Corporate Edition) • Samsung Mobility
+              GalaxyFleet Driver v1.6.0 (Corporate Edition) • Samsung Mobility
             </div>
           </div>
         );

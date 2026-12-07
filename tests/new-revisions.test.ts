@@ -5822,18 +5822,18 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
 
         const verRes = await request(testApp).get('/api/app/version');
         expect(verRes.status).toBe(200);
-        expect(verRes.body.versionCode).toBe(6);
-        expect(verRes.body.versionName).toBe('1.5.0');
+        expect(verRes.body.versionCode).toBe(7);
+        expect(verRes.body.versionName).toBe('1.6.0');
         expect(verRes.body.soundVersion).toBeTruthy();
         expect(verRes.body.apkUrl).toBe('/GalaxyFleet.apk');
-        expect(verRes.body.downloadUrl).toBe('/api/app/download-apk?v=1.5.0&c=6');
+        expect(verRes.body.downloadUrl).toBe('/api/app/download-apk?v=1.6.0&c=7');
 
         const versionedApkDl = await request(testApp).get(verRes.body.downloadUrl);
         expect(versionedApkDl.status).toBe(200);
         expect(versionedApkDl.headers['content-type']).toContain('application/vnd.android.package-archive');
-        expect(versionedApkDl.headers['content-disposition']).toContain('GalaxyFleet-v1.5.0.apk');
+        expect(versionedApkDl.headers['content-disposition']).toContain('GalaxyFleet-v1.6.0.apk');
         expect(versionedApkDl.headers['cache-control']).toContain('no-store');
-        expect(versionedApkDl.headers['x-galaxyfleet-version']).toBe('1.5.0');
+        expect(versionedApkDl.headers['x-galaxyfleet-version']).toBe('1.6.0');
 
         const notifyWavRes = await request(testApp).get('/api/app/sound/notify.wav');
         expect(notifyWavRes.status).toBe(200);
@@ -6187,13 +6187,58 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         const drvPersistentRow = db.prepare('SELECT delivery_status FROM notifications WHERE id = ?').get(drvPersistentNotifId) as { delivery_status: string };
         expect(drvPersistentRow.delivery_status).toBe('PUSH_AND_IN_APP_SENT');
 
-        // 5. Frontend hooks, separate App Settings menu, removed APK test/update/battery buttons, Android native invariants, & hygiene invariants
+        // 4f. Admin-only Notification Test Center (all notification kinds, RBAC enforcement, & content verification)
+        const freshAdm = await request(testApp).post('/api/auth/login').send({ group_username: 'admin', password: 'Admin@123' });
+        expect(freshAdm.status).toBe(200);
+        const catRes = await request(testApp)
+          .get('/api/admin/notifications/test-catalog')
+          .set('Authorization', `Bearer ${freshAdm.body.token}`);
+        expect(catRes.status).toBe(200);
+        expect(Array.isArray(catRes.body.presets)).toBe(true);
+        expect(catRes.body.presets.length).toBeGreaterThanOrEqual(25);
+        expect(catRes.body.presets.some((p: any) => p.preset === 'DISPATCH_ORDER_ASSIGNED' && p.tier === 'TIER_1_CONTINUOUS_ALARM')).toBe(true);
+        expect(catRes.body.presets.some((p: any) => p.preset === 'DRIVER_10MIN_DEPARTURE_REMINDER' && p.tier === 'TIER_1_CONTINUOUS_ALARM')).toBe(true);
+        expect(catRes.body.presets.some((p: any) => p.preset === 'TRIP_10MIN_DEPARTURE_REMINDER' && p.tier === 'TIER_1_CONTINUOUS_ALARM')).toBe(true);
+        expect(catRes.body.presets.some((p: any) => p.preset === 'USER_REGISTRATION_PENDING' && p.tier === 'TIER_2_STANDARD_BANNER')).toBe(true);
+
+        // Non-ADM roles MUST be blocked with 403
+        for (const nonAdmTk of [freshFm.body.token, freshHws.body.token, apkLogin.body.token]) {
+          const deniedCat = await request(testApp).get('/api/admin/notifications/test-catalog').set('Authorization', `Bearer ${nonAdmTk}`);
+          expect(deniedCat.status).toBe(403);
+          const deniedSend = await request(testApp)
+            .post('/api/admin/notifications/test')
+            .set('Authorization', `Bearer ${nonAdmTk}`)
+            .send({ preset: 'DISPATCH_ORDER_ASSIGNED', delaySeconds: 0 });
+          expect(deniedSend.status).toBe(403);
+        }
+
+        // ADM can fire both Tier 1 & Tier 2 presets and verify exact content stored
+        for (const presetName of ['DISPATCH_ORDER_ASSIGNED', 'DRIVER_10MIN_DEPARTURE_REMINDER', 'TRIP_10MIN_DEPARTURE_REMINDER', 'USER_REGISTRATION_PENDING']) {
+          const sendRes = await request(testApp)
+            .post('/api/admin/notifications/test')
+            .set('Authorization', `Bearer ${freshAdm.body.token}`)
+            .send({ preset: presetName, delaySeconds: 0 });
+          expect(sendRes.status).toBe(201);
+          expect(sendRes.body.ok).toBe(true);
+          expect(sendRes.body.triggerType).toBe(presetName);
+          expect(sendRes.body.title).toBeTruthy();
+          expect(sendRes.body.body).toBeTruthy();
+          expect(sendRes.body.notification?.id).toBeTruthy();
+        }
+        const badPreset = await request(testApp)
+          .post('/api/admin/notifications/test')
+          .set('Authorization', `Bearer ${freshAdm.body.token}`)
+          .send({ preset: 'NON_EXISTENT_PRESET', delaySeconds: 0 });
+        expect(badPreset.status).toBe(400);
+
+        // 5. Frontend hooks, separate App Settings menu, Admin Notification Test Center, continuous alarm invariants, & hygiene invariants
         const fs = await import('fs');
         const path = await import('path');
         const appTsx = fs.readFileSync(path.resolve(__dirname, '../src/App.tsx'), 'utf-8');
         const fgsJava = fs.readFileSync(path.resolve(__dirname, '../android/app/src/main/java/com/galaxyfleet/app/FleetForegroundService.java'), 'utf-8');
         const notifHelperJava = fs.readFileSync(path.resolve(__dirname, '../android/app/src/main/java/com/galaxyfleet/app/NotificationHelper.java'), 'utf-8');
         const alarmSoundJava = fs.readFileSync(path.resolve(__dirname, '../android/app/src/main/java/com/galaxyfleet/app/AlarmSoundPlayer.java'), 'utf-8');
+        const mainActivityJava = fs.readFileSync(path.resolve(__dirname, '../android/app/src/main/java/com/galaxyfleet/app/MainActivity.java'), 'utf-8');
         const serverAppTs = fs.readFileSync(path.resolve(__dirname, '../src/server/app.ts'), 'utf-8');
 
         expect(appTsx).toContain('GalaxyFleetNative');
@@ -6202,6 +6247,10 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         expect(appTsx).toContain('id="app-settings-modal"');
         expect(appTsx).toContain('id="profile-open-settings-btn"');
         expect(appTsx).toContain('id="profile-modal-open-settings-btn"');
+        expect(appTsx).toContain('id="admin-notification-tester-modal"');
+        expect(appTsx).toContain('id="admin-open-notif-tester-btn"');
+        expect(appTsx).toContain('id="admin-open-notif-tester-settings-btn"');
+        expect(appTsx).toContain('id="btn-silence-active-alarm"');
         expect(appTsx).not.toContain('id="btn-test-native-alarm"');
         expect(appTsx).not.toContain('id="btn-check-native-update"');
         expect(appTsx).not.toContain('Battery Optimization Settings');
@@ -6213,7 +6262,11 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         expect(fgsJava).toContain('rem.optLong("trip_id", rem.optLong("tripId"');
         expect(fgsJava).not.toContain('return "rem:" + relatedEntityId;');
         expect(notifHelperJava).toContain('localizeTitle');
+        expect(notifHelperJava).toContain('AlarmSoundPlayer.startUrgentAlarm(ctx, true)');
+        expect(notifHelperJava).toContain('builder.setDeleteIntent(stopPi)');
         expect(alarmSoundJava).toContain('USAGE_NOTIFICATION');
+        expect(alarmSoundJava).not.toContain('25_000L');
+        expect(mainActivityJava).toContain('stopActiveAlarmAndOverlay()');
       }, 30000);
     });
   });

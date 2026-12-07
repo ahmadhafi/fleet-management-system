@@ -98,11 +98,20 @@ public class MainActivity extends AppCompatActivity {
             }
     );
 
+    private void stopActiveAlarmAndOverlay() {
+        AlarmSoundPlayer.stopAlarm(this);
+        try {
+            Intent closeOverlay = new Intent(IncomingAlertActivity.ACTION_CLOSE_ALERT);
+            closeOverlay.setPackage(getPackageName());
+            sendBroadcast(closeOverlay);
+        } catch (Throwable ignored) {}
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         NotificationHelper.ensureChannels(this);
-        AlarmSoundPlayer.stopAlarm(this);
+        stopActiveAlarmAndOverlay();
 
         buildLayout();
         configureWebView();
@@ -121,7 +130,7 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        AlarmSoundPlayer.stopAlarm(this);
+        stopActiveAlarmAndOverlay();
         if (intent != null && intent.getBooleanExtra("from_alert", false) && webView != null) {
             webView.evaluateJavascript("window.dispatchEvent(new Event('focus'));", null);
         }
@@ -130,7 +139,7 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
-        AlarmSoundPlayer.stopAlarm(this);
+        stopActiveAlarmAndOverlay();
         CookieManager.getInstance().flush();
     }
 
@@ -781,7 +790,7 @@ public class MainActivity extends AppCompatActivity {
 
         @JavascriptInterface
         public void stopAlarm() {
-            AlarmSoundPlayer.stopAlarm(MainActivity.this);
+            stopActiveAlarmAndOverlay();
         }
 
         @JavascriptInterface

@@ -189,6 +189,7 @@ public final class NotificationHelper {
 
         if (urgent) {
             builder.addAction(0, tr("Matikan Suara", "음소거", "Silence"), stopPi);
+            builder.setDeleteIntent(stopPi);
             builder.setFullScreenIntent(fullScreenPi, true);
         }
 
@@ -196,7 +197,7 @@ public final class NotificationHelper {
 
         boolean screenOffOrLocked = isScreenOffOrLocked(ctx);
         if (urgent) {
-            AlarmSoundPlayer.startUrgentAlarm(ctx, screenOffOrLocked || forceOverlay);
+            AlarmSoundPlayer.startUrgentAlarm(ctx, true);
             if (screenOffOrLocked || forceOverlay) {
                 try {
                     ctx.startActivity(fullScreenIntent);

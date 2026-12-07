@@ -44,17 +44,24 @@ public final class AlarmSoundPlayer {
         }
     }
 
-    public static void startUrgentAlarm(Context ctx, boolean loopAudio) {
+    private static volatile boolean urgentRinging = false;
+
+    public static boolean isUrgentRinging() {
+        return urgentRinging;
+    }
+
+    public static void startUrgentAlarm(Context ctx, boolean continuousLoop) {
         final Context appCtx = ctx.getApplicationContext();
         synchronized (LOCK) {
             stopInternal();
+            urgentRinging = continuousLoop;
 
             try {
                 PowerManager pm = (PowerManager) appCtx.getSystemService(Context.POWER_SERVICE);
                 if (pm != null) {
                     alertWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "GalaxyFleet::UrgentAlarmWake");
                     alertWakeLock.setReferenceCounted(false);
-                    alertWakeLock.acquire(30_000L);
+                    alertWakeLock.acquire(continuousLoop ? 15 * 60_000L : 30_000L);
                 }
             } catch (Throwable ignored) {}
 
@@ -65,10 +72,19 @@ public final class AlarmSoundPlayer {
                         .build();
                 MediaPlayer mp = createAlertPlayer(appCtx, "fleet_urgent_alarm.wav", R.raw.fleet_urgent_alarm, attrs);
                 if (mp != null) {
-                    mp.setLooping(loopAudio);
+                    mp.setLooping(continuousLoop);
                     mp.setVolume(1.0f, 1.0f);
                     mp.setOnCompletionListener(player -> {
-                        if (!loopAudio) {
+                        if (continuousLoop) {
+                            synchronized (LOCK) {
+                                if (urgentRinging && mediaPlayer == player) {
+                                    try {
+                                        player.seekTo(0);
+                                        player.start();
+                                    } catch (Throwable ignored) {}
+                                }
+                            }
+                        } else {
                             stopAlarm(appCtx);
                         }
                     });
@@ -77,10 +93,12 @@ public final class AlarmSoundPlayer {
                 }
             } catch (Throwable ignored) {}
 
-            vibratePattern(appCtx, new long[]{0, 450, 220, 450, 220, 650, 400}, loopAudio ? 0 : -1);
+            vibratePattern(appCtx, new long[]{0, 450, 220, 450, 220, 650, 500}, continuousLoop ? 0 : -1);
 
-            autoStopRunnable = () -> stopAlarm(appCtx);
-            MAIN_HANDLER.postDelayed(autoStopRunnable, loopAudio ? 25_000L : 7_000L);
+            if (!continuousLoop) {
+                autoStopRunnable = () -> stopAlarm(appCtx);
+                MAIN_HANDLER.postDelayed(autoStopRunnable, 7_000L);
+            }
         }
     }
 
@@ -122,6 +140,7 @@ public final class AlarmSoundPlayer {
     }
 
     private static void stopInternal() {
+        urgentRinging = false;
         if (autoStopRunnable != null) {
             MAIN_HANDLER.removeCallbacks(autoStopRunnable);
             autoStopRunnable = null;

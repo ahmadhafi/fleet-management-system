@@ -1684,6 +1684,20 @@ export const TRANSLATION_ITEMS: TranslationItem[] = [
   { en: 'App Installation', id: 'Pemasangan Aplikasi', ko: '앱 설치' },
   { en: 'Installed App', id: 'Aplikasi Terpasang', ko: '설치된 앱' },
   { en: 'Stay updated effortlessly with automatic background checks.', id: 'Pembaruan versi dicek otomatis secara berkala.', ko: '백그라운드에서 최신 버전을 자동으로 확인합니다.' },
+  { en: 'Notification Test Center (Admin)', id: 'Pusat Tes Notifikasi (Admin)', ko: '알림 테스트 센터 (관리자)' },
+  { en: 'Test all notification types, alarm ringing & content', id: 'Uji semua jenis notifikasi, bunyi alarm & isi pesan', ko: '모든 알림 유형, 알람 및 내용 테스트' },
+  { en: 'Test Notifications', id: 'Tes Notifikasi', ko: '알림 테스트' },
+  { en: 'Immediate (0s)', id: 'Langsung (0 dtk)', ko: '즉시 (0초)' },
+  { en: 'Lock Screen Test (5s)', id: 'Tes Layar Kunci (5 dtk)', ko: '잠금 화면 테스트 (5초)' },
+  { en: 'Silence Active Alarm', id: 'Matikan Alarm Aktif', ko: '활성 알람 음소거' },
+  { en: 'Alarm Ringing — Tap to Silence', id: 'Alarm Berbunyi — Ketuk untuk Mematikan', ko: '알람 울리는 중 — 탭하여 음소거' },
+  { en: 'Send Test', id: 'Kirim Tes', ko: '테스트 전송' },
+  { en: 'Preview Content', id: 'Pratinjau Isi', ko: '내용 미리보기' },
+  { en: 'Continuous Alarm (Tier 1)', id: 'Alarm Terus-Menerus (Tier 1)', ko: '연속 알람 (Tier 1)' },
+  { en: 'Standard Banner (Tier 2)', id: 'Banner Standar (Tier 2)', ko: '일반 배너 (Tier 2)' },
+  { en: 'All Types', id: 'Semua Jenis', ko: '전체 유형' },
+  { en: 'Lock your phone screen or switch apps within 5 seconds to verify background / lock-screen delivery.', id: 'Kunci layar HP atau pindah aplikasi dalam 5 detik untuk menguji notifikasi latar belakang / layar kunci.', ko: '백그라운드/잠금 화면 알림을 확인하려면 5초 이내에 화면을 잠그거나 다른 앱으로 전환하세요.' },
+  { en: 'Content Preview', id: 'Pratinjau Konten', ko: '알림 내용 미리보기' },
 ];
 
 /**

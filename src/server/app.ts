@@ -13351,6 +13351,454 @@ export function createApp() {
     res.status(201).json({ notification });
   });
 
+  // Admin-Only Notification Simulator & Content Verification Center (all Tier 1 & Tier 2 notification kinds)
+  const buildAdminNotificationTestCatalog = () => {
+    const samplePickupDt = new Date(Date.now() + 10 * 60_000);
+    const sampleWib = `${samplePickupDt.toLocaleTimeString('id-ID', {
+      timeZone: 'Asia/Jakarta',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    })} WIB, ${samplePickupDt.toLocaleDateString('id-ID', {
+      timeZone: 'Asia/Jakarta',
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    })}`;
+
+    return [
+      // TIER 1 — Continuous Ringing Alarm Until User Opens GalaxyFleet or Taps Silence
+      {
+        preset: 'DISPATCH_ORDER_ASSIGNED',
+        label: 'Driver: New Order Dispatch',
+        category: 'DRIVER',
+        targetRole: 'DRV',
+        tier: 'TIER_1_CONTINUOUS_ALARM',
+        triggerType: 'DISPATCH_ORDER_ASSIGNED',
+        title: 'New Dispatch Order Assigned',
+        body: `Pickup: PT Samsung Electronics Indonesia (SEIN-P) (~1.2 km)\nDestination: PT ShinHeung Indonesia I (Lippo Cikarang) (~7.8 km)\nPickup Time: ${sampleWib}\nRequester: Alex (Innovation G)\nPassengers: 1. Alex, 2. Rina (2 pax)`,
+      },
+      {
+        preset: 'DRIVER_10MIN_DEPARTURE_REMINDER',
+        label: 'Driver: Follow-Up Mobilization (T-5 Min)',
+        category: 'DRIVER',
+        targetRole: 'DRV',
+        tier: 'TIER_1_CONTINUOUS_ALARM',
+        triggerType: 'DRIVER_10MIN_DEPARTURE_REMINDER',
+        title: 'Mobilize to Pickup in 5 Min (B 1234 EV)',
+        body: `Pickup: PT Samsung Electronics Indonesia (SEIN-P)\nDestination: PT ShinHeung Indonesia I (Lippo Cikarang)\nPickup Time: ${sampleWib}\nRequester: Alex\nPassengers: 1. Alex, 2. Rina (2 pax)\nVehicle: Hyundai Ioniq 5 (B 1234 EV)\nStatus: Departure in 5 minutes. Please mobilize to the pickup lobby now.`,
+      },
+      {
+        preset: 'DISPATCH_REMINDER',
+        label: 'Driver: Follow-Up Dispatch Reminder',
+        category: 'DRIVER',
+        targetRole: 'DRV',
+        tier: 'TIER_1_CONTINUOUS_ALARM',
+        triggerType: 'DISPATCH_REMINDER',
+        title: 'Upcoming Dispatch Order Reminder',
+        body: `Pickup: PT Samsung Electronics Indonesia (SEIN-P) (~0.8 km)\nDestination: PT ShinHeung Indonesia II (Jababeka) (~5.4 km)\nPickup Time: ${sampleWib}\nRequester: Budi (PE G)\nPassengers: 1. Budi (1 pax)\nVehicle: Hyundai Stargazer (B 2048 GF)`,
+      },
+      {
+        preset: 'TRIP_10MIN_DEPARTURE_REMINDER',
+        label: 'Employee: 10-Min Departure Constant Reminder',
+        category: 'EMPLOYEE',
+        targetRole: 'EMP',
+        tier: 'TIER_1_CONTINUOUS_ALARM',
+        triggerType: 'TRIP_10MIN_DEPARTURE_REMINDER',
+        title: 'Car Departing in 8 Min (B 1234 EV)',
+        body: `Vehicle: Hyundai Ioniq 5 (B 1234 EV)\nDriver: Budi Santoso\nPickup: PT Samsung Electronics Indonesia (SEIN-P)\nDestination: PT ShinHeung Indonesia I (Lippo Cikarang)\nPickup Time: ${sampleWib}\nStatus: Departs in 8 min for "Vendor Audit". Head to pickup point and tap "I Am Here / Confirm Boarding" (auto-cancels 20 min after schedule if no-show).`,
+      },
+      {
+        preset: 'BOOKING_AUTO_CANCEL_NO_SHOW',
+        label: 'Employee: Booking Auto-Cancelled (20-Min No-Show)',
+        category: 'EMPLOYEE',
+        targetRole: 'EMP',
+        tier: 'TIER_1_CONTINUOUS_ALARM',
+        triggerType: 'BOOKING_AUTO_CANCEL_NO_SHOW',
+        title: 'Booking Auto-Cancelled (20-Min No Show)',
+        body: `Vehicle: Hyundai Ioniq 5 (B 1234 EV)\nPickup: PT Samsung Electronics Indonesia (SEIN-P)\nDestination: PT ShinHeung Indonesia I (Lippo Cikarang)\nPickup Time: ${sampleWib}\nReason: Automatically cancelled after 20 minutes without boarding confirmation. The vehicle and driver slot are now free.`,
+      },
+      {
+        preset: 'DISPATCH_AUTO_CANCEL_NO_SHOW',
+        label: 'Driver: Dispatch Cancelled (Passenger No-Show)',
+        category: 'DRIVER',
+        targetRole: 'DRV',
+        tier: 'TIER_1_CONTINUOUS_ALARM',
+        triggerType: 'DISPATCH_AUTO_CANCEL_NO_SHOW',
+        title: 'Dispatch Order Cancelled (Passenger No-Show)',
+        body: `Vehicle: Hyundai Ioniq 5 (B 1234 EV)\nPickup: PT Samsung Electronics Indonesia (SEIN-P)\nDestination: PT ShinHeung Indonesia I (Lippo Cikarang)\nPickup Time: ${sampleWib}\nRequester: Alex\nReason: Trip "Vendor Audit" auto-cancelled due to passenger no-show after 20 minutes. Slot is now free.`,
+      },
+      {
+        preset: 'SOS_ALERT',
+        label: 'FM / HWS / Admin: Driver Emergency SOS',
+        category: 'ADMIN_OPS',
+        targetRole: 'FM / HWS / ADM',
+        tier: 'TIER_1_CONTINUOUS_ALARM',
+        triggerType: 'SOS_ALERT',
+        title: '[SOS] ACCIDENT',
+        body: 'Budi Santoso (B 1234 EV) — Urgent assistance needed near Tol Cikarang Barat KM 31.',
+      },
+
+      // TIER 2 — Standard Heads-Up Notification Banner + Chime
+      {
+        preset: 'TRIP_REQUEST_SUBMITTED',
+        label: 'FM: New Trip Approval Request',
+        category: 'ADMIN_OPS',
+        targetRole: 'FM',
+        tier: 'TIER_2_STANDARD_BANNER',
+        triggerType: 'TRIP_REQUEST_SUBMITTED',
+        title: 'New Trip Request Needs Fleet PIC Approval',
+        body: `Requester: Alex (Innovation G)\nPickup: PT Samsung Electronics Indonesia (SEIN-P)\nDestination: PT ShinHeung Indonesia I (Lippo Cikarang)\nPickup Time: ${sampleWib}\nStatus: Awaiting Stage-1 Fleet Operation PIC review and vehicle/driver assignment.`,
+      },
+      {
+        preset: 'URGENT_TRIP_NEEDS_APPROVAL',
+        label: 'FM / HWS: Urgent Trip Approval Needed',
+        category: 'ADMIN_OPS',
+        targetRole: 'FM / HWS',
+        tier: 'TIER_2_STANDARD_BANNER',
+        triggerType: 'URGENT_TRIP_NEEDS_APPROVAL',
+        title: 'Urgent Trip Request Needs Immediate Approval',
+        body: `Requester: Alex (Innovation G)\nPickup: PT Samsung Electronics Indonesia (SEIN-P)\nDestination: Bandara Soekarno-Hatta Terminal 3\nPickup Time: ${sampleWib}\nReason: Urgent VIP airport transfer.`,
+      },
+      {
+        preset: 'TRIP_NEEDS_HWS_APPROVAL',
+        label: 'Head of WS: Stage-2 Final Approval Needed',
+        category: 'ADMIN_OPS',
+        targetRole: 'HWS',
+        tier: 'TIER_2_STANDARD_BANNER',
+        triggerType: 'TRIP_NEEDS_HWS_APPROVAL',
+        title: 'Trip Approved by Fleet PIC — Awaiting Head of WS',
+        body: `Requester: Alex (Innovation G)\nVehicle: Hyundai Ioniq 5 (B 1234 EV)\nDriver: Budi Santoso\nPickup Time: ${sampleWib}\nStatus: Stage-1 Fleet PIC approved. Final Stage-2 Head of WS approval needed to dispatch driver.`,
+      },
+      {
+        preset: 'PENDING_APPROVAL_REMINDER',
+        label: 'FM / HWS: Pending Approval 10-Min Reminder',
+        category: 'ADMIN_OPS',
+        targetRole: 'FM / HWS',
+        tier: 'TIER_2_STANDARD_BANNER',
+        triggerType: 'PENDING_APPROVAL_REMINDER',
+        title: 'Pending Fleet PIC Approval (Departing Soon)',
+        body: `Requester: Alex\nPickup: PT Samsung Electronics Indonesia (SEIN-P)\nDestination: PT ShinHeung Indonesia I (Lippo Cikarang)\nPickup Time: ${sampleWib} (in 30 min)\nStatus: "Vendor Audit" still requires approval before departure.`,
+      },
+      {
+        preset: 'TRIP_APPROVED',
+        label: 'Employee: Booking Approved & Dispatched',
+        category: 'EMPLOYEE',
+        targetRole: 'EMP',
+        tier: 'TIER_2_STANDARD_BANNER',
+        triggerType: 'TRIP_APPROVED',
+        title: 'Booking Approved & Dispatched',
+        body: `Vehicle: Hyundai Ioniq 5 (B 1234 EV)\nDriver: Budi Santoso\nPickup: PT Samsung Electronics Indonesia (SEIN-P)\nDestination: PT ShinHeung Indonesia I (Lippo Cikarang)\nPickup Time: ${sampleWib}`,
+      },
+      {
+        preset: 'TRIP_STAGE_APPROVED',
+        label: 'Employee: Stage-1 FM Approved (Awaiting HWS)',
+        category: 'EMPLOYEE',
+        targetRole: 'EMP',
+        tier: 'TIER_2_STANDARD_BANNER',
+        triggerType: 'TRIP_STAGE_APPROVED',
+        title: 'Booking Approved by Fleet Operation PIC',
+        body: 'Your booking "Vendor Audit" was approved by Fleet Operation PIC and is awaiting final Head Of WS Part sign-off.',
+      },
+      {
+        preset: 'TRIP_REJECTED',
+        label: 'Employee: Booking Request Rejected',
+        category: 'EMPLOYEE',
+        targetRole: 'EMP',
+        tier: 'TIER_2_STANDARD_BANNER',
+        triggerType: 'TRIP_REJECTED',
+        title: 'Booking Request Rejected',
+        body: 'Your booking "Vendor Audit" was rejected. Reason: No operational car available at requested time slot.',
+      },
+      {
+        preset: 'DISPATCH_CANCELLED_BY_PASSENGER',
+        label: 'Driver: Booking Cancelled by Passenger',
+        category: 'DRIVER',
+        targetRole: 'DRV',
+        tier: 'TIER_2_STANDARD_BANNER',
+        triggerType: 'DISPATCH_CANCELLED_BY_PASSENGER',
+        title: 'Booking Cancelled by Passenger',
+        body: `Pickup: PT Samsung Electronics Indonesia (SEIN-P)\nDestination: PT ShinHeung Indonesia I (Lippo Cikarang)\nPickup Time: ${sampleWib}\nRequester: Alex\nReason: Meeting rescheduled to tomorrow.`,
+      },
+      {
+        preset: 'PASSENGER_CONFIRMED_BOARDING',
+        label: 'Driver: Passenger Ready at Vehicle',
+        category: 'DRIVER',
+        targetRole: 'DRV',
+        tier: 'TIER_2_STANDARD_BANNER',
+        triggerType: 'PASSENGER_CONFIRMED_BOARDING',
+        title: 'Passenger Ready at Vehicle',
+        body: 'Alex confirmed boarding for "Vendor Audit". You may proceed to Start Trip.',
+      },
+      {
+        preset: 'NEGOTIATE_HITCHHIKE_REQUEST',
+        label: 'Employee: Hitchhike Request',
+        category: 'EMPLOYEE',
+        targetRole: 'EMP',
+        tier: 'TIER_2_STANDARD_BANNER',
+        triggerType: 'NEGOTIATE_HITCHHIKE_REQUEST',
+        title: 'Hitchhike Request on Your Booking',
+        body: 'Rina (PE G) requested to join your trip to PT ShinHeung Indonesia I (Lippo Cikarang). Tap to accept or reject.',
+      },
+      {
+        preset: 'NEGOTIATE_CANCEL_REQUEST',
+        label: 'Employee: Slot Transfer / Cancel Request',
+        category: 'EMPLOYEE',
+        targetRole: 'EMP',
+        tier: 'TIER_2_STANDARD_BANNER',
+        triggerType: 'NEGOTIATE_CANCEL_REQUEST',
+        title: 'Car Slot Transfer Request',
+        body: 'Budi (Purchasing G) requested to take over your booked car slot for an urgent supplier visit. Tap to respond.',
+      },
+      {
+        preset: 'TRIP_STARTED',
+        label: 'Employee: Driver Started Trip',
+        category: 'EMPLOYEE',
+        targetRole: 'EMP',
+        tier: 'TIER_2_STANDARD_BANNER',
+        triggerType: 'TRIP_STARTED',
+        title: 'Trip Started',
+        body: 'Driver Budi Santoso has started your trip to PT ShinHeung Indonesia I (Lippo Cikarang) with B 1234 EV.',
+      },
+      {
+        preset: 'TRIP_COMPLETED',
+        label: 'Employee: Trip Completed & Rate Trip',
+        category: 'EMPLOYEE',
+        targetRole: 'EMP',
+        tier: 'TIER_2_STANDARD_BANNER',
+        triggerType: 'TRIP_COMPLETED',
+        title: 'Trip Completed — Please Rate Your Trip',
+        body: 'Your trip to PT ShinHeung Indonesia I (Lippo Cikarang) is completed (16 km). Tap to submit a quick 5-star rating.',
+      },
+      {
+        preset: 'TRIP_STOP_LOGGED',
+        label: 'Employee: Driver Logged Quick Stop',
+        category: 'EMPLOYEE',
+        targetRole: 'EMP',
+        tier: 'TIER_2_STANDARD_BANNER',
+        triggerType: 'TRIP_STOP_LOGGED',
+        title: 'Quick Stop Logged by Driver',
+        body: 'Driver Budi Santoso logged a quick stop at Indomaret Jababeka. Tap to confirm stop.',
+      },
+      {
+        preset: 'OPERATIONAL_EXPENSE_PENDING',
+        label: 'FM: Operational Expense / Parkir Liar Pending',
+        category: 'ADMIN_OPS',
+        targetRole: 'FM',
+        tier: 'TIER_2_STANDARD_BANNER',
+        triggerType: 'OPERATIONAL_EXPENSE_PENDING',
+        title: 'Operational Expense Pending Approval',
+        body: 'Driver Budi Santoso submitted Parkir Liar expense Rp 15.000 (B 1234 EV). Review receipt in Expenses tab.',
+      },
+      {
+        preset: 'OPERATIONAL_TOPUP_PROPOSED',
+        label: 'FM / HWS: Operational Fund Top-Up Proposal',
+        category: 'ADMIN_OPS',
+        targetRole: 'FM / HWS',
+        tier: 'TIER_2_STANDARD_BANNER',
+        triggerType: 'OPERATIONAL_TOPUP_PROPOSED',
+        title: 'Operational Fund Top-Up Proposed',
+        body: 'Driver Budi Santoso proposed weekly Operational Fund top-up of Rp 500.000 (current balance Rp 180.000).',
+      },
+      {
+        preset: 'OPERATIONAL_FUNDS_LOW',
+        label: 'Driver / FM: Operational Funds Low Balance',
+        category: 'DRIVER',
+        targetRole: 'DRV / FM',
+        tier: 'TIER_2_STANDARD_BANNER',
+        triggerType: 'OPERATIONAL_FUNDS_LOW',
+        title: 'Operational Funds Low Balance Alert',
+        body: 'Remaining Operational Funds balance for Budi Santoso is Rp 180.000 (below threshold). Please propose a top-up.',
+      },
+      {
+        preset: 'DRIVER_STANDBY_PENDING',
+        label: 'Head of WS: Executive Standby Request',
+        category: 'ADMIN_OPS',
+        targetRole: 'HWS',
+        tier: 'TIER_2_STANDARD_BANNER',
+        triggerType: 'DRIVER_STANDBY_PENDING',
+        title: 'Executive Standby Block Pending Approval',
+        body: 'Fleet Manager requested Executive Standby for Driver Budi Santoso & B 1234 EV (VIP Guest Visit).',
+      },
+      {
+        preset: 'DRIVER_HOME_REQUEST_PENDING',
+        label: 'FM / HWS: Driver Home Base Registration',
+        category: 'ADMIN_OPS',
+        targetRole: 'FM / HWS',
+        tier: 'TIER_2_STANDARD_BANNER',
+        triggerType: 'DRIVER_HOME_REQUEST_PENDING',
+        title: 'Driver Home Base Approval Needed',
+        body: 'Driver Budi Santoso submitted a Home Base address update in Cikarang Baru for Smart Commute verification.',
+      },
+      {
+        preset: 'PRETRIP_ISSUE_FLAGGED',
+        label: 'FM: Daily Pre-Trip Check Issue Flagged',
+        category: 'ADMIN_OPS',
+        targetRole: 'FM',
+        tier: 'TIER_2_STANDARD_BANNER',
+        triggerType: 'PRETRIP_ISSUE_FLAGGED',
+        title: 'Pre-Trip Inspection Issue Flagged',
+        body: 'Driver Budi Santoso flagged low tire pressure on Hyundai Stargazer (B 2048 GF) during daily pre-trip check.',
+      },
+      {
+        preset: 'DAMAGE_REPORTED',
+        label: 'FM: Vehicle Damage Reported',
+        category: 'ADMIN_OPS',
+        targetRole: 'FM',
+        tier: 'TIER_2_STANDARD_BANNER',
+        triggerType: 'DAMAGE_REPORTED',
+        title: 'Vehicle Damage Report Submitted',
+        body: 'Minor scratch reported on rear bumper of Hyundai Stargazer (B 2048 GF). Photo attached in Maintenance.',
+      },
+      {
+        preset: 'ETOLL_LOW_BALANCE',
+        label: 'FM: e-Toll Card Low Balance',
+        category: 'ADMIN_OPS',
+        targetRole: 'FM',
+        tier: 'TIER_2_STANDARD_BANNER',
+        triggerType: 'ETOLL_LOW_BALANCE',
+        title: 'e-Toll Balance Low Warning',
+        body: 'e-Toll card for B 1234 EV has dropped to Rp 45.000. Please top up before the next tollway trip.',
+      },
+      {
+        preset: 'TRIP_RATING_FLAGGED',
+        label: 'FM: Low Trip Rating Flagged',
+        category: 'ADMIN_OPS',
+        targetRole: 'FM',
+        tier: 'TIER_2_STANDARD_BANNER',
+        triggerType: 'TRIP_RATING_FLAGGED',
+        title: 'Low Trip Rating Flagged for Review',
+        body: 'A completed trip received a 2-star rating with tag "AC Issue" on vehicle B 2048 GF.',
+      },
+      {
+        preset: 'REPORT_APPROVAL',
+        label: 'FM / HWS: Monthly Executive Report Approval',
+        category: 'ADMIN_OPS',
+        targetRole: 'FM / HWS',
+        tier: 'TIER_2_STANDARD_BANNER',
+        triggerType: 'REPORT_APPROVAL',
+        title: 'Monthly Fleet Report Ready for Approval',
+        body: 'Monthly Operational & Cost Report is ready for digital sign-off in Analytics & Reports.',
+      },
+      {
+        preset: 'USER_REGISTRATION_PENDING',
+        label: 'Admin: New User Registration Pending',
+        category: 'ADMIN_OPS',
+        targetRole: 'ADM',
+        tier: 'TIER_2_STANDARD_BANNER',
+        triggerType: 'USER_REGISTRATION_PENDING',
+        title: 'New Account Registration Pending Approval',
+        body: 'New user "Dina" (@dina_prod, Main Production G) registered and requires Administrator approval.',
+      },
+      {
+        preset: 'PASSWORD_RESET_REQUESTED',
+        label: 'Admin: Forgot Password Reset Request',
+        category: 'ADMIN_OPS',
+        targetRole: 'ADM',
+        tier: 'TIER_2_STANDARD_BANNER',
+        triggerType: 'PASSWORD_RESET_REQUESTED',
+        title: 'Password Reset Request Received',
+        body: 'User "Alex" (@emp_alex) submitted a Forgot Password request. Set a temporary password in Users panel.',
+      },
+    ];
+  };
+
+  app.get('/api/admin/notifications/test-catalog', requireAuth, requireRoles(['ADM']), (_req: Request, res: Response) => {
+    res.set('Cache-Control', 'no-store');
+    res.json({ presets: buildAdminNotificationTestCatalog() });
+  });
+
+  app.post('/api/admin/notifications/test', requireAuth, requireRoles(['ADM']), (req: Request, res: Response) => {
+    const db = getDb();
+    const catalog = buildAdminNotificationTestCatalog();
+    const presetKey = String(req.body?.preset || '').trim().toUpperCase();
+    const item = catalog.find((p) => p.preset === presetKey);
+    if (!item) {
+      res.status(400).json({ error: `Unknown notification test preset "${presetKey}".` });
+      return;
+    }
+
+    const rawDelay = Number(req.body?.delaySeconds ?? 0);
+    const delaySeconds = Number.isFinite(rawDelay) ? Math.min(15, Math.max(0, Math.round(rawDelay))) : 0;
+    const targetUserId = req.user!.id;
+
+    const dispatchNow = () => {
+      const notifId = sendUserNotification(db, {
+        userId: targetUserId,
+        triggerType: item.triggerType,
+        title: item.title,
+        body: item.body,
+        relatedEntityType: 'ADMIN_TEST',
+        relatedEntityId: Date.now() % 100000,
+      });
+      if (item.triggerType === 'TRIP_10MIN_DEPARTURE_REMINDER') {
+        liveEvents.broadcast({
+          type: 'DEPARTURE_REMINDER',
+          userId: targetUserId,
+          data: {
+            tripId: 90001,
+            trip_id: 90001,
+            notificationId: notifId,
+            notification_id: notifId,
+            title: item.title,
+            body: item.body,
+            minsToStart: 8,
+            minsUntilCancel: 28,
+          },
+        });
+      }
+      return notifId;
+    };
+
+    recordAudit(db, req.user!, 'ADMIN_NOTIFICATION_TEST', 'NOTIFICATION', presetKey, null, {
+      preset: item.preset,
+      tier: item.tier,
+      delaySeconds,
+    });
+
+    if (delaySeconds > 0) {
+      const timer = setTimeout(() => {
+        try {
+          dispatchNow();
+        } catch (err) {
+          console.error('[GalaxyFleet Admin Test Notif Error]', err);
+        }
+      }, delaySeconds * 1000);
+      if (typeof timer.unref === 'function') timer.unref();
+
+      res.status(202).json({
+        ok: true,
+        scheduled: true,
+        delaySeconds,
+        preset: item.preset,
+        label: item.label,
+        tier: item.tier,
+        targetRole: item.targetRole,
+        triggerType: item.triggerType,
+        title: item.title,
+        body: item.body,
+      });
+      return;
+    }
+
+    const notificationId = dispatchNow();
+    const notification = db.prepare('SELECT * FROM notifications WHERE id = ?').get(notificationId);
+    res.status(201).json({
+      ok: true,
+      scheduled: false,
+      delaySeconds: 0,
+      notificationId,
+      notification,
+      preset: item.preset,
+      label: item.label,
+      tier: item.tier,
+      targetRole: item.targetRole,
+      triggerType: item.triggerType,
+      title: item.title,
+      body: item.body,
+    });
+  });
+
   // Revision #5: Send Booking & Dispatch Reminders for upcoming trips
   app.post('/api/notifications/send-reminders', requireAuth, requireRoles(['ADM', 'FM', 'HWS']), (req: Request, res: Response) => {
     const db = getDb();
@@ -13491,8 +13939,8 @@ export function createApp() {
   });
 
   const appRoot = resolveAppRoot();
-  const LATEST_APK_VERSION_CODE = 6;
-  const LATEST_APK_VERSION_NAME = '1.5.0';
+  const LATEST_APK_VERSION_CODE = 7;
+  const LATEST_APK_VERSION_NAME = '1.6.0';
   const resolveApkPath = (): string | null => {
     const candidates = [
       path.join(appRoot, 'dist', 'GalaxyFleet.apk'),
@@ -13560,7 +14008,7 @@ export function createApp() {
       soundVersion,
       notifySoundUrl: '/api/app/sound/notify.wav',
       urgentSoundUrl: '/api/app/sound/urgent.wav',
-      releaseNotes: 'Notifikasi latar belakang menyeluruh untuk seluruh role (pengingat keberangkatan tiap 2 menit mulai 10 menit sebelum berangkat, pengingat mobilisasi driver T-10 & T-5 menit, pengingat persetujuan FM/Head of WS, serta pemisahan alarm layar kunci & banner standar dalam bahasa sistem HP).',
+      releaseNotes: 'Alarm notifikasi order driver, tindak lanjut order, pengingat berangkat & SOS kini berbunyi terus-menerus sampai aplikasi dibuka atau tombol Matikan Suara ditekan, serta penambahan Pusat Tes Notifikasi khusus Admin untuk menguji seluruh jenis notifikasi dan kontennya.',
     });
   });
 
