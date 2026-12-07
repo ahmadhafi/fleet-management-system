@@ -692,8 +692,33 @@ export function App() {
   const [deferredInstallPrompt, setDeferredInstallPrompt] = useState<any>(null);
   const [pushSubscribed, setPushSubscribed] = useState<boolean>(false);
   const [showInstallGuideModal, setShowInstallGuideModal] = useState<boolean>(false);
+  const [latestApkMeta, setLatestApkMeta] = useState<{ versionCode: number; versionName: string; downloadUrl: string }>({
+    versionCode: 6,
+    versionName: '1.5.0',
+    downloadUrl: '/api/app/download-apk?v=1.5.0&c=6',
+  });
   const [notifications, setNotifications] = useState<any[]>([]);
   const [showNotificationPromptBanner, setShowNotificationPromptBanner] = useState<boolean>(false);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/app/version', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data || !data.versionName) return;
+        const code = Number(data.versionCode || 6);
+        const name = String(data.versionName);
+        setLatestApkMeta({
+          versionCode: code,
+          versionName: name,
+          downloadUrl: String(data.downloadUrl || `/api/app/download-apk?v=${encodeURIComponent(name)}&c=${code}`),
+        });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Navigation & Presentation State
   const [navSection, setNavSection] = useState<NavSection>('HOME');
@@ -5408,12 +5433,12 @@ export function App() {
             >
               <a
                 id="btn-download-android-apk"
-                href="/GalaxyFleet.apk"
-                download="GalaxyFleet.apk"
+                href={latestApkMeta.downloadUrl}
+                download={`GalaxyFleet-v${latestApkMeta.versionName}.apk`}
                 className="gf-btn gf-btn-secondary gf-btn-full pressable"
                 style={{ textDecoration: 'none', justifyContent: 'center', fontSize: '12.5px', minHeight: '38px' }}
               >
-                <Smartphone size={15} style={{ color: '#0072de' }} /> {t('Download Android APK')}
+                <Smartphone size={15} style={{ color: '#0072de' }} /> {t('Download Android APK')} (v{latestApkMeta.versionName})
               </a>
               <div className="type-caption" style={{ textAlign: 'center', color: 'var(--color-text-secondary)', fontSize: '11px' }}>
                 {t('Keeps Driver GPS active even with screen off and rings loud pop-up alerts for all users.')}
@@ -6813,12 +6838,12 @@ export function App() {
                   {t('Keeps Driver GPS active even with screen off and rings loud pop-up alerts for all users.')}
                 </div>
                 <a
-                  href="/GalaxyFleet.apk"
-                  download="GalaxyFleet.apk"
+                  href={latestApkMeta.downloadUrl}
+                  download={`GalaxyFleet-v${latestApkMeta.versionName}.apk`}
                   className="gf-btn gf-btn-primary gf-btn-full pressable"
                   style={{ textDecoration: 'none', justifyContent: 'center', fontSize: '13px', minHeight: '40px' }}
                 >
-                  <FileDown size={16} /> {t('Download Android APK')}
+                  <FileDown size={16} /> {t('Download Android APK')} (v{latestApkMeta.versionName})
                 </a>
               </div>
               <p style={{ margin: 0 }}>GalaxyFleet also includes a full PWA manifest and service worker for browser installation:</p>
@@ -10944,12 +10969,12 @@ export function App() {
                 </div>
               ) : (
                 <a
-                  href="/GalaxyFleet.apk"
-                  download="GalaxyFleet.apk"
+                  href={latestApkMeta.downloadUrl}
+                  download={`GalaxyFleet-v${latestApkMeta.versionName}.apk`}
                   className="gf-btn gf-btn-secondary gf-btn-full pressable"
                   style={{ textDecoration: 'none', justifyContent: 'center', fontSize: '12.5px', minHeight: '36px' }}
                 >
-                  <Smartphone size={15} style={{ color: '#0072de' }} /> {t('Download Android APK')}
+                  <Smartphone size={15} style={{ color: '#0072de' }} /> {t('Download Android APK')} (v{latestApkMeta.versionName})
                 </a>
               )}
             </div>

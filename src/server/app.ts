@@ -13491,6 +13491,8 @@ export function createApp() {
   });
 
   const appRoot = resolveAppRoot();
+  const LATEST_APK_VERSION_CODE = 6;
+  const LATEST_APK_VERSION_NAME = '1.5.0';
   const resolveApkPath = (): string | null => {
     const candidates = [
       path.join(appRoot, 'dist', 'GalaxyFleet.apk'),
@@ -13498,7 +13500,20 @@ export function createApp() {
       path.join(process.cwd(), 'dist', 'GalaxyFleet.apk'),
       path.join(process.cwd(), 'public', 'GalaxyFleet.apk'),
     ];
-    return candidates.find((p) => fs.existsSync(p)) || null;
+    let bestPath: string | null = null;
+    let bestMtime = -1;
+    for (const candidate of candidates) {
+      try {
+        if (fs.existsSync(candidate)) {
+          const mtime = fs.statSync(candidate).mtimeMs;
+          if (mtime > bestMtime) {
+            bestMtime = mtime;
+            bestPath = candidate;
+          }
+        }
+      } catch {}
+    }
+    return bestPath;
   };
 
   const resolveSoundPath = (fileName: string): string | null => {
@@ -13531,11 +13546,15 @@ export function createApp() {
         apkSize = fs.statSync(apkPath).size;
       } catch {}
     }
+    const downloadUrl = `/api/app/download-apk?v=${LATEST_APK_VERSION_NAME}&c=${LATEST_APK_VERSION_CODE}`;
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
     res.json({
-      versionCode: 6,
-      versionName: '1.5.0',
+      versionCode: LATEST_APK_VERSION_CODE,
+      versionName: LATEST_APK_VERSION_NAME,
       apkUrl: '/GalaxyFleet.apk',
+      downloadUrl,
       apkAvailable: Boolean(apkPath),
       apkSizeBytes: apkSize,
       soundVersion,
@@ -13571,15 +13590,21 @@ export function createApp() {
     });
   });
 
-  app.get(['/GalaxyFleet.apk', '/api/app/download-apk'], (_req: Request, res: Response, next: NextFunction) => {
+  app.get(['/GalaxyFleet.apk', '/api/app/download-apk'], (req: Request, res: Response, next: NextFunction) => {
     const apkPath = resolveApkPath();
     if (!apkPath) {
       res.status(404).json({ error: 'Android APK package is not built yet on this server.' });
       return;
     }
+    const isVersionedEndpoint = String(req.path || req.originalUrl || '').includes('/api/app/download-apk');
+    const downloadFileName = isVersionedEndpoint ? `GalaxyFleet-v${LATEST_APK_VERSION_NAME}.apk` : 'GalaxyFleet.apk';
     res.setHeader('Content-Type', 'application/vnd.android.package-archive');
-    res.setHeader('Content-Disposition', 'attachment; filename="GalaxyFleet.apk"');
+    res.setHeader('Content-Disposition', `attachment; filename="${downloadFileName}"`);
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    res.setHeader('X-GalaxyFleet-Version', LATEST_APK_VERSION_NAME);
+    res.setHeader('X-GalaxyFleet-Version-Code', String(LATEST_APK_VERSION_CODE));
     res.sendFile(apkPath, (err) => {
       if (err && !res.headersSent) {
         next(err);
@@ -13604,6 +13629,9 @@ export function createApp() {
         } else if (filePath.endsWith('.apk')) {
           res.setHeader('Content-Type', 'application/vnd.android.package-archive');
           res.setHeader('Content-Disposition', 'attachment; filename="GalaxyFleet.apk"');
+          res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          res.setHeader('Pragma', 'no-cache');
+          res.setHeader('Expires', '0');
         }
       },
     }));

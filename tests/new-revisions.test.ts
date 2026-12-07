@@ -5822,9 +5822,18 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
 
         const verRes = await request(testApp).get('/api/app/version');
         expect(verRes.status).toBe(200);
-        expect(verRes.body.versionCode).toBeGreaterThanOrEqual(2);
+        expect(verRes.body.versionCode).toBe(6);
+        expect(verRes.body.versionName).toBe('1.5.0');
         expect(verRes.body.soundVersion).toBeTruthy();
         expect(verRes.body.apkUrl).toBe('/GalaxyFleet.apk');
+        expect(verRes.body.downloadUrl).toBe('/api/app/download-apk?v=1.5.0&c=6');
+
+        const versionedApkDl = await request(testApp).get(verRes.body.downloadUrl);
+        expect(versionedApkDl.status).toBe(200);
+        expect(versionedApkDl.headers['content-type']).toContain('application/vnd.android.package-archive');
+        expect(versionedApkDl.headers['content-disposition']).toContain('GalaxyFleet-v1.5.0.apk');
+        expect(versionedApkDl.headers['cache-control']).toContain('no-store');
+        expect(versionedApkDl.headers['x-galaxyfleet-version']).toBe('1.5.0');
 
         const notifyWavRes = await request(testApp).get('/api/app/sound/notify.wav');
         expect(notifyWavRes.status).toBe(200);
@@ -6189,6 +6198,7 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
 
         expect(appTsx).toContain('GalaxyFleetNative');
         expect(appTsx).toContain('id="btn-download-android-apk"');
+        expect(appTsx).toContain('latestApkMeta.downloadUrl');
         expect(appTsx).toContain('id="app-settings-modal"');
         expect(appTsx).toContain('id="profile-open-settings-btn"');
         expect(appTsx).toContain('id="profile-modal-open-settings-btn"');
