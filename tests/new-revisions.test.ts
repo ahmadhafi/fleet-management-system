@@ -5923,14 +5923,88 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         expect(drvAfterHws.status).toBe(200);
         expect(drvAfterHws.body.dispatches.some((d: any) => Number(d.trip_request_id) === Number(gatedTripId))).toBe(true);
 
-        // 5. Frontend hooks & zero-emoji / zero-green-hex / no-Gojek-priority-text invariants
+        // 4d. Role-based session rules:
+        // - Driver (DRV) stays signed in even after 48h+ idle and only expires when Driver signs out manually
+        const stale48h = Date.now() - 48 * 3600 * 1000;
+        db.prepare('UPDATE sessions SET last_active_at = ? WHERE token = ?').run(stale48h, sessionKey);
+        const drvStillValid = await request(testApp)
+          .get('/api/auth/me')
+          .set('Authorization', `Bearer ${drvApkToken}`)
+          .set('X-Client-Platform', 'android-apk')
+          .set('X-Background-Poll', '1');
+        expect(drvStillValid.status).toBe(200);
+
+        const drvManualLogin = await request(testApp).post('/api/auth/login').send({ group_username: 'drv_budi', password: 'Driver@123' });
+        expect(drvManualLogin.status).toBe(200);
+        const drvLogoutRes = await request(testApp)
+          .post('/api/auth/logout')
+          .set('Authorization', `Bearer ${drvManualLogin.body.token}`);
+        expect(drvLogoutRes.status).toBe(200);
+        const drvAfterLogout = await request(testApp)
+          .get('/api/auth/me')
+          .set('Authorization', `Bearer ${drvManualLogin.body.token}`);
+        expect(drvAfterLogout.status).toBe(401);
+
+        // - Non-Drivers (EMP, FM, HWS, ADM) enforce 30-minute inactivity timeout (even on Android APK & despite background polls)
+        const admLogin = await request(testApp).post('/api/auth/login').send({ group_username: 'admin', password: 'Admin@123' });
+        expect(admLogin.status).toBe(200);
+        const nonDriverRoles = [
+          { label: 'EMP', token: empLogin.body.token },
+          { label: 'FM', token: fmLogin.body.token },
+          { label: 'HWS', token: hwsLogin.body.token },
+          { label: 'ADM', token: admLogin.body.token },
+        ];
+        for (const nr of nonDriverRoles) {
+          const sk = String(nr.token).split('.')[0];
+          const rowBefore = db.prepare('SELECT last_active_at, created_at, expires_at FROM sessions WHERE token = ?').get(sk) as {
+            last_active_at: number;
+            created_at: number;
+            expires_at: number;
+          };
+          expect(rowBefore.expires_at - rowBefore.created_at).toBeLessThanOrEqual(25 * 3600 * 1000);
+
+          // Passive background poll must NOT refresh last_active_at
+          const fiveMinAgo = Date.now() - 5 * 60 * 1000;
+          db.prepare('UPDATE sessions SET last_active_at = ? WHERE token = ?').run(fiveMinAgo, sk);
+          const passiveRes = await request(testApp)
+            .get('/api/notifications')
+            .set('Authorization', `Bearer ${nr.token}`)
+            .set('X-Client-Platform', 'android-apk')
+            .set('X-Background-Poll', '1');
+          expect(passiveRes.status).toBe(200);
+          const rowAfterPassive = db.prepare('SELECT last_active_at FROM sessions WHERE token = ?').get(sk) as { last_active_at: number };
+          expect(rowAfterPassive.last_active_at).toBe(fiveMinAgo);
+
+          // Simulate 31 minutes idle -> both passive poll and active request reject with 401 SESSION_IDLE_EXPIRED
+          const idle31m = Date.now() - 31 * 60 * 1000;
+          db.prepare('UPDATE sessions SET last_active_at = ? WHERE token = ?').run(idle31m, sk);
+          const expiredPoll = await request(testApp)
+            .get('/api/notifications')
+            .set('Authorization', `Bearer ${nr.token}`)
+            .set('X-Client-Platform', 'android-apk')
+            .set('X-Background-Poll', '1');
+          expect(expiredPoll.status).toBe(401);
+          expect(expiredPoll.body.code).toBe('SESSION_IDLE_EXPIRED');
+
+          const expiredActive = await request(testApp)
+            .get('/api/trips')
+            .set('Authorization', `Bearer ${nr.token}`)
+            .set('X-Client-Platform', 'android-apk');
+          expect(expiredActive.status).toBe(401);
+        }
+
+        // 5. Frontend hooks, separate App Settings menu, removed APK test/update/battery buttons, & hygiene invariants
         const fs = await import('fs');
         const path = await import('path');
         const appTsx = fs.readFileSync(path.resolve(__dirname, '../src/App.tsx'), 'utf-8');
         expect(appTsx).toContain('GalaxyFleetNative');
         expect(appTsx).toContain('id="btn-download-android-apk"');
-        expect(appTsx).toContain('id="btn-test-native-alarm"');
-        expect(appTsx).toContain('id="btn-check-native-update"');
+        expect(appTsx).toContain('id="app-settings-modal"');
+        expect(appTsx).toContain('id="profile-open-settings-btn"');
+        expect(appTsx).toContain('id="profile-modal-open-settings-btn"');
+        expect(appTsx).not.toContain('id="btn-test-native-alarm"');
+        expect(appTsx).not.toContain('id="btn-check-native-update"');
+        expect(appTsx).not.toContain('Battery Optimization Settings');
         expect(appTsx).not.toContain('No worries, your booking is our priority');
         expect(appTsx.match(/[\u2600-\u26FF\u{1F300}-\u{1FAFF}]/gu) || []).toHaveLength(0);
         expect(appTsx.match(/#(10b981|059669|22c55e|16a34a|4ade80|34d399|047857|15803d)/gi) || []).toHaveLength(0);

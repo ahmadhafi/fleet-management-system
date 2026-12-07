@@ -276,7 +276,7 @@ export function createApp() {
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Credentials', 'true');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Cache-Control, Pragma, X-Client-Platform, X-Requested-With');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Cache-Control, Pragma, X-Client-Platform, X-Background-Poll, X-Requested-With');
     }
     if (req.method === 'OPTIONS') {
       res.status(204).end();
@@ -761,10 +761,9 @@ export function createApp() {
     }
 
     const sessionId = crypto.randomBytes(24).toString('hex');
-    const isAndroidApkClient =
-      String(req.headers['x-client-platform'] || '').toLowerCase() === 'android-apk' ||
-      String(req.headers['user-agent'] || '').includes('GalaxyFleetAndroidAPK');
-    const sessionTtlMs = isAndroidApkClient ? 30 * 24 * 3600 * 1000 : 24 * 3600 * 1000;
+    const isDriverRole = user.role === 'DRV';
+    const sessionTtlMs = isDriverRole ? 10 * 365 * 24 * 3600 * 1000 : 24 * 3600 * 1000;
+    const cookieMaxAgeMs = isDriverRole ? 365 * 24 * 3600 * 1000 : 24 * 3600 * 1000;
     const expiresAt = now + sessionTtlMs;
     db.prepare('INSERT INTO sessions (token, user_id, created_at, last_active_at, expires_at, revoked) VALUES (?, ?, ?, ?, ?, 0)').run(
       sessionId,
@@ -782,7 +781,7 @@ export function createApp() {
       httpOnly: true,
       sameSite: 'lax',
       secure: process.env.NODE_ENV === 'production',
-      maxAge: sessionTtlMs,
+      maxAge: cookieMaxAgeMs,
     });
 
     res.json({
@@ -13382,15 +13381,15 @@ export function createApp() {
     }
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.json({
-      versionCode: 4,
-      versionName: '1.3.0',
+      versionCode: 5,
+      versionName: '1.4.0',
       apkUrl: '/GalaxyFleet.apk',
       apkAvailable: Boolean(apkPath),
       apkSizeBytes: apkSize,
       soundVersion,
       notifySoundUrl: '/api/app/sound/notify.wav',
       urgentSoundUrl: '/api/app/sound/urgent.wav',
-      releaseNotes: 'Tampilan notifikasi layar kunci lebih profesional, otomatis mengikuti bahasa sistem HP (tanpa bahasa campuran), menampilkan alamat & jarak Pickup/Tujuan, waktu jemput, pemesan & daftar penumpang, serta langsung membuka GalaxyFleet setelah buka sandi.',
+      releaseNotes: 'Menambahkan sesi keluar otomatis 30 menit tidak aktif untuk Employee/FM/Head of WS/Admin (Driver tetap login permanen sampai keluar manual), serta menu Pengaturan Aplikasi terpisah yang lebih bersih.',
     });
   });
 

@@ -12,7 +12,12 @@ export function setStoredToken(token: string | null): void {
   }
 }
 
-export async function apiRequest<T = any>(path: string, options: RequestInit = {}): Promise<T> {
+export interface ApiRequestOptions extends RequestInit {
+  passivePoll?: boolean;
+}
+
+export async function apiRequest<T = any>(path: string, options: ApiRequestOptions = {}): Promise<T> {
+  const { passivePoll, ...fetchOptions } = options;
   const token = getStoredToken();
   const isNativeApk = typeof window !== 'undefined' && Boolean((window as any).GalaxyFleetNative);
   const headers: Record<string, string> = {
@@ -20,14 +25,15 @@ export async function apiRequest<T = any>(path: string, options: RequestInit = {
     'Cache-Control': 'no-cache, no-store, must-revalidate',
     Pragma: 'no-cache',
     ...(isNativeApk ? { 'X-Client-Platform': 'android-apk' } : {}),
-    ...((options.headers as Record<string, string>) || {}),
+    ...(passivePoll ? { 'X-Background-Poll': '1' } : {}),
+    ...((fetchOptions.headers as Record<string, string>) || {}),
   };
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
   }
 
   const normalizedPath = path.startsWith('http') || path.startsWith('/') ? path : `/${path}`;
-  const method = String(options.method || 'GET').toUpperCase();
+  const method = String(fetchOptions.method || 'GET').toUpperCase();
   const isRetryableMethod = method === 'GET' || method === 'HEAD';
 
   let res: Response;
@@ -36,7 +42,7 @@ export async function apiRequest<T = any>(path: string, options: RequestInit = {
   while (true) {
     res = await fetch(normalizedPath, {
       cache: 'no-store',
-      ...options,
+      ...fetchOptions,
       headers,
     });
     rawText = await res.text().catch(() => '');
@@ -72,6 +78,15 @@ export async function apiRequest<T = any>(path: string, options: RequestInit = {
     }
   }
   if (!res.ok) {
+    if (res.status === 401 && token && !normalizedPath.includes('/api/auth/login') && typeof window !== 'undefined') {
+      try {
+        window.dispatchEvent(
+          new CustomEvent('gf:session-expired', {
+            detail: { code: data?.code || 'SESSION_EXPIRED', error: data?.error || '' },
+          })
+        );
+      } catch {}
+    }
     throw new Error(data.error || `Request failed with status ${res.status}`);
   }
   return data as T;

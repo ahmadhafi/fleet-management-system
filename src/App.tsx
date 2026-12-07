@@ -54,6 +54,7 @@ import {
   Gauge,
   Maximize2,
   Minimize2,
+  Settings,
 } from 'lucide-react';
 import { apiRequest, getStoredToken, setStoredToken, urlBase64ToUint8Array } from './api';
 import { AppShell, AdminShell, type NavSection, type AdminModule } from './components/AppShell';
@@ -103,6 +104,36 @@ export interface GalaxyFleetNativeBridge {
 declare global {
   interface Window {
     GalaxyFleetNative?: GalaxyFleetNativeBridge;
+  }
+}
+
+const LAST_ACTIVITY_STORAGE_KEY = 'gf_last_activity_ms';
+const NON_DRIVER_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
+
+function readLastActivityMs(): number | null {
+  try {
+    const raw = localStorage.getItem(LAST_ACTIVITY_STORAGE_KEY);
+    if (!raw) return null;
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeLastActivityMs(ts: number = Date.now()) {
+  try {
+    localStorage.setItem(LAST_ACTIVITY_STORAGE_KEY, String(ts));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function clearLastActivityMs() {
+  try {
+    localStorage.removeItem(LAST_ACTIVITY_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
   }
 }
 
@@ -691,8 +722,9 @@ export function App() {
   const [endOdoTime, setEndOdoTime] = useState<Record<number, string>>({});
   const [statusBanner, setStatusBanner] = useState<{ type: 'info' | 'success' | 'warning' | 'danger'; text: string } | null>(null);
 
-  // Profile modal and password change states
+  // Profile modal, App Settings modal, and password change states
   const [showProfileModal, setShowProfileModal] = useState<boolean>(false);
+  const [showSettingsModal, setShowSettingsModal] = useState<boolean>(false);
   const [profileNickname, setProfileNickname] = useState<string>('');
   const [profileContactNumber, setProfileContactNumber] = useState<string>('');
   const [profilePhotoUrl, setProfilePhotoUrl] = useState<string | null>(null);
@@ -1159,6 +1191,8 @@ export function App() {
     showSchedulePicker,
     showDriverExpenseModal,
     showPreBookingConfirmModal,
+    showProfileModal,
+    showSettingsModal,
     dispatchModalTrip,
     summaryPicker,
   ]);
@@ -1388,8 +1422,27 @@ export function App() {
       setLoadingAuth(false);
       return;
     }
+    const mountLastAct = readLastActivityMs();
+    const wasLocallyIdle = mountLastAct !== null && Date.now() - mountLastAct >= NON_DRIVER_IDLE_TIMEOUT_MS;
     apiRequest('/api/auth/me')
       .then((res) => {
+        if (res.user?.role === 'DRV') {
+          clearLastActivityMs();
+        } else {
+          const lastAct = readLastActivityMs();
+          if (lastAct !== null && Date.now() - lastAct >= NON_DRIVER_IDLE_TIMEOUT_MS) {
+            clearLastActivityMs();
+            apiRequest('/api/auth/logout', { method: 'POST', passivePoll: true }).catch(() => {});
+            setStoredToken(null);
+            setUser(null);
+            setAuthMessage({
+              type: 'error',
+              text: 'Session expired after 30 minutes of inactivity. Please sign in again.',
+            });
+            return undefined;
+          }
+          writeLastActivityMs(Date.now());
+        }
         setUser(res.user);
         setVapidPublicKey(res.vapidPublicKey || '');
         if (res.user.role === 'DRV') {
@@ -1404,9 +1457,16 @@ export function App() {
         }
         return loadAllData(res.user);
       })
-      .catch(() => {
+      .catch((err: any) => {
+        clearLastActivityMs();
         setStoredToken(null);
         setUser(null);
+        if (wasLocallyIdle || (typeof err?.message === 'string' && err.message.toLowerCase().includes('inactivity'))) {
+          setAuthMessage({
+            type: 'error',
+            text: 'Session expired after 30 minutes of inactivity. Please sign in again.',
+          });
+        }
       })
       .finally(() => setLoadingAuth(false));
   }, [loadAllData]);
@@ -2440,6 +2500,11 @@ export function App() {
         body: JSON.stringify({ group_username: loginUsername, password: loginPassword }),
       });
       setStoredToken(res.token);
+      if (res.user?.role === 'DRV') {
+        clearLastActivityMs();
+      } else {
+        writeLastActivityMs(Date.now());
+      }
       setUser(res.user);
       setVapidPublicKey(res.vapidPublicKey || '');
       if (res.user.role === 'DRV') {
@@ -2597,7 +2662,31 @@ export function App() {
     }
   };
 
+  const forceSessionSignOut = useCallback(
+    (reasonMessage?: string) => {
+      clearLastActivityMs();
+      setShowProfileModal(false);
+      setShowSettingsModal(false);
+      try {
+        window.GalaxyFleetNative?.clearSession?.();
+      } catch {
+        // ignore
+      }
+      setStoredToken(null);
+      setUser(null);
+      setStatusBanner(null);
+      setAuthMessage({
+        type: 'error',
+        text: reasonMessage || t('Session expired after 30 minutes of inactivity. Please sign in again.'),
+      });
+    },
+    [t]
+  );
+
   const handleLogout = async () => {
+    clearLastActivityMs();
+    setShowProfileModal(false);
+    setShowSettingsModal(false);
     try {
       await apiRequest('/api/auth/logout', { method: 'POST' });
     } catch {
@@ -2612,6 +2701,82 @@ export function App() {
     setUser(null);
     setStatusBanner(null);
   };
+
+  useEffect(() => {
+    if (!user) return;
+
+    const handleRemoteExpired = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ code?: string; error?: string }>)?.detail;
+      const isIdle = detail?.code === 'SESSION_IDLE_EXPIRED';
+      forceSessionSignOut(
+        isIdle ? t('Session expired after 30 minutes of inactivity. Please sign in again.') : undefined
+      );
+    };
+
+    window.addEventListener('gf:session-expired', handleRemoteExpired as EventListener);
+
+    if (user.role === 'DRV') {
+      clearLastActivityMs();
+      return () => {
+        window.removeEventListener('gf:session-expired', handleRemoteExpired as EventListener);
+      };
+    }
+
+    if (readLastActivityMs() === null) {
+      writeLastActivityMs(Date.now());
+    }
+
+    let lastWriteMs = 0;
+    let lastServerHeartbeatMs = Date.now();
+    const checkIdleExpiration = () => {
+      const lastAct = readLastActivityMs();
+      if (lastAct !== null && Date.now() - lastAct >= NON_DRIVER_IDLE_TIMEOUT_MS) {
+        apiRequest('/api/auth/logout', { method: 'POST', passivePoll: true }).catch(() => {});
+        forceSessionSignOut(t('Session expired after 30 minutes of inactivity. Please sign in again.'));
+      }
+    };
+
+    const markActive = () => {
+      const nowMs = Date.now();
+      const prevAct = readLastActivityMs();
+      if (prevAct !== null && nowMs - prevAct >= NON_DRIVER_IDLE_TIMEOUT_MS) {
+        checkIdleExpiration();
+        return;
+      }
+      if (nowMs - lastWriteMs > 5000) {
+        lastWriteMs = nowMs;
+        writeLastActivityMs(nowMs);
+        if (nowMs - lastServerHeartbeatMs >= 5 * 60 * 1000) {
+          lastServerHeartbeatMs = nowMs;
+          apiRequest('/api/auth/me').catch(() => {});
+        }
+      }
+    };
+
+    const activityEvents: Array<keyof WindowEventMap> = ['pointerdown', 'keydown', 'touchstart', 'click', 'input', 'scroll'];
+    for (const evtName of activityEvents) {
+      window.addEventListener(evtName, markActive, { passive: true, capture: true });
+    }
+
+    const handleResumeCheck = () => {
+      if (document.visibilityState === 'visible') {
+        checkIdleExpiration();
+      }
+    };
+    document.addEventListener('visibilitychange', handleResumeCheck);
+    window.addEventListener('focus', checkIdleExpiration);
+    const idleCheckInterval = window.setInterval(checkIdleExpiration, 15 * 1000);
+
+    return () => {
+      window.removeEventListener('gf:session-expired', handleRemoteExpired as EventListener);
+      for (const evtName of activityEvents) {
+        window.removeEventListener(evtName, markActive, true);
+      }
+      document.removeEventListener('visibilitychange', handleResumeCheck);
+      window.removeEventListener('focus', checkIdleExpiration);
+      window.clearInterval(idleCheckInterval);
+    };
+  }, [user, forceSessionSignOut, t]);
 
   const handleInstallPwa = async () => {
     if (deferredInstallPrompt) {
@@ -2648,6 +2813,7 @@ export function App() {
                 const subJson = sub.toJSON();
                 await apiRequest('/api/notifications/subscribe', {
                   method: 'POST',
+                  passivePoll: isSilent,
                   body: JSON.stringify(subJson),
                 });
               }
@@ -2658,6 +2824,7 @@ export function App() {
 
       await apiRequest('/api/notifications/subscribe', {
         method: 'POST',
+        passivePoll: isSilent,
         body: JSON.stringify({
           endpoint: `https://push.galaxyfleet.internal/user-${user.id}`,
           keys: { p256dh: 'BOr9_push_p256dh_key', auth: 'push_auth_secret' },
@@ -2841,9 +3008,13 @@ export function App() {
           setMapLocateTrigger((n) => n + 1);
         }
 
+        const isPassiveLoc = !userInitiated && !fillActiveField;
         let resolvedLabel = `${lat.toFixed(5)}, ${lon.toFixed(5)}`;
         try {
-          const rev = await apiRequest(`/api/geocode/reverse?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}`);
+          const rev = await apiRequest(
+            `/api/geocode/reverse?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}`,
+            isPassiveLoc ? { passivePoll: true } : undefined
+          );
           if (rev?.name) {
             resolvedLabel = rev.name;
           }
@@ -2867,6 +3038,7 @@ export function App() {
         try {
           await apiRequest('/api/location/ping', {
             method: 'POST',
+            passivePoll: isPassiveLoc,
             body: JSON.stringify({
               latitude: lat,
               longitude: lon,
@@ -2874,7 +3046,7 @@ export function App() {
               address_label: resolvedLabel,
             }),
           });
-          const pinRes = await apiRequest('/api/location/pins');
+          const pinRes = await apiRequest('/api/location/pins', isPassiveLoc ? { passivePoll: true } : undefined);
           setUserPins(pinRes.pins || []);
         } catch {
           // ignore transient network error
@@ -2963,15 +3135,16 @@ export function App() {
 
     // Ultra-low-latency trip & schedule sync helper (shared by SSE reconnect, focus/visibility, and fast fallback poller)
     let syncInFlight = false;
-    const syncTripsAndSchedule = async () => {
+    const syncTripsAndSchedule = async (passive: boolean = false) => {
       if (syncInFlight) return;
       syncInFlight = true;
       try {
+        const reqOpts = passive ? { passivePoll: true } : undefined;
         const [trpRes, bkgRes, calRes, vehRes] = await Promise.all([
-          apiRequest('/api/trips'),
-          apiRequest('/api/bookings'),
-          apiRequest('/api/schedule/calendar').catch(() => ({ scheduleTrips: [], trips: [] })),
-          apiRequest('/api/vehicles').catch(() => ({ vehicles: null })),
+          apiRequest('/api/trips', reqOpts),
+          apiRequest('/api/bookings', reqOpts),
+          apiRequest('/api/schedule/calendar', reqOpts).catch(() => ({ scheduleTrips: [], trips: [] })),
+          apiRequest('/api/vehicles', reqOpts).catch(() => ({ vehicles: null })),
         ]);
         if (Array.isArray(trpRes.trips)) {
           setTrips(trpRes.trips);
@@ -2987,7 +3160,7 @@ export function App() {
           setVehicles(vehRes.vehicles);
         }
         if (['DRV', 'ADM', 'FM'].includes(user.role)) {
-          const dspRes = await apiRequest('/api/driver/dispatches').catch(() => ({ dispatches: [] }));
+          const dspRes = await apiRequest('/api/driver/dispatches', reqOpts).catch(() => ({ dispatches: [] }));
           if (Array.isArray(dspRes.dispatches)) {
             setDispatches(dspRes.dispatches);
           }
@@ -3020,21 +3193,21 @@ export function App() {
     // Fast fallback poller (runs every 1.8s when tab is visible — guarantees low latency even if proxy buffers SSE)
     const syncInterval = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
-        void syncTripsAndSchedule();
+        void syncTripsAndSchedule(true);
       }
     }, 1800);
 
     // Real-time notification poller (delivers alerts to Driver, User, Admin, Head of WS Part, Fleet Operation PIC)
     const notifInterval = window.setInterval(async () => {
       try {
-        const res = await apiRequest('/api/notifications');
+        const res = await apiRequest('/api/notifications', { passivePoll: true });
         const list = applyLocalNegotiationDecisions(res.notifications || []);
         setNotifications((prev) => {
           const prevIds = new Set(prev.map((n: any) => n.id));
           const newItems = list.filter((n: any) => !prevIds.has(n.id) && !n.is_read);
           if (newItems.length > 0) {
             // Immediately sync trips and bookings when an alert arrives
-            void syncTripsAndSchedule();
+            void syncTripsAndSchedule(true);
             for (const item of newItems) {
               triggerSystemNotification(item.title, { body: item.body });
             }
@@ -3049,7 +3222,7 @@ export function App() {
     if (['ADM', 'FM', 'HWS'].includes(user.role)) {
       fleetInterval = window.setInterval(async () => {
         try {
-          const res = await apiRequest('/api/admin/fleet-map-positions');
+          const res = await apiRequest('/api/admin/fleet-map-positions', { passivePoll: true });
           if (res.fleetPositions) {
             setFleetPositions(res.fleetPositions);
           }
@@ -3077,7 +3250,7 @@ export function App() {
         sseSource = es;
 
         es.onopen = () => {
-          void syncTripsAndSchedule();
+          void syncTripsAndSchedule(true);
         };
 
         es.onerror = () => {
@@ -3096,7 +3269,7 @@ export function App() {
             if (!payload || !payload.type) return;
 
             if (payload.type === 'VEHICLE_UPDATED') {
-              void syncTripsAndSchedule();
+              void syncTripsAndSchedule(true);
               return;
             }
 
@@ -3105,15 +3278,15 @@ export function App() {
               if (schedTrip && schedTrip.id) {
                 upsertCalendarTrip(schedTrip);
               } else {
-                void syncTripsAndSchedule();
+                void syncTripsAndSchedule(true);
               }
               return;
             }
 
             if (['TRIP_STOP_LOGGED', 'TRIP_STOP_RESUMED', 'TRIP_STOP_CONFIRMED'].includes(payload.type)) {
-              void syncTripsAndSchedule();
+              void syncTripsAndSchedule(true);
               if (['DRV', 'ADM', 'FM'].includes(user.role)) {
-                apiRequest('/api/driver/dispatches')
+                apiRequest('/api/driver/dispatches', { passivePoll: true })
                   .then((dsp) => {
                     if (Array.isArray(dsp.dispatches)) setDispatches(dsp.dispatches);
                   })
@@ -3130,7 +3303,7 @@ export function App() {
                   body: inc ? `${inc.incident_type} — ${inc.driver_name || 'Driver'} (${inc.registration_plate || 'Fleet'})` : 'Driver reported an emergency.',
                 });
               }
-              apiRequest('/api/sos-incidents')
+              apiRequest('/api/sos-incidents', { passivePoll: true })
                 .then((sr) => {
                   if (Array.isArray(sr?.incidents)) setSosIncidents(sr.incidents);
                 })
@@ -3195,7 +3368,7 @@ export function App() {
 
                 // If user is driver or admin, also refresh dispatches immediately
                 if (['DRV', 'ADM', 'FM'].includes(user.role)) {
-                  apiRequest('/api/driver/dispatches')
+                  apiRequest('/api/driver/dispatches', { passivePoll: true })
                     .then((dsp) => {
                       if (Array.isArray(dsp.dispatches)) setDispatches(dsp.dispatches);
                     })
@@ -3212,7 +3385,7 @@ export function App() {
                 type: 'warning',
                 text: rem.body || 'Reminder: Your operational car is ready. Please tap "I Am Here / Confirm Boarding" or board within 20 minutes of departure.',
               });
-              void syncTripsAndSchedule();
+              void syncTripsAndSchedule(true);
             } else if (payload.type === 'NOTIFICATION') {
               const notif = payload.data;
               if (notif && notif.id) {
@@ -3222,12 +3395,12 @@ export function App() {
                 });
                 playNotificationChime();
                 triggerSystemNotification(notif.title, { body: notif.body });
-                apiRequest('/api/notifications')
+                apiRequest('/api/notifications', { passivePoll: true })
                   .then((nr) => {
                     if (Array.isArray(nr?.notifications)) setNotifications(applyLocalNegotiationDecisions(nr.notifications));
                   })
                   .catch(() => {});
-                void syncTripsAndSchedule();
+                void syncTripsAndSchedule(true);
               }
             }
           } catch {}
@@ -3239,7 +3412,7 @@ export function App() {
 
     const handleResumeSync = () => {
       if (document.visibilityState === 'visible') {
-        void syncTripsAndSchedule();
+        void syncTripsAndSchedule(true);
         if (!sseSource || sseSource.readyState === EventSource.CLOSED) {
           connectSse();
         }
@@ -10413,75 +10586,24 @@ export function App() {
                   </div>
                 </div>
 
-                {typeof window !== 'undefined' && window.GalaxyFleetNative ? (
-                  <div
-                    style={{
-                      padding: '12px 14px',
-                      borderRadius: '10px',
-                      background: '#ebf5ff',
-                      border: '1px solid #93c5fd',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: '8px',
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 800, color: '#005bb5', fontSize: '13px' }}>
-                      <Smartphone size={16} /> {t('Native Android APK Connected')}
-                    </div>
-                    <div style={{ fontSize: '11.5px', color: '#334155' }}>
-                      {t('Keeps Driver GPS active even with screen off and rings loud pop-up alerts for all users.')}
-                    </div>
-                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                      <button
-                        id="btn-test-native-alarm"
-                        type="button"
-                        className="gf-btn gf-btn-primary gf-btn-sm pressable"
-                        style={{ flex: '1 1 180px', minHeight: '34px', fontSize: '12px' }}
-                        onClick={() => {
-                          try {
-                            window.GalaxyFleetNative?.triggerTestAlert?.(3);
-                            setProfileStatusBanner({
-                              type: 'success',
-                              text: t('Lock your phone screen within 3 seconds to preview the full-screen alarm.'),
-                            });
-                          } catch {}
-                        }}
-                      >
-                        <Bell size={14} /> {t('Test Pop-Up & Loud Alarm (3s)')}
-                      </button>
-                      <button
-                        id="btn-check-native-update"
-                        type="button"
-                        className="gf-btn gf-btn-secondary gf-btn-sm pressable"
-                        style={{ flex: '1 1 150px', minHeight: '34px', fontSize: '12px' }}
-                        onClick={() => {
-                          try {
-                            (window.GalaxyFleetNative as any)?.checkForAppUpdate?.();
-                          } catch {}
-                        }}
-                      >
-                        <RefreshCw size={14} /> {t('Check App Update')}
-                      </button>
-                      <button
-                        type="button"
-                        className="gf-btn gf-btn-secondary gf-btn-sm pressable"
-                        style={{ flex: '1 1 160px', minHeight: '34px', fontSize: '12px' }}
-                        onClick={() => window.GalaxyFleetNative?.openBatterySettings?.()}
-                      >
-                        {t('Battery Optimization Settings')}
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <a
-                    href="/GalaxyFleet.apk"
-                    download="GalaxyFleet.apk"
-                    className="gf-btn gf-btn-secondary gf-btn-full pressable"
-                    style={{ textDecoration: 'none', justifyContent: 'center', fontSize: '12.5px', minHeight: '36px' }}
-                  >
-                    <Smartphone size={15} style={{ color: '#0072de' }} /> {t('Download Android APK')}
-                  </a>
-                )}
+                <button
+                  id="profile-modal-open-settings-btn"
+                  type="button"
+                  className="gf-btn gf-btn-secondary gf-btn-full pressable"
+                  style={{ justifyContent: 'space-between', fontSize: '13px', minHeight: '40px', padding: '8px 12px' }}
+                  onClick={() => {
+                    setShowProfileModal(false);
+                    setShowSettingsModal(true);
+                  }}
+                >
+                  <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <Settings size={16} style={{ color: 'var(--color-samsung-blue)' }} />
+                    <span>{t('App Settings')}</span>
+                  </span>
+                  <span className="type-caption" style={{ color: 'var(--color-text-secondary)' }}>
+                    {t('Manage language, theme, alerts & session')}
+                  </span>
+                </button>
 
                 <div style={{ display: 'flex', gap: '10px', marginTop: '8px' }}>
                   <button
@@ -10607,6 +10729,161 @@ export function App() {
                 </div>
               </form>
             )}
+          </div>
+        </div>
+      )}
+
+      {showSettingsModal && user && (
+        <div
+          id="app-settings-modal"
+          className="gf-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('App Settings')}
+          style={{ zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px', background: 'rgba(0, 0, 0, 0.7)' }}
+          onClick={() => setShowSettingsModal(false)}
+        >
+          <div
+            className="gf-modal-card"
+            style={{ maxWidth: '520px', width: '100%', maxHeight: '90vh', overflowY: 'auto' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', borderBottom: '1px solid var(--color-border)', paddingBottom: '12px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <div
+                  style={{
+                    width: '38px',
+                    height: '38px',
+                    borderRadius: '10px',
+                    background: 'var(--color-samsung-blue)',
+                    color: '#fff',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    fontWeight: 800,
+                  }}
+                >
+                  <Settings size={20} />
+                </div>
+                <div>
+                  <h2 className="type-title" style={{ margin: 0, fontSize: '18px' }}>{t('App Settings')}</h2>
+                  <p className="type-caption" style={{ margin: 0 }}>@{user.group_username} • Role: {user.role}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="gf-btn gf-btn-secondary"
+                style={{ padding: '4px 10px', minHeight: '32px' }}
+                onClick={() => setShowSettingsModal(false)}
+                aria-label="Close"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div style={{ padding: '12px', borderRadius: 'var(--radius-card)', background: 'var(--color-bg-subtle)' }}>
+                <div className="type-caption" style={{ fontWeight: 700, marginBottom: '8px' }}>{t('Language')}</div>
+                <LanguageSwitcher />
+              </div>
+
+              <div style={{ padding: '12px', borderRadius: 'var(--radius-card)', background: 'var(--color-bg-subtle)' }}>
+                <div className="type-caption" style={{ fontWeight: 700, marginBottom: '4px' }}>{t('Display Mode')}</div>
+                <div className="type-caption" style={{ marginBottom: '8px' }}>{t('Mobile View keeps a compact phone layout; Web View shows the full desktop layout.')}</div>
+                <DisplayModeToggle
+                  variant="full"
+                  id={user.role === 'DRV' ? 'profile-display-mode-toggle-0' : 'profile-display-mode-toggle-1'}
+                />
+              </div>
+
+              <div style={{ padding: '12px', borderRadius: 'var(--radius-card)', background: 'var(--color-bg-subtle)' }}>
+                <div className="type-caption" style={{ fontWeight: 700, marginBottom: '8px' }}>{t('Appearance')}</div>
+                <Segmented
+                  ariaLabel="Theme preference"
+                  value={themePref}
+                  onChange={setThemePref}
+                  options={[
+                    { value: 'system', label: t('Auto') },
+                    { value: 'light', label: t('Light') },
+                    { value: 'dark', label: t('Dark') },
+                  ]}
+                />
+              </div>
+
+              <div style={{ padding: '12px', borderRadius: 'var(--radius-card)', background: 'var(--color-bg-subtle)', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                <div className="type-caption" style={{ fontWeight: 700 }}>{t('Session & Security')}</div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 700, fontSize: '13px', color: 'var(--color-text-primary)' }}>
+                  <ShieldCheck size={16} style={{ color: 'var(--color-samsung-blue)', flexShrink: 0 }} />
+                  <span>{user.role === 'DRV' ? t('Driver Session Stays Signed In') : t('Auto Sign-Out After 30 Min Inactivity')}</span>
+                </div>
+                <div className="type-caption">
+                  {user.role === 'DRV'
+                    ? t('Your Driver account stays signed in continuously until you sign out manually.')
+                    : t('Your session automatically locks after 30 minutes without activity on web or mobile.')}
+                </div>
+              </div>
+
+              <div>
+                <ListRow
+                  icon={<Bell size={18} />}
+                  title={t('Push Notifications')}
+                  subtitle={pushSubscribed ? t('Active on this device') : t('Receive booking & dispatch updates')}
+                  showChevron
+                  onClick={handleEnablePushNotifications}
+                />
+                <ListRow
+                  icon={<ShieldCheck size={18} />}
+                  title={t('Change Account Password')}
+                  subtitle={t('Update login password securely')}
+                  showChevron
+                  onClick={() => {
+                    setShowSettingsModal(false);
+                    handleOpenProfileModal();
+                    setProfileTab('PASSWORD');
+                  }}
+                />
+                {!(typeof window !== 'undefined' && window.GalaxyFleetNative) && (
+                  <ListRow
+                    icon={<Smartphone size={18} />}
+                    title={t('Install GalaxyFleet App')}
+                    subtitle={t('Add shortcut to your home screen')}
+                    showChevron
+                    onClick={handleInstallPwa}
+                  />
+                )}
+              </div>
+
+              {typeof window !== 'undefined' && window.GalaxyFleetNative ? (
+                <div
+                  style={{
+                    padding: '12px 14px',
+                    borderRadius: '10px',
+                    background: 'var(--color-bg-subtle)',
+                    border: '1px solid var(--color-border)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '4px',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 700, fontSize: '13px', color: 'var(--color-text-primary)' }}>
+                    <Smartphone size={16} style={{ color: 'var(--color-samsung-blue)' }} />
+                    <span>{t('Installed App')} • GalaxyFleet Android v1.4.0</span>
+                  </div>
+                  <div className="type-caption">
+                    {t('Stay updated effortlessly with automatic background checks.')}
+                  </div>
+                </div>
+              ) : (
+                <a
+                  href="/GalaxyFleet.apk"
+                  download="GalaxyFleet.apk"
+                  className="gf-btn gf-btn-secondary gf-btn-full pressable"
+                  style={{ textDecoration: 'none', justifyContent: 'center', fontSize: '12.5px', minHeight: '36px' }}
+                >
+                  <Smartphone size={15} style={{ color: '#0072de' }} /> {t('Download Android APK')}
+                </a>
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -20903,34 +21180,16 @@ export function App() {
               </div>
             )}
 
-            {/* Language & Appearance */}
-            <div style={{ padding: '12px', borderRadius: 'var(--radius-card)', background: 'var(--color-bg-subtle)' }}>
-              <div className="type-caption" style={{ fontWeight: 700, marginBottom: '8px' }}>{t('Language')}</div>
-              <LanguageSwitcher />
-            </div>
-
-            <div style={{ padding: '12px', borderRadius: 'var(--radius-card)', background: 'var(--color-bg-subtle)' }}>
-              <div className="type-caption" style={{ fontWeight: 700, marginBottom: '4px' }}>{t('Display Mode')}</div>
-              <div className="type-caption" style={{ marginBottom: '8px' }}>{t('Mobile View keeps a compact phone layout; Web View shows the full desktop layout.')}</div>
-              <DisplayModeToggle variant="full" id="profile-display-mode-toggle-0" />
-            </div>
-
-            <div style={{ padding: '12px', borderRadius: 'var(--radius-card)', background: 'var(--color-bg-subtle)' }}>
-              <div className="type-caption" style={{ fontWeight: 700, marginBottom: '8px' }}>{t('Appearance')}</div>
-              <Segmented
-                ariaLabel="Theme preference"
-                value={themePref}
-                onChange={setThemePref}
-                options={[
-                  { value: 'system', label: t('Auto') },
-                  { value: 'light', label: t('Light') },
-                  { value: 'dark', label: t('Dark') },
-                ]}
-              />
-            </div>
-
-            {/* Corporate Driver Settings Rows */}
+            {/* Corporate Driver Profile & Settings Menu */}
             <div>
+              <ListRow
+                icon={<Settings size={18} />}
+                title={t('App Settings')}
+                subtitle={t('Language, appearance, alerts, & app setup')}
+                showChevron
+                id="profile-open-settings-btn"
+                onClick={() => setShowSettingsModal(true)}
+              />
               <ListRow
                 icon={<User size={18} />}
                 title={t('Edit Profile & Nickname')}
@@ -20949,30 +21208,16 @@ export function App() {
                 }}
               />
               <ListRow
-                icon={<Bell size={18} />}
-                title={t('Push Notifications')}
-                subtitle={pushSubscribed ? t('Active on this device') : t('Receive booking & dispatch updates')}
-                showChevron
-                onClick={handleEnablePushNotifications}
-              />
-              <ListRow
-                icon={<Smartphone size={18} />}
-                title={t('Install GalaxyFleet App')}
-                subtitle={t('Add shortcut to your home screen')}
-                showChevron
-                onClick={handleInstallPwa}
-              />
-              <ListRow
                 icon={<LogOut size={18} />}
                 title={t('Sign Out')}
-                subtitle={t('Sign out of your driver session')}
+                subtitle={t('Always signed in until manual sign-out')}
                 onClick={handleLogout}
               />
             </div>
 
             {/* Clean Driver App Version Footer */}
             <div style={{ textAlign: 'center', padding: '8px 0', color: 'var(--color-text-secondary)', fontSize: '12px' }}>
-              GalaxyFleet Driver v1.0.0 (Corporate Edition) • Samsung Mobility
+              GalaxyFleet Driver v1.4.0 (Corporate Edition) • Samsung Mobility
             </div>
           </div>
         );
@@ -21080,32 +21325,15 @@ export function App() {
             </div>
           )}
 
-          <div style={{ padding: '12px', borderRadius: 'var(--radius-card)', background: 'var(--color-bg-subtle)' }}>
-            <div className="type-caption" style={{ fontWeight: 700, marginBottom: '8px' }}>{t('Language')}</div>
-            <LanguageSwitcher />
-          </div>
-
-          <div style={{ padding: '12px', borderRadius: 'var(--radius-card)', background: 'var(--color-bg-subtle)' }}>
-            <div className="type-caption" style={{ fontWeight: 700, marginBottom: '4px' }}>{t('Display Mode')}</div>
-            <div className="type-caption" style={{ marginBottom: '8px' }}>{t('Mobile View keeps a compact phone layout; Web View shows the full desktop layout.')}</div>
-            <DisplayModeToggle variant="full" id="profile-display-mode-toggle-1" />
-          </div>
-
-          <div style={{ padding: '12px', borderRadius: 'var(--radius-card)', background: 'var(--color-bg-subtle)' }}>
-            <div className="type-caption" style={{ fontWeight: 700, marginBottom: '8px' }}>{t('Appearance')}</div>
-            <Segmented
-              ariaLabel="Theme preference"
-              value={themePref}
-              onChange={setThemePref}
-              options={[
-                { value: 'system', label: t('Auto') },
-                { value: 'light', label: t('Light') },
-                { value: 'dark', label: t('Dark') },
-              ]}
-            />
-          </div>
-
           <div>
+            <ListRow
+              icon={<Settings size={18} />}
+              title={t('App Settings')}
+              subtitle={t('Manage language, theme, alerts & session')}
+              showChevron
+              id="profile-open-settings-btn"
+              onClick={() => setShowSettingsModal(true)}
+            />
             <ListRow
               icon={<User size={18} />}
               title={t('Edit Profile & Details')}
@@ -21123,32 +21351,6 @@ export function App() {
                 setProfileTab('PASSWORD');
               }}
             />
-            <ListRow
-              icon={<Bell size={18} />}
-              title={t('Push Notifications')}
-              subtitle={pushSubscribed ? t('Active on this device') : t('Receive booking & dispatch updates')}
-              showChevron
-              onClick={handleEnablePushNotifications}
-            />
-            <ListRow
-              icon={<Smartphone size={18} />}
-              title={t('Install GalaxyFleet App')}
-              subtitle={t('Add shortcut to your home screen')}
-              showChevron
-              onClick={handleInstallPwa}
-            />
-            {user.role === 'DRV' && (
-              <ListRow
-                icon={<Navigation size={18} />}
-                title={t('Driver Dispatch Console')}
-                subtitle={t('View assigned orders & periodic GPS check-ins')}
-                showChevron
-                onClick={() => {
-                  setNavSection('DRIVER');
-                  setSheetSnap('full');
-                }}
-              />
-            )}
             {isPrivileged && (
               <ListRow
                 icon={<ShieldCheck size={18} />}
@@ -21161,6 +21363,7 @@ export function App() {
             <ListRow
               icon={<LogOut size={18} />}
               title={t('Sign Out')}
+              subtitle={t('Auto sign-out after 30 min idle')}
               danger
               onClick={handleLogout}
             />

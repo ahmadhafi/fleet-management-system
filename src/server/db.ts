@@ -1274,7 +1274,8 @@ function seedDatabaseIfEmpty(db: AppDatabase) {
   insertSetting.run('gps_stale_threshold_minutes', '25');
   insertSetting.run('gps_retention_days', '90');
   insertSetting.run('booking_buffer_minutes', '15');
-  insertSetting.run('session_idle_timeout_minutes', '60');
+  insertSetting.run('session_idle_timeout_minutes', '30');
+  db.prepare("UPDATE system_settings SET value = '30' WHERE key = 'session_idle_timeout_minutes' AND value = '60'").run();
   insertSetting.run('tracking_rule', 'ASSIGNED_TRIP_OR_ACTIVE_DUTY');
 
   // Create initial Administrator account only once when no users exist in the database

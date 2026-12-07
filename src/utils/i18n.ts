@@ -1670,6 +1670,20 @@ export const TRANSLATION_ITEMS: TranslationItem[] = [
   { en: 'Lock your phone screen within 3 seconds to preview the full-screen alarm.', id: 'Kunci layar HP dalam 3 detik untuk melihat pratinjau alarm layar penuh.', ko: '전체 화면 알람을 미리 보려면 3초 이내에 화면을 잠그세요.' },
   { en: 'Battery Optimization Settings', id: 'Pengaturan Baterai Latar Belakang', ko: '백그라운드 배터리 설정' },
   { en: 'Native Android APK Connected', id: 'Aplikasi Android (APK) Aktif', ko: 'Android APK 연결됨' },
+  { en: 'App Settings', id: 'Pengaturan Aplikasi', ko: '앱 설정' },
+  { en: 'Language, appearance, alerts, & app setup', id: 'Bahasa, tampilan, notifikasi, & pemasangan aplikasi', ko: '언어, 화면 테마, 알림 및 앱 설치 설정' },
+  { en: 'Manage language, theme, alerts & session', id: 'Atur bahasa, tema, notifikasi & sesi login', ko: '언어, 테마, 알림 및 로그인 세션 관리' },
+  { en: 'Session & Security', id: 'Sesi & Keamanan', ko: '세션 및 보안' },
+  { en: 'Auto Sign-Out After 30 Min Inactivity', id: 'Keluar Otomatis Setelah 30 Menit Tidak Aktif', ko: '30분 미사용 시 자동 로그아웃' },
+  { en: 'Your session automatically locks after 30 minutes without activity on web or mobile.', id: 'Sesi Anda otomatis berakhir setelah 30 menit tidak digunakan di web maupun aplikasi.', ko: '웹 또는 모바일 앱에서 30분 동안 활동이 없으면 보안상 자동으로 로그아웃됩니다.' },
+  { en: 'Driver Session Stays Signed In', id: 'Sesi Driver Tetap Masuk (Permanen)', ko: '기사 계정 로그인 유지' },
+  { en: 'Your Driver account stays signed in continuously until you sign out manually.', id: 'Akun Driver Anda tetap login secara permanen sampai Anda menekan tombol keluar sendiri.', ko: '기사 계정은 직접 로그아웃할 때까지 로그인 상태가 계속 유지됩니다.' },
+  { en: 'Always signed in until manual sign-out', id: 'Tetap masuk sampai keluar manual', ko: '직접 로그아웃할 때까지 로그인 유지' },
+  { en: 'Auto sign-out after 30 min idle', id: 'Keluar otomatis setelah 30 menit diam', ko: '30분 미사용 시 자동 로그아웃' },
+  { en: 'Session expired after 30 minutes of inactivity. Please sign in again.', id: 'Sesi berakhir setelah 30 menit tidak aktif. Silakan masuk kembali.', ko: '30분 동안 활동이 없어 세션이 만료되었습니다. 다시 로그인해 주세요.' },
+  { en: 'App Installation', id: 'Pemasangan Aplikasi', ko: '앱 설치' },
+  { en: 'Installed App', id: 'Aplikasi Terpasang', ko: '설치된 앱' },
+  { en: 'Stay updated effortlessly with automatic background checks.', id: 'Pembaruan versi dicek otomatis secara berkala.', ko: '백그라운드에서 최신 버전을 자동으로 확인합니다.' },
 ];
 
 /**

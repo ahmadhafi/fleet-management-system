@@ -102,36 +102,22 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
     | undefined;
 
   const now = Date.now();
-  const isAndroidApkClient =
-    String(req.headers['x-client-platform'] || '').toLowerCase() === 'android-apk' ||
-    String(req.headers['user-agent'] || '').includes('GalaxyFleetAndroidAPK');
-  const idleMinutesRow = db.prepare("SELECT value FROM system_settings WHERE key = 'session_idle_timeout_minutes'").get() as { value: string } | undefined;
-  const baseIdleMs = (Number(idleMinutesRow?.value) || 60) * 60 * 1000;
-  const idleTimeoutMs = isAndroidApkClient ? Math.max(baseIdleMs, 24 * 60 * 60 * 1000) : baseIdleMs;
+  const reqPath = String(req.originalUrl || req.path || '');
+  const userAgent = String(req.headers['user-agent'] || '');
+  const isPassivePoll =
+    String(req.headers['x-background-poll'] || '').trim() === '1' ||
+    reqPath.includes('/api/live/stream') ||
+    (req.method === 'GET' && userAgent.includes('GalaxyFleetAndroidAPK') && !userAgent.includes('Mozilla/'));
 
   let userId: number;
 
   if (session) {
     if (session.revoked === 1) {
-      res.status(401).json({ error: 'Session has been signed out (AUTH-07)' });
+      res.status(401).json({ error: 'Session has been signed out (AUTH-07)', code: 'SESSION_SIGNED_OUT' });
       return;
     }
-    if (now > session.expires_at || now - session.last_active_at > idleTimeoutMs) {
-      db.prepare('UPDATE sessions SET revoked = 1 WHERE token = ?').run(sessionKey);
-      res.status(401).json({ error: 'Session expired due to inactivity (AUTH-07)' });
-      return;
-    }
-    db.prepare('UPDATE sessions SET last_active_at = ? WHERE token = ?').run(now, sessionKey);
     userId = session.user_id;
   } else if (parsed && process.env.VERCEL) {
-    // Re-hydrate session on cold Vercel serverless instance if valid HMAC token
-    db.prepare('INSERT OR IGNORE INTO sessions (token, user_id, created_at, last_active_at, expires_at, revoked) VALUES (?, ?, ?, ?, ?, 0)').run(
-      parsed.sessionId,
-      parsed.userId,
-      now,
-      now,
-      now + 24 * 3600 * 1000
-    );
     userId = parsed.userId;
   } else {
     res.status(401).json({ error: 'Invalid or expired session token (AUTH-01)' });
@@ -158,6 +144,41 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
   if (user.approval_status !== 'APPROVED') {
     res.status(403).json({ error: 'Account registration is pending Administrator approval' });
     return;
+  }
+
+  const isDriver = user.role === 'DRV';
+  if (!session && parsed && process.env.VERCEL) {
+    const hydrateTtlMs = isDriver ? 10 * 365 * 24 * 3600 * 1000 : 24 * 3600 * 1000;
+    // Re-hydrate session on cold Vercel serverless instance if valid HMAC token
+    db.prepare('INSERT OR IGNORE INTO sessions (token, user_id, created_at, last_active_at, expires_at, revoked) VALUES (?, ?, ?, ?, ?, 0)').run(
+      parsed.sessionId,
+      parsed.userId,
+      now,
+      now,
+      now + hydrateTtlMs
+    );
+  }
+
+  if (session) {
+    const idleMinutesRow = db.prepare("SELECT value FROM system_settings WHERE key = 'session_idle_timeout_minutes'").get() as { value: string } | undefined;
+    const parsedIdleMin = Number(idleMinutesRow?.value);
+    const idleTimeoutMs = (Number.isFinite(parsedIdleMin) && parsedIdleMin > 0 ? parsedIdleMin : 30) * 60 * 1000;
+
+    if (!isDriver) {
+      if (now > session.expires_at || now - session.last_active_at > idleTimeoutMs) {
+        db.prepare('UPDATE sessions SET revoked = 1 WHERE token = ?').run(sessionKey);
+        res.status(401).json({
+          error: 'Session expired due to inactivity (AUTH-07)',
+          code: 'SESSION_IDLE_EXPIRED',
+        });
+        return;
+      }
+      if (!isPassivePoll) {
+        db.prepare('UPDATE sessions SET last_active_at = ? WHERE token = ?').run(now, sessionKey);
+      }
+    } else if (!isPassivePoll) {
+      db.prepare('UPDATE sessions SET last_active_at = ? WHERE token = ?').run(now, sessionKey);
+    }
   }
 
   req.user = user;

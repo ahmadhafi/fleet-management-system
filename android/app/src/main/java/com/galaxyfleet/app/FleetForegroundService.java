@@ -395,6 +395,7 @@ public class FleetForegroundService extends Service {
                     conn.setRequestProperty("Cache-Control", "no-cache");
                     conn.setRequestProperty("User-Agent", USER_AGENT);
                     conn.setRequestProperty("X-Client-Platform", "android-apk");
+                    conn.setRequestProperty("X-Background-Poll", "1");
 
                     int code = conn.getResponseCode();
                     if (code == 401) {
@@ -507,6 +508,7 @@ public class FleetForegroundService extends Service {
             conn.setRequestProperty("Authorization", "Bearer " + token);
             conn.setRequestProperty("User-Agent", USER_AGENT);
             conn.setRequestProperty("X-Client-Platform", "android-apk");
+            conn.setRequestProperty("X-Background-Poll", "1");
 
             int code = conn.getResponseCode();
             if (code == 401) {
@@ -584,6 +586,7 @@ public class FleetForegroundService extends Service {
             conn.setRequestProperty("Authorization", "Bearer " + token);
             conn.setRequestProperty("User-Agent", USER_AGENT);
             conn.setRequestProperty("X-Client-Platform", "android-apk");
+            conn.setRequestProperty("X-Background-Poll", "1");
 
             int code = conn.getResponseCode();
             if (code == 401) {
