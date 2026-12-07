@@ -162,7 +162,7 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
   if (session) {
     const idleMinutesRow = db.prepare("SELECT value FROM system_settings WHERE key = 'session_idle_timeout_minutes'").get() as { value: string } | undefined;
     const parsedIdleMin = Number(idleMinutesRow?.value);
-    const idleTimeoutMs = (Number.isFinite(parsedIdleMin) && parsedIdleMin > 0 ? parsedIdleMin : 30) * 60 * 1000;
+    const idleTimeoutMs = (Number.isFinite(parsedIdleMin) && parsedIdleMin > 0 ? parsedIdleMin : 540) * 60 * 1000;
 
     if (!isDriver) {
       if (now > session.expires_at || now - session.last_active_at > idleTimeoutMs) {

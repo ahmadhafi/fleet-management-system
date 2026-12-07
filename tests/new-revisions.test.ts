@@ -5954,7 +5954,7 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
           .set('Authorization', `Bearer ${drvManualLogin.body.token}`);
         expect(drvAfterLogout.status).toBe(401);
 
-        // - Non-Drivers (EMP, FM, HWS, ADM) enforce 30-minute inactivity timeout (even on Android APK & despite background polls)
+        // - Non-Drivers (EMP, FM, HWS, ADM) stay signed in across 9-hour workday (07:00-16:00) and expire after > 9 hours idle (even on Android APK & despite background polls)
         const admLogin = await request(testApp).post('/api/auth/login').send({ group_username: 'admin', password: 'Admin@123' });
         expect(admLogin.status).toBe(200);
         const nonDriverRoles = [
@@ -5972,9 +5972,9 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
           };
           expect(rowBefore.expires_at - rowBefore.created_at).toBeLessThanOrEqual(25 * 3600 * 1000);
 
-          // Passive background poll must NOT refresh last_active_at
-          const fiveMinAgo = Date.now() - 5 * 60 * 1000;
-          db.prepare('UPDATE sessions SET last_active_at = ? WHERE token = ?').run(fiveMinAgo, sk);
+          // Passive background poll after 8h30m idle MUST still succeed AND must NOT refresh last_active_at
+          const eightHalfHoursAgo = Date.now() - (8 * 60 + 30) * 60 * 1000;
+          db.prepare('UPDATE sessions SET last_active_at = ? WHERE token = ?').run(eightHalfHoursAgo, sk);
           const passiveRes = await request(testApp)
             .get('/api/notifications')
             .set('Authorization', `Bearer ${nr.token}`)
@@ -5982,11 +5982,11 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
             .set('X-Background-Poll', '1');
           expect(passiveRes.status).toBe(200);
           const rowAfterPassive = db.prepare('SELECT last_active_at FROM sessions WHERE token = ?').get(sk) as { last_active_at: number };
-          expect(rowAfterPassive.last_active_at).toBe(fiveMinAgo);
+          expect(rowAfterPassive.last_active_at).toBe(eightHalfHoursAgo);
 
-          // Simulate 31 minutes idle -> both passive poll and active request reject with 401 SESSION_IDLE_EXPIRED
-          const idle31m = Date.now() - 31 * 60 * 1000;
-          db.prepare('UPDATE sessions SET last_active_at = ? WHERE token = ?').run(idle31m, sk);
+          // Simulate 9h 5m idle -> both passive poll and active request reject with 401 SESSION_IDLE_EXPIRED
+          const idle9h5m = Date.now() - (9 * 60 + 5) * 60 * 1000;
+          db.prepare('UPDATE sessions SET last_active_at = ? WHERE token = ?').run(idle9h5m, sk);
           const expiredPoll = await request(testApp)
             .get('/api/notifications')
             .set('Authorization', `Bearer ${nr.token}`)
@@ -6168,12 +6168,24 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         expect(activePushRow.delivery_status).toBe('PUSH_AND_IN_APP_SENT');
 
         const freshEmpSk = String(freshEmp.body.token).split('.')[0];
-        db.prepare('UPDATE sessions SET last_active_at = ? WHERE token = ?').run(Date.now() - 35 * 60_000, freshEmpSk);
+        // Still within 9-hour workday (8h30m idle) -> reminder push MUST still be delivered to user
+        db.prepare('UPDATE sessions SET last_active_at = ? WHERE token = ?').run(Date.now() - (8 * 60 + 30) * 60_000, freshEmpSk);
+        const workdayPushNotifId = sendUserNotification(db, {
+          userId: freshEmp.body.user.id,
+          triggerType: 'TRIP_10MIN_DEPARTURE_REMINDER',
+          title: 'Car Departing in 10 Min',
+          body: 'Workday reminder must be delivered during 9-hour session',
+        });
+        const workdayPushRow = db.prepare('SELECT delivery_status FROM notifications WHERE id = ?').get(workdayPushNotifId) as { delivery_status: string };
+        expect(workdayPushRow.delivery_status).toBe('PUSH_AND_IN_APP_SENT');
+
+        // Past 9-hour idle limit (9h05m idle) -> background push suppressed
+        db.prepare('UPDATE sessions SET last_active_at = ? WHERE token = ?').run(Date.now() - (9 * 60 + 5) * 60_000, freshEmpSk);
         const idlePushNotifId = sendUserNotification(db, {
           userId: freshEmp.body.user.id,
           triggerType: 'TRIP_COMPLETED',
           title: 'Trip Completed',
-          body: 'Idle session must suppress background push',
+          body: 'Idle session past 9 hours must suppress background push',
         });
         const idlePushRow = db.prepare('SELECT delivery_status FROM notifications WHERE id = ?').get(idlePushNotifId) as { delivery_status: string };
         expect(idlePushRow.delivery_status).toBe('IN_APP_STORED');

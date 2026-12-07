@@ -71,7 +71,7 @@ export function sendUserNotification(
     auth: string;
   }>;
 
-  // Enforce A1: non-drivers stop receiving background push/SSE alerts once 30-min idle session expires; Drivers stay active until manual sign-out
+  // Enforce A1: non-drivers keep receiving background push/SSE alerts across the 9-hour workday (07:00-16:00) and stop once 9-hour idle session expires; Drivers stay active until manual sign-out
   let canDeliverBackground = false;
   try {
     const recipient = db.prepare('SELECT role, is_active FROM users WHERE id = ?').get(params.userId) as
@@ -87,7 +87,7 @@ export function sendUserNotification(
           | { value: string }
           | undefined;
         const parsedIdleMin = Number(idleRow?.value);
-        const idleTimeoutMs = (Number.isFinite(parsedIdleMin) && parsedIdleMin > 0 ? parsedIdleMin : 30) * 60 * 1000;
+        const idleTimeoutMs = (Number.isFinite(parsedIdleMin) && parsedIdleMin > 0 ? parsedIdleMin : 540) * 60 * 1000;
         const activeSess = db
           .prepare('SELECT 1 as ok FROM sessions WHERE user_id = ? AND revoked = 0 AND expires_at > ? AND last_active_at >= ? LIMIT 1')
           .get(params.userId, nowMs, nowMs - idleTimeoutMs);

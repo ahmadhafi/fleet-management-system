@@ -108,7 +108,7 @@ declare global {
 }
 
 const LAST_ACTIVITY_STORAGE_KEY = 'gf_last_activity_ms';
-const NON_DRIVER_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
+const NON_DRIVER_IDLE_TIMEOUT_MS = 9 * 60 * 60 * 1000;
 
 function readLastActivityMs(): number | null {
   try {
@@ -1590,7 +1590,7 @@ export function App() {
             setUser(null);
             setAuthMessage({
               type: 'error',
-              text: 'Session expired after 30 minutes of inactivity. Please sign in again.',
+              text: 'Session expired after 9 hours of inactivity. Please sign in again.',
             });
             return undefined;
           }
@@ -1617,7 +1617,7 @@ export function App() {
         if (wasLocallyIdle || (typeof err?.message === 'string' && err.message.toLowerCase().includes('inactivity'))) {
           setAuthMessage({
             type: 'error',
-            text: 'Session expired after 30 minutes of inactivity. Please sign in again.',
+            text: 'Session expired after 9 hours of inactivity. Please sign in again.',
           });
         }
       })
@@ -2834,7 +2834,7 @@ export function App() {
       setStatusBanner(null);
       setAuthMessage({
         type: 'error',
-        text: reasonMessage || t('Session expired after 30 minutes of inactivity. Please sign in again.'),
+        text: reasonMessage || t('Session expired after 9 hours of inactivity. Please sign in again.'),
       });
     },
     [t]
@@ -2869,7 +2869,7 @@ export function App() {
       const detail = (evt as CustomEvent<{ code?: string; error?: string }>)?.detail;
       const isIdle = detail?.code === 'SESSION_IDLE_EXPIRED';
       forceSessionSignOut(
-        isIdle ? t('Session expired after 30 minutes of inactivity. Please sign in again.') : undefined
+        isIdle ? t('Session expired after 9 hours of inactivity. Please sign in again.') : undefined
       );
     };
 
@@ -2892,7 +2892,7 @@ export function App() {
       const lastAct = readLastActivityMs();
       if (lastAct !== null && Date.now() - lastAct >= NON_DRIVER_IDLE_TIMEOUT_MS) {
         apiRequest('/api/auth/logout', { method: 'POST', passivePoll: true }).catch(() => {});
-        forceSessionSignOut(t('Session expired after 30 minutes of inactivity. Please sign in again.'));
+        forceSessionSignOut(t('Session expired after 9 hours of inactivity. Please sign in again.'));
       }
     };
 
@@ -11048,12 +11048,12 @@ export function App() {
                 <div className="type-caption" style={{ fontWeight: 700 }}>{t('Session & Security')}</div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 700, fontSize: '13px', color: 'var(--color-text-primary)' }}>
                   <ShieldCheck size={16} style={{ color: 'var(--color-samsung-blue)', flexShrink: 0 }} />
-                  <span>{user.role === 'DRV' ? t('Driver Session Stays Signed In') : t('Auto Sign-Out After 30 Min Inactivity')}</span>
+                  <span>{user.role === 'DRV' ? t('Driver Session Stays Signed In') : t('Auto Sign-Out After 9 Hours Inactivity')}</span>
                 </div>
                 <div className="type-caption">
                   {user.role === 'DRV'
                     ? t('Your Driver account stays signed in continuously until you sign out manually.')
-                    : t('Your session automatically locks after 30 minutes without activity on web or mobile.')}
+                    : t('Your session stays active across the 9-hour workday (07:00–16:00) so you never miss reminders, and locks after 9 hours of inactivity.')}
                 </div>
               </div>
 
@@ -21899,7 +21899,7 @@ export function App() {
             <ListRow
               icon={<LogOut size={18} />}
               title={t('Sign Out')}
-              subtitle={t('Auto sign-out after 30 min idle')}
+              subtitle={t('Auto sign-out after 9 hours idle')}
               danger
               onClick={handleLogout}
             />
