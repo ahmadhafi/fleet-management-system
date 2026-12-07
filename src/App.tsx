@@ -60,7 +60,7 @@ import { apiRequest, getStoredToken, setStoredToken, urlBase64ToUint8Array } fro
 import { AppShell, AdminShell, type NavSection, type AdminModule } from './components/AppShell';
 import { DriverScheduleCalendar, isHistoryTripRecord, todayLocalDateStr } from './components/DriverScheduleCalendar';
 import { BottomSheet, type SnapPoint } from './components/BottomSheet';
-import { ReceiptReportSheet, RECEIPT_REPORT_CATEGORIES } from './components/ReceiptReportSheet';
+import { ReceiptReportSheet, RECEIPT_REPORT_CATEGORIES, openPrintableHtmlDocument } from './components/ReceiptReportSheet';
 import {
   MapView,
   estimateRouteMetrics,
@@ -793,7 +793,7 @@ export function App() {
   const [reportApprovalSubmitting, setReportApprovalSubmitting] = useState<boolean>(false);
   const reportApprovalSnoozedRef = useRef<Record<string, boolean>>({});
   const [showResetModal, setShowResetModal] = useState<boolean>(false);
-  const [resetMode, setResetMode] = useState<'OPERATIONS_ONLY' | 'FACTORY_RESET'>('OPERATIONS_ONLY');
+  const [resetMode, setResetMode] = useState<'REPORTS_ONLY' | 'OPERATIONS_ONLY' | 'FACTORY_RESET'>('REPORTS_ONLY');
   const [resetConfirmCode, setResetConfirmCode] = useState<string>('');
   const [resetVehicleOdometers, setResetVehicleOdometers] = useState<Record<number, string>>({});
   const [resetLoading, setResetLoading] = useState<boolean>(false);
@@ -10148,7 +10148,20 @@ export function App() {
                 <button
                   type="button"
                   className="gf-btn gf-btn-primary pressable"
-                  onClick={() => window.print()}
+                  onClick={async () => {
+                    try {
+                      const tok = getStoredToken();
+                      const resp = await fetch('/api/reports/executive-pdf?format=html', {
+                        headers: tok ? { Authorization: `Bearer ${tok}` } : {},
+                      });
+                      if (resp.ok) {
+                        const html = await resp.text();
+                        openPrintableHtmlDocument(html);
+                        return;
+                      }
+                    } catch {}
+                    window.print();
+                  }}
                   style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
                 >
                   <Printer size={16} /> Print / Save PDF
@@ -10382,6 +10395,41 @@ export function App() {
                 </label>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                   <label
+                    id="reset-mode-reports-only-label"
+                    style={{
+                      display: 'flex',
+                      alignItems: 'flex-start',
+                      gap: '10px',
+                      padding: '12px 14px',
+                      borderRadius: '10px',
+                      border: resetMode === 'REPORTS_ONLY' ? '2px solid #0072de' : '1px solid #cbd5e1',
+                      background: resetMode === 'REPORTS_ONLY' ? '#f0f7ff' : '#ffffff',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <input
+                      id="reset-mode-reports-only"
+                      type="radio"
+                      name="resetMode"
+                      value="REPORTS_ONLY"
+                      checked={resetMode === 'REPORTS_ONLY'}
+                      onChange={() => setResetMode('REPORTS_ONLY')}
+                      style={{ marginTop: '3px' }}
+                    />
+                    <div>
+                      <div style={{ fontWeight: 800, fontSize: '14px', color: '#0f172a', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                        <span>1. Reset Report, Receipt &amp; Analytics Data Only</span>
+                        <span style={{ background: '#ebf5ff', color: '#005bb5', fontSize: '11px', fontWeight: 800, padding: '2px 8px', borderRadius: '9999px' }}>
+                          Ideal After Testing
+                        </span>
+                      </div>
+                      <div style={{ fontSize: '12px', color: '#475569', marginTop: '4px', lineHeight: 1.5 }}>
+                        Clears all report data to zero: usage analytics, department cost allocation, parking &amp; toll receipts, fuel/EV/maintenance logs, weekly/monthly report approvals, test trips, and audit trail — while keeping all registered vehicles (including odometers), drivers, users, and 13 groups intact.
+                      </div>
+                    </div>
+                  </label>
+
+                  <label
                     style={{
                       display: 'flex',
                       alignItems: 'flex-start',
@@ -10403,7 +10451,7 @@ export function App() {
                     />
                     <div>
                       <div style={{ fontWeight: 800, fontSize: '14px', color: '#0f172a', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                        <span>1. Reset Test Operations & Trips</span>
+                        <span>2. Reset Test Operations, Trips &amp; Report Data + Set Starting Odometers</span>
                         <span style={{ background: '#ebf5ff', color: '#005bb5', fontSize: '11px', fontWeight: 800, padding: '2px 8px', borderRadius: '9999px' }}>
                           Recommended for Real Fleet Launch
                         </span>
@@ -10418,7 +10466,7 @@ export function App() {
                         <div style={{ color: '#b91c1c', fontWeight: 700, marginTop: '4px' }}>
                           ERASED ONLY:
                         </div>
-                        <div style={{ color: '#475569' }}>Test trip requests, bookings, driver dispatches, odometer logs, test receipts, and GPS breadcrumbs.</div>
+                        <div style={{ color: '#475569' }}>All test trips, bookings, driver dispatches, odometer logs, receipt scans, report approvals, usage analytics, audit trail, and GPS breadcrumbs.</div>
                       </div>
                     </div>
                   </label>
@@ -10445,10 +10493,10 @@ export function App() {
                     />
                     <div>
                       <div style={{ fontWeight: 800, fontSize: '14px', color: '#dc2626' }}>
-                        2. Complete Clean Factory Reset (Clean Production Slate)
+                        3. Complete Clean Factory Reset (Clean Production Slate + Wipe All Report Data)
                       </div>
                       <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>
-                        Wipes all test vehicles, test drivers, test trips, bookings, expenses, and non-admin users. Returns system to clean production slate (13 official Groups and Admin account) so you can register real cars and drivers from scratch.
+                        Wipes all test vehicles, test drivers, test trips, bookings, expenses, report approvals, audit logs, uploaded receipt documents, and non-admin users. Returns system to a clean production slate (13 official Groups and Admin account).
                       </div>
                     </div>
                   </label>
@@ -10548,6 +10596,13 @@ export function App() {
                           confirmation_code: 'RESET',
                         }),
                       });
+                      setUsageAnalytics(null);
+                      setCostEfficiencyData(null);
+                      setDriverDutyData(null);
+                      setReportApprovals([]);
+                      setReportApprovalPopup(null);
+                      setExpenses([]);
+                      setAuditEvents([]);
                       setStatusBanner({ type: 'success', text: res.message || 'System data reset executed successfully.' });
                       setShowResetModal(false);
                       setResetConfirmCode('');
@@ -17366,15 +17421,48 @@ export function App() {
                   <p className="type-caption">Financial and operational performance summary. All expenditures strictly denominated in Indonesian Rupiah (IDR).</p>
                 </div>
                 <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', width: '100%' }}>
-                  <a
-                    href="/api/reports/executive-pdf"
-                    target="_blank"
-                    rel="noreferrer"
+                  <button
+                    id="btn-open-executive-pdf"
+                    type="button"
                     className="gf-btn gf-btn-primary gf-btn-sm pressable"
-                    style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '5px', minHeight: '32px', padding: '4px 10px', fontSize: '12px', flex: '1 1 auto' }}
+                    onClick={async () => {
+                      try {
+                        const tok = getStoredToken();
+                        const resp = await fetch('/api/reports/executive-pdf?format=html', {
+                          headers: tok ? { Authorization: `Bearer ${tok}` } : {},
+                        });
+                        if (!resp.ok) throw new Error('Failed to load Executive Report PDF');
+                        const html = await resp.text();
+                        openPrintableHtmlDocument(html);
+                      } catch (err: any) {
+                        setStatusBanner({ type: 'danger', text: err?.message || 'Unable to open Executive Report PDF.' });
+                      }
+                    }}
+                    style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '5px', minHeight: '32px', padding: '4px 10px', fontSize: '12px', flex: '1 1 auto' }}
                   >
                     <FileDown size={14} /> Open Executive Report (PDF/Print)
-                  </a>
+                  </button>
+                  <button
+                    id="btn-open-parking-toll-a4-pdf"
+                    type="button"
+                    className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                    onClick={async () => {
+                      try {
+                        const tok = getStoredToken();
+                        const resp = await fetch('/api/reports/receipts-pdf?category=PARKING_TOLL&format=html', {
+                          headers: tok ? { Authorization: `Bearer ${tok}` } : {},
+                        });
+                        if (!resp.ok) throw new Error('Failed to load Parking & Toll A4 PDF');
+                        const html = await resp.text();
+                        openPrintableHtmlDocument(html);
+                      } catch (err: any) {
+                        setStatusBanner({ type: 'danger', text: err?.message || 'Unable to open Parking & Toll A4 PDF.' });
+                      }
+                    }}
+                    style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '5px', minHeight: '32px', padding: '4px 10px', fontSize: '12px', flex: '1 1 auto' }}
+                  >
+                    <Printer size={14} /> {t('Parking & Toll Struk (1-Page A4 PDF)')}
+                  </button>
                   <button
                     type="button"
                     className="gf-btn gf-btn-secondary gf-btn-sm pressable"
@@ -17389,9 +17477,9 @@ export function App() {
                       className="gf-btn gf-btn-sm pressable"
                       onClick={() => setShowResetModal(true)}
                       style={{ background: '#fef2f2', color: '#dc2626', border: '1px solid #fecaca', fontWeight: 700, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '5px', minHeight: '32px', padding: '4px 10px', fontSize: '12px', flex: '1 1 auto' }}
-                      title="Reset test operational data to insert real data"
+                      title="Reset report data, operational test data, or factory reset"
                     >
-                      <Trash2 size={13} /> Reset Test Data & Setup Real Fleet
+                      <Trash2 size={13} /> Reset Report / Test Data
                     </button>
                   )}
                 </div>

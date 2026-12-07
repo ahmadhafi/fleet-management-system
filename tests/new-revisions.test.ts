@@ -6359,6 +6359,140 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         expect(Number(geoSeinS.body.results[0]?.lat)).toBeCloseTo(-6.210764, 4);
       }, 30000);
     });
+
+    describe('Report Data Reset (REPORTS_ONLY / FACTORY_RESET) & 1-Page A4 Parking/Toll Receipt Summary PDF', () => {
+      it('resets report approvals, audit logs, and expenses cleanly while preserving vehicles/drivers in REPORTS_ONLY mode, and generates 1-page A4 Parking & Toll summary grouped per category, per driver, and per trip', async () => {
+        resetDbForTesting(':memory:');
+        const testApp = createApp();
+        const db = getDb();
+
+        const admRes = await request(testApp).post('/api/auth/login').send({ group_username: 'admin', password: 'Admin@123' });
+        const drvRes = await request(testApp).post('/api/auth/login').send({ group_username: 'drv_budi', password: 'Driver@123' });
+        const empRes = await request(testApp).post('/api/auth/login').send({ group_username: 'emp_alex', password: 'Emp@123' });
+        expect(admRes.status).toBe(200);
+        expect(drvRes.status).toBe(200);
+        expect(empRes.status).toBe(200);
+
+        const admTok = admRes.body.token;
+        const drvTok = drvRes.body.token;
+        const empTok = empRes.body.token;
+
+        // 1. Create a trip + Parking & Toll receipts + report approval entry
+        const startIso = new Date(Date.now() + 2 * 3600_000).toISOString();
+        const endIso = new Date(Date.now() + 4 * 3600_000).toISOString();
+        const tripRes = await request(testApp)
+          .post('/api/trips')
+          .set('Authorization', `Bearer ${empTok}`)
+          .send({
+            vehicle_id: 1,
+            purpose: 'SEIN-P to SEIN-S Sales Review',
+            origin: 'Samsung Electronics Indonesia Factory (SEIN-P)',
+            destination: 'PT Samsung Electronics Indonesia Sales (SEIN-S)',
+            start_time: startIso,
+            end_time: endIso,
+            passenger_count: 1,
+          });
+        expect(tripRes.status).toBe(201);
+        const tripId = Number(tripRes.body.tripId);
+
+        const dummyImg = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+        const tollExp = await request(testApp)
+          .post('/api/expenses')
+          .set('Authorization', `Bearer ${drvTok}`)
+          .send({
+            vehicle_id: 1,
+            trip_request_id: tripId,
+            category: 'Toll',
+            amount: 18000,
+            description: 'Tol Cikarang Utama - Semanggi',
+            receipt_data_url: dummyImg,
+            receipt_filename: 'tol_cikarang.png',
+          });
+        expect(tollExp.status).toBe(201);
+
+        const parkExp = await request(testApp)
+          .post('/api/expenses')
+          .set('Authorization', `Bearer ${drvTok}`)
+          .send({
+            vehicle_id: 1,
+            trip_request_id: tripId,
+            category: 'Parking',
+            amount: 12000,
+            description: 'Parkir SEIN-S Mas Mansyur',
+            receipt_data_url: dummyImg,
+            receipt_filename: 'parkir_seins.png',
+          });
+        expect(parkExp.status).toBe(201);
+
+        // Trigger periodic report_approvals population
+        const repBefore = await request(testApp).get('/api/reports/approvals').set('Authorization', `Bearer ${admTok}`);
+        expect(repBefore.status).toBe(200);
+        expect(repBefore.body.approvals.length).toBeGreaterThan(0);
+
+        // 2. Verify GET /api/reports/receipts-pdf JSON summary (per category, per driver, per trip, money used)
+        const jsonPdf = await request(testApp)
+          .get(`/api/reports/receipts-pdf?category=PARKING_TOLL&trip_id=${tripId}&format=json`)
+          .set('Authorization', `Bearer ${admTok}`);
+        expect(jsonPdf.status).toBe(200);
+        expect(jsonPdf.body.count).toBe(2);
+        expect(jsonPdf.body.grand_total_idr).toBe(30000);
+        expect(jsonPdf.body.summary_by_category.map((c: any) => c.category)).toEqual(['Parking', 'Toll']);
+        expect(jsonPdf.body.summary_by_driver.length).toBe(1);
+        expect(jsonPdf.body.summary_by_driver[0].total_amount).toBe(30000);
+        expect(jsonPdf.body.summary_by_trip.length).toBe(1);
+        expect(jsonPdf.body.summary_by_trip[0].trip_id).toBe(tripId);
+        expect(jsonPdf.body.summary_by_trip[0].total_amount).toBe(30000);
+
+        // Verify HTML 1-Page A4 output matches the reference layout
+        const htmlPdf = await request(testApp)
+          .get(`/api/reports/receipts-pdf?category=PARKING_TOLL&trip_id=${tripId}&format=html`)
+          .set('Authorization', `Bearer ${admTok}`);
+        expect(htmlPdf.status).toBe(200);
+        expect(htmlPdf.headers['content-type']).toContain('text/html');
+        expect(htmlPdf.text).toContain('@page { size: A4 portrait;');
+        expect(htmlPdf.text).toContain('PT Samsung Electronics Indonesia');
+        expect(htmlPdf.text).toContain('Struk Digital Transaksi Parkir &amp; Tol');
+        expect(htmlPdf.text).toContain('Total Transaksi : Rp. 30.000');
+        expect(htmlPdf.text).toContain('Total Dana Terpakai (Used) : Rp. 30.000');
+        expect(htmlPdf.text).toContain('Dana Terpakai per Driver:');
+        expect(htmlPdf.text).toContain('Per Trip:');
+
+        // 3. Execute REPORTS_ONLY reset -> wipes report_approvals, expenses, trips, audit_events while keeping vehicles & drivers
+        const vehCountBefore = (db.prepare('SELECT COUNT(*) as c FROM vehicles').get() as { c: number }).c;
+        const drvCountBefore = (db.prepare('SELECT COUNT(*) as c FROM driver_profiles').get() as { c: number }).c;
+        const vehOdoBefore = (db.prepare('SELECT current_odometer FROM vehicles WHERE id = 1').get() as { current_odometer: number }).current_odometer;
+
+        const resetRepRes = await request(testApp)
+          .post('/api/admin/system/reset-data')
+          .set('Authorization', `Bearer ${admTok}`)
+          .send({ mode: 'REPORTS_ONLY', confirmation_code: 'RESET' });
+        expect(resetRepRes.status).toBe(200);
+        expect(resetRepRes.body.success).toBe(true);
+        expect(resetRepRes.body.mode).toBe('REPORTS_ONLY');
+
+        expect((db.prepare('SELECT COUNT(*) as c FROM report_approvals').get() as { c: number }).c).toBe(0);
+        expect((db.prepare('SELECT COUNT(*) as c FROM expenses').get() as { c: number }).c).toBe(0);
+        expect((db.prepare('SELECT COUNT(*) as c FROM trip_requests').get() as { c: number }).c).toBe(0);
+        expect((db.prepare('SELECT COUNT(*) as c FROM audit_events').get() as { c: number }).c).toBe(1);
+        expect((db.prepare('SELECT COUNT(*) as c FROM vehicles').get() as { c: number }).c).toBe(vehCountBefore);
+        expect((db.prepare('SELECT COUNT(*) as c FROM driver_profiles').get() as { c: number }).c).toBe(drvCountBefore);
+        expect((db.prepare('SELECT current_odometer FROM vehicles WHERE id = 1').get() as { current_odometer: number }).current_odometer).toBe(vehOdoBefore);
+        expect((db.prepare('SELECT petty_cash_balance FROM driver_profiles WHERE id = 1').get() as { petty_cash_balance: number }).petty_cash_balance).toBe(2500000);
+
+        // Verify immutable audit trigger was cleanly restored after reset
+        expect(() => db.prepare('DELETE FROM audit_events').run()).toThrow(/immutable/i);
+
+        // 4. Verify FACTORY_RESET also clears report_approvals & old audit_events
+        const factoryRes = await request(testApp)
+          .post('/api/admin/system/reset-data')
+          .set('Authorization', `Bearer ${admTok}`)
+          .send({ mode: 'FACTORY_RESET', confirmation_code: 'RESET' });
+        expect(factoryRes.status).toBe(200);
+        expect((db.prepare('SELECT COUNT(*) as c FROM report_approvals').get() as { c: number }).c).toBe(0);
+        expect((db.prepare('SELECT COUNT(*) as c FROM audit_events').get() as { c: number }).c).toBe(1);
+        expect((db.prepare('SELECT COUNT(*) as c FROM vehicles').get() as { c: number }).c).toBe(0);
+      }, 30000);
+    });
   });
 });
 

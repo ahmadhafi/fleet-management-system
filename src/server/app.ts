@@ -12122,7 +12122,7 @@ export function createApp() {
     res.json({ per_driver: perDriver, recent: parsedRecent });
   });
 
-  // Admin System Reset: Clean Production Slate or Reset Operations Only
+  // Admin System Reset: Report Data Only, Operations & Reports, or Complete Clean Factory Reset
   app.post('/api/admin/system/reset-data', requireAuth, requireRoles(['ADM']), (req: Request, res: Response) => {
     const { mode, vehicle_odometers, confirmation_code } = req.body || {};
     if (confirmation_code !== 'RESET') {
@@ -12135,56 +12135,10 @@ export function createApp() {
         db.exec('DROP TRIGGER IF EXISTS prevent_approval_decision_delete;');
         db.exec('DROP TRIGGER IF EXISTS prevent_approval_decision_update;');
         db.exec('DROP TRIGGER IF EXISTS prevent_assignment_delete;');
+        db.exec('DROP TRIGGER IF EXISTS prevent_audit_update;');
+        db.exec('DROP TRIGGER IF EXISTS prevent_audit_delete;');
 
-        if (mode === 'OPERATIONS_ONLY') {
-          db.prepare('DELETE FROM trip_events').run();
-          db.prepare('DELETE FROM location_reports').run();
-          db.prepare('DELETE FROM assignments').run();
-          db.prepare('DELETE FROM booking_history').run();
-          db.prepare('DELETE FROM approval_decisions').run();
-          db.prepare('DELETE FROM bookings').run();
-          db.prepare('DELETE FROM operational_fund_transactions').run();
-          db.prepare('DELETE FROM operational_fund_topup_requests').run();
-          db.prepare('UPDATE trip_stops SET parking_expense_id = NULL').run();
-          db.prepare('DELETE FROM expense_decisions').run();
-          db.prepare('DELETE FROM expenses').run();
-          db.prepare('DELETE FROM trip_stops').run();
-          db.prepare('DELETE FROM driver_pretrip_checks').run();
-          db.prepare('DELETE FROM vehicle_etoll_transactions').run();
-          db.prepare('DELETE FROM sos_incidents').run();
-          db.prepare('DELETE FROM trip_ratings').run();
-          db.prepare('DELETE FROM driver_standby_requests').run();
-          db.prepare('DELETE FROM fuel_records').run();
-          db.prepare('DELETE FROM ev_charging_records').run();
-          db.prepare('DELETE FROM maintenance_records').run();
-          db.prepare('DELETE FROM negotiation_requests').run();
-          db.prepare('DELETE FROM password_reset_requests').run();
-          db.prepare('DELETE FROM trip_requests').run();
-          db.prepare('DELETE FROM notifications').run();
-
-          // Reset vehicles odometers and reset status to Available
-          const vehicles = db.prepare('SELECT id FROM vehicles').all() as Array<{ id: number }>;
-          const updateVeh = db.prepare(
-            "UPDATE vehicles SET current_odometer = ?, status = ?, battery_percent = 100, standby_reason = NULL, updated_at = datetime('now') WHERE id = ?"
-          );
-          for (const v of vehicles) {
-            const newOdo =
-              vehicle_odometers && typeof vehicle_odometers[v.id] === 'number'
-                ? Math.max(0, Math.round(vehicle_odometers[v.id]))
-                : 0;
-            updateVeh.run(newOdo, 'Available', v.id);
-          }
-
-          // Reset driver availability, standby state, and Operational Funds balance to Rp 2,500,000
-          db.prepare(
-            "UPDATE driver_profiles SET availability_status = 'Active', petty_cash_balance = 2500000, is_standby_blocked = 0, standby_purpose = NULL, standby_expense_limit = 0, standby_request_id = NULL, standby_started_at = NULL, standby_until = NULL"
-          ).run();
-
-          recordAudit(db, req.user, 'ADMIN_OPERATIONS_RESET', 'SYSTEM', 0, null, {
-            mode: 'OPERATIONS_ONLY',
-            vehicles_reset: vehicles.length,
-          });
-        } else if (mode === 'FACTORY_RESET') {
+        const wipeOperationalAndReportTables = () => {
           db.prepare('DELETE FROM trip_events').run();
           db.prepare('DELETE FROM location_reports').run();
           db.prepare('DELETE FROM assignments').run();
@@ -12213,6 +12167,88 @@ export function createApp() {
           db.prepare('DELETE FROM notifications').run();
           db.prepare('UPDATE documents SET replaced_by_id = NULL').run();
           db.prepare('DELETE FROM documents').run();
+          db.prepare('DELETE FROM audit_events').run();
+        };
+
+        const recreateImmutableTriggers = () => {
+          db.exec(`
+            CREATE TRIGGER IF NOT EXISTS prevent_approval_decision_update
+            BEFORE UPDATE ON approval_decisions
+            BEGIN
+              SELECT RAISE(ABORT, 'Approval decisions are immutable and cannot be updated (REQ-06)');
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS prevent_approval_decision_delete
+            BEFORE DELETE ON approval_decisions
+            BEGIN
+              SELECT RAISE(ABORT, 'Approval decisions are immutable and cannot be deleted (REQ-06)');
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS prevent_assignment_delete
+            BEFORE DELETE ON assignments
+            BEGIN
+              SELECT RAISE(ABORT, 'Assignment records are append-only and cannot be deleted (ASN-04)');
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS prevent_audit_update
+            BEFORE UPDATE ON audit_events
+            BEGIN
+              SELECT RAISE(ABORT, 'Audit events are immutable and cannot be modified (AUD-02)');
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS prevent_audit_delete
+            BEFORE DELETE ON audit_events
+            BEGIN
+              SELECT RAISE(ABORT, 'Audit events are immutable and cannot be deleted (AUD-02)');
+            END;
+          `);
+        };
+
+        if (mode === 'REPORTS_ONLY') {
+          wipeOperationalAndReportTables();
+
+          // Keep vehicle plates, specs & current odometers intact; clear e-Toll balance & standby flags
+          db.prepare(
+            "UPDATE vehicles SET status = 'Available', standby_reason = NULL, etoll_balance = 0, updated_at = datetime('now') WHERE status != 'Retired'"
+          ).run();
+
+          // Restore driver Operational Funds balance to Rp 2,500,000 & active availability
+          db.prepare(
+            "UPDATE driver_profiles SET availability_status = 'Active', petty_cash_balance = 2500000, is_standby_blocked = 0, standby_purpose = NULL, standby_expense_limit = 0, standby_request_id = NULL, standby_started_at = NULL, standby_until = NULL"
+          ).run();
+
+          recreateImmutableTriggers();
+          recordAudit(db, req.user, 'ADMIN_REPORT_DATA_RESET', 'SYSTEM', 0, null, {
+            mode: 'REPORTS_ONLY',
+          });
+        } else if (mode === 'OPERATIONS_ONLY') {
+          wipeOperationalAndReportTables();
+
+          // Reset vehicles odometers, e-Toll balances, and status to Available
+          const vehicles = db.prepare('SELECT id FROM vehicles').all() as Array<{ id: number }>;
+          const updateVeh = db.prepare(
+            "UPDATE vehicles SET current_odometer = ?, status = ?, battery_percent = 100, etoll_balance = 0, standby_reason = NULL, updated_at = datetime('now') WHERE id = ?"
+          );
+          for (const v of vehicles) {
+            const newOdo =
+              vehicle_odometers && typeof vehicle_odometers[v.id] === 'number'
+                ? Math.max(0, Math.round(vehicle_odometers[v.id]))
+                : 0;
+            updateVeh.run(newOdo, 'Available', v.id);
+          }
+
+          // Reset driver availability, standby state, and Operational Funds balance to Rp 2,500,000
+          db.prepare(
+            "UPDATE driver_profiles SET availability_status = 'Active', petty_cash_balance = 2500000, is_standby_blocked = 0, standby_purpose = NULL, standby_expense_limit = 0, standby_request_id = NULL, standby_started_at = NULL, standby_until = NULL"
+          ).run();
+
+          recreateImmutableTriggers();
+          recordAudit(db, req.user, 'ADMIN_OPERATIONS_RESET', 'SYSTEM', 0, null, {
+            mode: 'OPERATIONS_ONLY',
+            vehicles_reset: vehicles.length,
+          });
+        } else if (mode === 'FACTORY_RESET') {
+          wipeOperationalAndReportTables();
           db.prepare('UPDATE vehicles SET default_driver_id = NULL').run();
           db.prepare('DELETE FROM vehicles').run();
           db.prepare('DELETE FROM driver_profiles').run();
@@ -12226,32 +12262,14 @@ export function createApp() {
             "INSERT OR REPLACE INTO system_settings (key, value, updated_at) VALUES ('demo_seed_suppressed', '1', datetime('now'))"
           ).run();
 
+          recreateImmutableTriggers();
           recordAudit(db, req.user, 'ADMIN_FACTORY_RESET', 'SYSTEM', 0, null, {
             mode: 'FACTORY_RESET',
           });
         } else {
-          throw new Error('Invalid reset mode specified. Supported modes: OPERATIONS_ONLY, FACTORY_RESET');
+          recreateImmutableTriggers();
+          throw new Error('Invalid reset mode specified. Supported modes: REPORTS_ONLY, OPERATIONS_ONLY, FACTORY_RESET');
         }
-
-        db.exec(`
-          CREATE TRIGGER IF NOT EXISTS prevent_approval_decision_update
-          BEFORE UPDATE ON approval_decisions
-          BEGIN
-            SELECT RAISE(ABORT, 'Approval decisions are immutable and cannot be updated (REQ-06)');
-          END;
-
-          CREATE TRIGGER IF NOT EXISTS prevent_approval_decision_delete
-          BEFORE DELETE ON approval_decisions
-          BEGIN
-            SELECT RAISE(ABORT, 'Approval decisions are immutable and cannot be deleted (REQ-06)');
-          END;
-
-          CREATE TRIGGER IF NOT EXISTS prevent_assignment_delete
-          BEFORE DELETE ON assignments
-          BEGIN
-            SELECT RAISE(ABORT, 'Assignment records are append-only and cannot be deleted (ASN-04)');
-          END;
-        `);
       });
 
       res.json({
@@ -12259,8 +12277,10 @@ export function createApp() {
         mode,
         message:
           mode === 'FACTORY_RESET'
-            ? 'Complete factory reset successful. The system has been returned to a clean production slate with 13 company groups and your Administrator account ready for real fleet registration.'
-            : 'Operational test data wiped successfully. Vehicles and drivers remain intact with updated starting odometers.',
+            ? 'Complete factory reset successful. All operational data, report data, audit logs, and test records have been wiped cleanly.'
+            : mode === 'REPORTS_ONLY'
+            ? 'All report data, analytics, receipts, expenses, weekly/monthly report approvals, and audit logs have been reset to zero. Vehicles, odometers, drivers, and users remain intact.'
+            : 'Operational test data and report data wiped successfully. Vehicles and drivers remain intact with updated starting odometers.',
       });
     } catch (err: any) {
       console.error('System reset failed:', err);
@@ -12966,6 +12986,592 @@ export function createApp() {
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', 'attachment; filename="fleet_executive_report_idr.pdf"');
     res.send(pdfBuffer);
+  });
+
+  // 1-Page Printable A4 Reimburse / Receipt Struk Summary (Parking & Tolls + All Categories, per Category / per Driver / per Trip)
+  app.get('/api/reports/receipts-pdf', requireAuth, requireRoles(['ADM', 'FM', 'HWS', 'DRV']), (req: Request, res: Response) => {
+    const db = getDb();
+    const user = req.user!;
+    const isPrivileged = isPrivilegedRole(user);
+
+    const categoryParam = String(req.query.category || 'PARKING_TOLL').trim();
+    const driverIdParam = String(req.query.driver_id || 'ALL').trim();
+    const tripIdParam = String(req.query.trip_id || 'ALL').trim();
+    const vehicleIdParam = String(req.query.vehicle_id || 'ALL').trim();
+    const monthParam = String(req.query.month || 'ALL').trim();
+    const statusParam = String(req.query.status || 'ALL').trim().toUpperCase();
+    const formatParam = String(req.query.format || 'html').trim().toLowerCase();
+
+    const mapCat = (raw: string): string => {
+      const c = String(raw || '').trim().toLowerCase();
+      if (c === 'parking') return 'Parking';
+      if (c === 'toll') return 'Toll';
+      if (c === 'gas' || c === 'gasoline') return 'Gas';
+      if (c === 'charging' || c === 'ev charging') return 'Charging';
+      if (c === 'maintenance' || c === 'service') return 'Maintenance';
+      return 'Car Care';
+    };
+
+    const catOrder: Record<string, number> = {
+      Parking: 1,
+      Toll: 2,
+      Gas: 3,
+      Charging: 4,
+      'Car Care': 5,
+      Maintenance: 6,
+    };
+
+    const catLabelId: Record<string, string> = {
+      Parking: 'Parkir',
+      Toll: 'Tol',
+      Gas: 'Bensin',
+      Charging: 'Charge EV',
+      'Car Care': 'Perawatan Mobil',
+      Maintenance: 'Service / Maintenance',
+    };
+
+    const rawRows = (
+      isPrivileged
+        ? db
+            .prepare(
+              `SELECT e.*, v.registration_plate, v.make, v.model, v.energy_type,
+                      u.nickname as submitted_by_name,
+                      dp.id as resolved_driver_id,
+                      COALESCE(dp.full_name, u.nickname) as driver_name,
+                      COALESCE(dp.petty_cash_balance, 2500000) as driver_operational_funds_balance,
+                      tr.purpose as trip_purpose, tr.origin as trip_origin, tr.destination as trip_destination,
+                      tr.start_time as trip_start_time, tr.commute_type as trip_commute_type
+               FROM expenses e
+               JOIN vehicles v ON v.id = e.vehicle_id
+               JOIN users u ON u.id = e.submitted_by
+               LEFT JOIN driver_profiles dp ON dp.id = COALESCE(e.driver_profile_id, (SELECT id FROM driver_profiles WHERE user_id = e.submitted_by LIMIT 1))
+               LEFT JOIN trip_requests tr ON tr.id = e.trip_request_id
+               ORDER BY e.date_time DESC, e.id DESC`
+            )
+            .all()
+        : db
+            .prepare(
+              `SELECT e.*, v.registration_plate, v.make, v.model, v.energy_type,
+                      u.nickname as submitted_by_name,
+                      dp.id as resolved_driver_id,
+                      COALESCE(dp.full_name, u.nickname) as driver_name,
+                      COALESCE(dp.petty_cash_balance, 2500000) as driver_operational_funds_balance,
+                      tr.purpose as trip_purpose, tr.origin as trip_origin, tr.destination as trip_destination,
+                      tr.start_time as trip_start_time, tr.commute_type as trip_commute_type
+               FROM expenses e
+               JOIN vehicles v ON v.id = e.vehicle_id
+               JOIN users u ON u.id = e.submitted_by
+               LEFT JOIN driver_profiles dp ON dp.id = COALESCE(e.driver_profile_id, (SELECT id FROM driver_profiles WHERE user_id = e.submitted_by LIMIT 1))
+               LEFT JOIN trip_requests tr ON tr.id = e.trip_request_id
+               WHERE e.submitted_by = ?
+               ORDER BY e.date_time DESC, e.id DESC`
+            )
+            .all(user.id)
+    ) as any[];
+
+    const filtered = rawRows
+      .filter((ex) => {
+        const mapped = mapCat(ex.category);
+        if (categoryParam === 'PARKING_TOLL') {
+          if (mapped !== 'Parking' && mapped !== 'Toll') return false;
+        } else if (categoryParam !== 'ALL') {
+          if (mapped.toLowerCase() !== categoryParam.toLowerCase()) return false;
+        }
+        if (driverIdParam !== 'ALL') {
+          const dKey = String(ex.resolved_driver_id ?? ex.driver_profile_id ?? ex.submitted_by ?? '');
+          const dName = String(ex.driver_name || '').toLowerCase();
+          if (dKey !== driverIdParam && dName !== driverIdParam.toLowerCase()) return false;
+        }
+        if (tripIdParam !== 'ALL') {
+          if (tripIdParam === 'UNLINKED') {
+            if (ex.trip_request_id != null) return false;
+          } else if (String(ex.trip_request_id ?? '') !== tripIdParam) {
+            return false;
+          }
+        }
+        if (vehicleIdParam !== 'ALL' && String(ex.vehicle_id ?? '') !== vehicleIdParam) return false;
+        if (monthParam !== 'ALL' && /^\d{4}-\d{2}$/.test(monthParam)) {
+          const dt = new Date(ex.date_time || ex.created_at || '');
+          const ym = !Number.isNaN(dt.getTime())
+            ? `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`
+            : '';
+          if (ym !== monthParam) return false;
+        }
+        if (statusParam !== 'ALL') {
+          const st = String(ex.approval_status || '').toUpperCase();
+          if (statusParam === 'APPROVED' && st !== 'APPROVED') return false;
+          if (statusParam === 'PENDING' && !['PENDING', 'SUBMITTED'].includes(st)) return false;
+          if (statusParam === 'REJECTED' && st !== 'REJECTED') return false;
+        }
+        return true;
+      })
+      .map((ex) => ({
+        ...ex,
+        report_category: mapCat(ex.category),
+        effective_amount: Number(ex.fare_assigned_amount ?? ex.amount ?? 0),
+      }))
+      .sort((a, b) => {
+        const cDiff = (catOrder[a.report_category] || 99) - (catOrder[b.report_category] || 99);
+        if (cDiff !== 0) return cDiff;
+        const dDiff = String(a.driver_name || '').localeCompare(String(b.driver_name || ''));
+        if (dDiff !== 0) return dDiff;
+        const tDiff = Number(a.trip_request_id || 0) - Number(b.trip_request_id || 0);
+        if (tDiff !== 0) return tDiff;
+        return new Date(b.date_time || b.created_at || 0).getTime() - new Date(a.date_time || a.created_at || 0).getTime();
+      });
+
+    const catMap = new Map<string, { category: string; label: string; count: number; total_amount: number }>();
+    const drvMap = new Map<string, { driver_id: string; driver_name: string; count: number; total_amount: number; remaining_balance: number }>();
+    const tripMap = new Map<string, { trip_id: number | null; label: string; driver_name: string; count: number; total_amount: number }>();
+
+    let grandTotal = 0;
+    for (const ex of filtered) {
+      const amt = Number(ex.effective_amount || 0);
+      grandTotal += amt;
+
+      const cKey = ex.report_category;
+      const cAgg = catMap.get(cKey) || { category: cKey, label: catLabelId[cKey] || cKey, count: 0, total_amount: 0 };
+      cAgg.count += 1;
+      cAgg.total_amount += amt;
+      catMap.set(cKey, cAgg);
+
+      const dKey = String(ex.resolved_driver_id ?? ex.driver_profile_id ?? ex.submitted_by ?? ex.driver_name);
+      const dAgg = drvMap.get(dKey) || {
+        driver_id: dKey,
+        driver_name: String(ex.driver_name || 'Driver'),
+        count: 0,
+        total_amount: 0,
+        remaining_balance: Number(ex.driver_operational_funds_balance ?? 2500000),
+      };
+      dAgg.count += 1;
+      dAgg.total_amount += amt;
+      drvMap.set(dKey, dAgg);
+
+      const tKey = ex.trip_request_id ? String(ex.trip_request_id) : 'UNLINKED';
+      const routeShort = ex.trip_destination
+        ? `${String(ex.trip_origin || 'Origin').slice(0, 18)} -> ${String(ex.trip_destination).slice(0, 20)}`
+        : ex.trip_purpose || 'Non-Trip / Standby';
+      const tAgg = tripMap.get(tKey) || {
+        trip_id: ex.trip_request_id ? Number(ex.trip_request_id) : null,
+        label: ex.trip_request_id ? `Trip #${ex.trip_request_id} (${routeShort})` : 'Standby / Non-Trip',
+        driver_name: String(ex.driver_name || 'Driver'),
+        count: 0,
+        total_amount: 0,
+      };
+      tAgg.count += 1;
+      tAgg.total_amount += amt;
+      tripMap.set(tKey, tAgg);
+    }
+
+    const summaryByCategory = Array.from(catMap.values());
+    const summaryByDriver = Array.from(drvMap.values());
+    const summaryByTrip = Array.from(tripMap.values());
+
+    if (formatParam === 'json') {
+      res.setHeader('Cache-Control', 'no-store');
+      return res.json({
+        filters: {
+          category: categoryParam,
+          driver_id: driverIdParam,
+          trip_id: tripIdParam,
+          vehicle_id: vehicleIdParam,
+          month: monthParam,
+          status: statusParam,
+        },
+        count: filtered.length,
+        grand_total_idr: grandTotal,
+        summary_by_category: summaryByCategory,
+        summary_by_driver: summaryByDriver,
+        summary_by_trip: summaryByTrip,
+        items: filtered,
+      });
+    }
+
+    const esc = (s: unknown) =>
+      String(s ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    const formatRpDot = (v: number) => `Rp. ${Math.round(Number(v || 0)).toLocaleString('id-ID')}`;
+    const formatStrukDate = (rawDt: string) => {
+      const dt = new Date(rawDt || '');
+      if (Number.isNaN(dt.getTime())) return esc(rawDt || '-');
+      const dPart = dt.toLocaleDateString('id-ID', {
+        timeZone: 'Asia/Jakarta',
+        weekday: 'long',
+        day: 'numeric',
+        month: 'long',
+        year: 'numeric',
+      });
+      const tPart = dt.toLocaleTimeString('id-ID', {
+        timeZone: 'Asia/Jakarta',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      });
+      return `${dPart} pukul ${tPart.replace(':', '.')}`;
+    };
+
+    const count = filtered.length;
+    const cols = count > 12 ? 4 : 3;
+    const isDense = count > 9;
+    const isUltraDense = count > 12;
+    const imgMaxH = isUltraDense ? '44px' : isDense ? '56px' : '74px';
+
+    const subtitleRight =
+      categoryParam === 'PARKING_TOLL'
+        ? 'Struk Digital Transaksi Parkir & Tol'
+        : categoryParam === 'ALL'
+        ? 'Struk Digital Transaksi Operasional'
+        : `Struk Digital Transaksi ${catLabelId[categoryParam] || categoryParam}`;
+
+    const scopeParts: string[] = [];
+    if (summaryByDriver.length === 1) scopeParts.push(`Driver: ${summaryByDriver[0].driver_name}`);
+    else if (driverIdParam === 'ALL') scopeParts.push(`Drivers: ${summaryByDriver.length || 0}`);
+    if (tripIdParam !== 'ALL') scopeParts.push(tripIdParam === 'UNLINKED' ? 'Standby / Non-Trip' : `Trip #${tripIdParam}`);
+    if (monthParam !== 'ALL') scopeParts.push(`Periode: ${monthParam}`);
+    const scopeLine = scopeParts.join(' • ') || 'Semua Driver • Semua Trip';
+
+    const slipsHtml = filtered
+      .map((ex) => {
+        const catShort = catLabelId[ex.report_category] || ex.report_category;
+        const isNoReceipt = Number(ex.no_receipt) === 1;
+        const hasImg = Boolean(ex.receipt_data_url && String(ex.receipt_data_url).startsWith('data:image'));
+        const tripText = ex.trip_request_id
+          ? `#${ex.trip_request_id}${ex.trip_destination ? ` • ${String(ex.trip_destination).slice(0, 22)}` : ''}`
+          : ex.trip_commute_type
+          ? 'Commute SEIN-P'
+          : 'Standby / Umum';
+        const descText = String(ex.description || (isNoReceipt ? 'Parkir Liar (Tanpa Struk)' : catShort)).slice(0, 34);
+        return `
+          <div class="slip">
+            <div class="slip-wm">GALAXYFLEET</div>
+            <div class="slip-head">
+              <div class="slip-brand">
+                <span class="slip-logo">G</span>
+                <span class="slip-brand-text"><strong>GALAXYFLEET</strong> | ${esc(catShort.toUpperCase())}</span>
+              </div>
+              <div class="slip-sub">${esc(ex.registration_plate || '')}${ex.make ? ` • ${esc(ex.model || ex.make)}` : ''}</div>
+            </div>
+            <div class="slip-date">${esc(formatStrukDate(ex.date_time || ex.created_at))}</div>
+            ${
+              hasImg
+                ? `<div class="slip-img-wrap"><img src="${esc(ex.receipt_data_url)}" alt="Struk #${ex.id}" /></div>`
+                : ''
+            }
+            <table class="slip-kv">
+              <tr><td class="k">Kategori</td><td class="c">:</td><td class="v"><strong>${esc(isNoReceipt ? 'Parkir Liar' : catShort)}</strong></td></tr>
+              <tr><td class="k">Driver</td><td class="c">:</td><td class="v">${esc(ex.driver_name || '-')}</td></tr>
+              <tr><td class="k">Trip</td><td class="c">:</td><td class="v">${esc(tripText)}</td></tr>
+              <tr><td class="k">Keterangan</td><td class="c">:</td><td class="v">${esc(descText)}</td></tr>
+              <tr class="row-tarif"><td class="k">Tarif</td><td class="c">:</td><td class="v"><strong>${esc(formatRpDot(ex.effective_amount))}</strong></td></tr>
+              <tr><td class="k">Sisa Dana</td><td class="c">:</td><td class="v">${esc(formatRpDot(ex.driver_operational_funds_balance))}</td></tr>
+            </table>
+            <div class="slip-foot">Dana Operasional GalaxyFleet • Terima Kasih</div>
+          </div>
+        `;
+      })
+      .join('');
+
+    const breakdownParts: string[] = [];
+    if (summaryByCategory.length > 0) {
+      breakdownParts.push(
+        `<strong>Per Kategori:</strong> ` +
+          summaryByCategory.map((c) => `${esc(c.label)} (${c.count}): <strong>${esc(formatRpDot(c.total_amount))}</strong>`).join(' &nbsp;|&nbsp; ')
+      );
+    }
+    if (summaryByDriver.length > 0) {
+      breakdownParts.push(
+        `<strong>Dana Terpakai per Driver:</strong> ` +
+          summaryByDriver
+            .slice(0, 6)
+            .map((d) => `${esc(d.driver_name)}: <strong>${esc(formatRpDot(d.total_amount))}</strong> (Sisa ${esc(formatRpDot(d.remaining_balance))})`)
+            .join(' &nbsp;|&nbsp; ')
+      );
+    }
+    if (summaryByTrip.length > 0) {
+      breakdownParts.push(
+        `<strong>Per Trip:</strong> ` +
+          summaryByTrip
+            .slice(0, 6)
+            .map((tr) => `${esc(tr.label)}: <strong>${esc(formatRpDot(tr.total_amount))}</strong>`)
+            .join(' &nbsp;|&nbsp; ')
+      );
+    }
+
+    const html = `<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <title>PT Samsung Electronics Indonesia - ${esc(subtitleRight)}</title>
+  <style>
+    @page { size: A4 portrait; margin: 7mm 8mm; }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: #e2e8f0;
+      color: #0f172a;
+      font-family: Arial, Helvetica, "Segoe UI", sans-serif;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    .toolbar {
+      max-width: 210mm;
+      margin: 10px auto 6px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 12px;
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+    }
+    .toolbar-info { font-size: 12px; color: #334155; font-weight: 700; }
+    .toolbar-actions { display: flex; gap: 8px; }
+    .btn {
+      border: none;
+      border-radius: 6px;
+      padding: 7px 14px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .btn-primary { background: #0072de; color: #ffffff; }
+    .btn-secondary { background: #f1f5f9; color: #0f172a; border: 1px solid #cbd5e1; }
+    .a4-sheet {
+      width: 210mm;
+      min-height: 297mm;
+      max-height: 297mm;
+      margin: 0 auto 14px;
+      background: #ffffff;
+      padding: 8mm 9mm;
+      box-shadow: 0 4px 18px rgba(15, 23, 42, 0.14);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      overflow: hidden;
+    }
+    .sheet-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      border-bottom: 1.5px solid #1e293b;
+      padding-bottom: 5px;
+      margin-bottom: 7px;
+      flex-shrink: 0;
+    }
+    .company-name { font-size: 18px; font-weight: 800; letter-spacing: -0.2px; color: #0f172a; line-height: 1.1; }
+    .company-scope { font-size: 9.5px; color: #475569; margin-top: 2px; }
+    .doc-title-right { font-size: 10.5px; font-weight: 700; color: #1e293b; text-align: right; }
+    .doc-sub-right { font-size: 8.5px; color: #64748b; text-align: right; margin-top: 1px; }
+    .slips-grid {
+      display: grid;
+      grid-template-columns: repeat(${cols}, minmax(0, 1fr));
+      column-gap: ${isUltraDense ? '6px' : '12px'};
+      row-gap: ${isUltraDense ? '5px' : isDense ? '7px' : '10px'};
+      align-content: start;
+      flex: 1 1 auto;
+      overflow: hidden;
+    }
+    .slip {
+      position: relative;
+      padding: ${isUltraDense ? '4px 5px' : isDense ? '5px 7px' : '6px 8px'};
+      background: #ffffff;
+      overflow: hidden;
+      break-inside: avoid;
+      border-bottom: 1px dotted #cbd5e1;
+    }
+    .slip-wm {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 18px;
+      font-weight: 900;
+      color: rgba(148, 163, 184, 0.11);
+      transform: rotate(-22deg);
+      pointer-events: none;
+      letter-spacing: 0.08em;
+      user-select: none;
+    }
+    .slip-head {
+      position: relative;
+      z-index: 1;
+      text-align: center;
+      margin-bottom: 2px;
+    }
+    .slip-brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: ${isUltraDense ? '8.5px' : isDense ? '9.5px' : '10.5px'};
+      color: #0f172a;
+      letter-spacing: 0.01em;
+    }
+    .slip-logo {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      border: 1.5px solid #475569;
+      font-size: 8.5px;
+      font-weight: 900;
+      color: #334155;
+    }
+    .slip-sub {
+      font-size: ${isUltraDense ? '7px' : '8px'};
+      color: #475569;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+    }
+    .slip-date {
+      position: relative;
+      z-index: 1;
+      font-size: ${isUltraDense ? '7px' : '8px'};
+      color: #334155;
+      margin: 2px 0 3px;
+      font-weight: 600;
+    }
+    .slip-img-wrap {
+      position: relative;
+      z-index: 1;
+      text-align: center;
+      margin: 2px 0 3px;
+    }
+    .slip-img-wrap img {
+      max-width: 100%;
+      max-height: ${imgMaxH};
+      object-fit: contain;
+      filter: grayscale(100%) contrast(1.35);
+      border: 1px solid #e2e8f0;
+      background: #ffffff;
+    }
+    .slip-kv {
+      position: relative;
+      z-index: 1;
+      width: 100%;
+      border-collapse: collapse;
+      font-size: ${isUltraDense ? '7.5px' : isDense ? '8.5px' : '9px'};
+      line-height: 1.32;
+    }
+    .slip-kv td { padding: 0.5px 1px; vertical-align: top; }
+    .slip-kv td.k { width: 34%; font-weight: 700; color: #1e293b; white-space: nowrap; }
+    .slip-kv td.c { width: 6px; text-align: center; font-weight: 700; color: #1e293b; }
+    .slip-kv td.v { color: #0f172a; word-break: break-word; }
+    .slip-kv tr.row-tarif td { padding-top: 2px; border-top: 1px solid #cbd5e1; }
+    .slip-kv tr.row-tarif td.v { font-size: ${isUltraDense ? '8.5px' : '9.5px'}; }
+    .slip-foot {
+      position: relative;
+      z-index: 1;
+      text-align: center;
+      font-size: ${isUltraDense ? '6.8px' : '7.5px'};
+      font-weight: 700;
+      color: #334155;
+      margin-top: 3px;
+      padding-top: 2px;
+      border-top: 1px dashed #cbd5e1;
+    }
+    .sheet-footer-wrap {
+      flex-shrink: 0;
+      margin-top: 6px;
+    }
+    .breakdown-strip {
+      font-size: 8.2px;
+      line-height: 1.4;
+      color: #334155;
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+      border-radius: 4px;
+      padding: 4px 7px;
+      margin-bottom: 6px;
+    }
+    .total-bar {
+      border-top: 1.5px solid #1e293b;
+      padding-top: 6px;
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 10px;
+    }
+    .total-main {
+      font-size: 14.5px;
+      font-weight: 800;
+      color: #0f172a;
+    }
+    .total-sub {
+      font-size: 10px;
+      font-weight: 700;
+      color: #334155;
+      text-align: right;
+    }
+    .empty-msg {
+      padding: 48px 16px;
+      text-align: center;
+      font-size: 12px;
+      color: #64748b;
+      border: 1px dashed #cbd5e1;
+      border-radius: 8px;
+    }
+    @media print {
+      html, body { background: #ffffff !important; }
+      .toolbar { display: none !important; }
+      .a4-sheet {
+        width: 100% !important;
+        min-height: 280mm !important;
+        max-height: 282mm !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        box-shadow: none !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <div class="toolbar-info">1-Sheet A4 Printable Summary • ${count} Struk • Total: ${esc(formatRpDot(grandTotal))}</div>
+    <div class="toolbar-actions">
+      <button type="button" class="btn btn-primary" onclick="window.print()">Print / Save 1-Page A4 PDF</button>
+      <button type="button" class="btn btn-secondary" onclick="window.close()">Close</button>
+    </div>
+  </div>
+  <div class="a4-sheet">
+    <div>
+      <div class="sheet-header">
+        <div>
+          <div class="company-name">PT Samsung Electronics Indonesia</div>
+          <div class="company-scope">GalaxyFleet Reimburse Summary • ${esc(scopeLine)}</div>
+        </div>
+        <div>
+          <div class="doc-title-right">${esc(subtitleRight)}</div>
+          <div class="doc-sub-right">${count} Transaksi • Dicetak ${esc(new Date().toLocaleDateString('id-ID', { timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short', year: 'numeric' }))}</div>
+        </div>
+      </div>
+      ${
+        count > 0
+          ? `<div class="slips-grid">${slipsHtml}</div>`
+          : `<div class="empty-msg">Belum ada struk transaksi yang cocok dengan filter yang dipilih.</div>`
+      }
+    </div>
+    <div class="sheet-footer-wrap">
+      ${breakdownParts.length > 0 ? `<div class="breakdown-strip">${breakdownParts.join('<br/>')}</div>` : ''}
+      <div class="total-bar">
+        <div class="total-main">Total Transaksi : ${esc(formatRpDot(grandTotal))}</div>
+        <div class="total-sub">Total Dana Terpakai (Used) : ${esc(formatRpDot(grandTotal))} • ${count} Struk</div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>`;
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(html);
   });
 
   // Constant reminder starting 10 minutes before departure (every 2 minutes), driver T-10/T-5 mobilization alerts, 20-min no-show auto-cancel, & pending approval reminders
