@@ -90,7 +90,7 @@ public final class AlarmSoundPlayer {
             stopInternal();
             try {
                 AudioAttributes attrs = new AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                         .build();
                 MediaPlayer mp = createAlertPlayer(appCtx, "fleet_notify_loud.wav", R.raw.fleet_notify_loud, attrs);

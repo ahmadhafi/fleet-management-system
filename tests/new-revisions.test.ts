@@ -5993,10 +5993,200 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
           expect(expiredActive.status).toBe(401);
         }
 
-        // 5. Frontend hooks, separate App Settings menu, removed APK test/update/battery buttons, & hygiene invariants
+        // 4e. v1.5.0 Background Notification Engine:
+        // - Repeating 2-min departure reminders (T-10 min until boarding confirmed)
+        // - Driver T-10 / T-5 mobilization reminders
+        // - Pending approval reminders (T-60 min) for FM & HWS
+        // - A1 session-gated push delivery (suppressed when idle > 30m for non-drivers, active for non-signed-out Drivers)
+        const freshEmp = await request(testApp).post('/api/auth/login').send({ group_username: 'emp_alex', password: 'Emp@123' });
+        const freshFm = await request(testApp).post('/api/auth/login').send({ group_username: 'fleetmgr', password: 'Fleet@123' });
+        const freshHws = await request(testApp).post('/api/auth/login').send({ group_username: 'hws_head', password: 'Hws@123' });
+        expect(freshEmp.status).toBe(200);
+        expect(freshFm.status).toBe(200);
+        expect(freshHws.status).toBe(200);
+
+        const remStartIso = new Date(Date.now() + 8 * 60_000).toISOString();
+        const remEndIso = new Date(Date.now() + 90 * 60_000).toISOString();
+        const remTripCreate = await request(testApp)
+          .post('/api/trips')
+          .set('Authorization', `Bearer ${freshEmp.body.token}`)
+          .send({
+            vehicle_id: 1,
+            purpose: 'Repeating 10-Min Reminder Check',
+            origin: 'Samsung Electronics Indonesia (SEIN-P)',
+            destination: 'PT ShinHeung Indonesia I (Lippo Cikarang)',
+            origin_lat: -6.288812,
+            origin_lon: 107.134738,
+            dest_lat: -6.3455,
+            dest_lon: 107.1475,
+            start_time: remStartIso,
+            end_time: remEndIso,
+            passenger_count: 1,
+            urgent_reason: 'Immediate vendor meeting',
+          });
+        expect(remTripCreate.status).toBe(201);
+        const remTripId = Number(remTripCreate.body.tripId);
+
+        const remFmApprove = await request(testApp)
+          .post(`/api/trips/${remTripId}/decision`)
+          .set('Authorization', `Bearer ${freshFm.body.token}`)
+          .send({ decision: 'APPROVED', vehicle_id: 1, driver_profile_id: 1, reason: 'FM OK' });
+        expect(remFmApprove.status).toBe(200);
+        const remHwsApprove = await request(testApp)
+          .post(`/api/trips/${remTripId}/decision`)
+          .set('Authorization', `Bearer ${freshHws.body.token}`)
+          .send({ decision: 'APPROVED', reason: 'HWS OK' });
+        expect(remHwsApprove.status).toBe(200);
+
+        // Trigger #1 (T-8m): Passenger gets 1st reminder + Driver gets T-10 stage 1
+        const poll1 = await request(testApp).get('/api/notifications').set('Authorization', `Bearer ${freshEmp.body.token}`);
+        expect(poll1.status).toBe(200);
+        const paxCount1 = (
+          db
+            .prepare("SELECT COUNT(*) as c FROM notifications WHERE user_id = ? AND related_entity_id = ? AND trigger_type = 'TRIP_10MIN_DEPARTURE_REMINDER'")
+            .get(freshEmp.body.user.id, remTripId) as { c: number }
+        ).c;
+        const drvCount1 = (
+          db
+            .prepare("SELECT COUNT(*) as c FROM notifications WHERE user_id = ? AND related_entity_id = ? AND trigger_type = 'DRIVER_10MIN_DEPARTURE_REMINDER'")
+            .get(apkLogin.body.user.id, remTripId) as { c: number }
+        ).c;
+        expect(paxCount1).toBe(1);
+        expect(drvCount1).toBe(1);
+
+        // Rewind 3 min -> Trigger #2: Passenger receives 2nd constant reminder; Driver stage 1 stays 1
+        db.prepare('UPDATE trip_requests SET last_reminder_sent_at = ? WHERE id = ?').run(new Date(Date.now() - 3 * 60_000).toISOString(), remTripId);
+        await request(testApp).get('/api/notifications').set('Authorization', `Bearer ${freshEmp.body.token}`);
+        const paxCount2 = (
+          db
+            .prepare("SELECT COUNT(*) as c FROM notifications WHERE user_id = ? AND related_entity_id = ? AND trigger_type = 'TRIP_10MIN_DEPARTURE_REMINDER'")
+            .get(freshEmp.body.user.id, remTripId) as { c: number }
+        ).c;
+        const drvCountStill1 = (
+          db
+            .prepare("SELECT COUNT(*) as c FROM notifications WHERE user_id = ? AND related_entity_id = ? AND trigger_type = 'DRIVER_10MIN_DEPARTURE_REMINDER'")
+            .get(apkLogin.body.user.id, remTripId) as { c: number }
+        ).c;
+        expect(paxCount2).toBe(2);
+        expect(drvCountStill1).toBe(1);
+
+        // Move start_time to T+4m -> Trigger #3: Driver gets T-5 min mobilization stage 2
+        db.prepare('UPDATE trip_requests SET start_time = ? WHERE id = ?').run(new Date(Date.now() + 4 * 60_000).toISOString(), remTripId);
+        await request(testApp).get('/api/notifications').set('Authorization', `Bearer ${apkLogin.body.token}`);
+        const drvCount2 = (
+          db
+            .prepare("SELECT COUNT(*) as c FROM notifications WHERE user_id = ? AND related_entity_id = ? AND trigger_type = 'DRIVER_10MIN_DEPARTURE_REMINDER'")
+            .get(apkLogin.body.user.id, remTripId) as { c: number }
+        ).c;
+        expect(drvCount2).toBe(2);
+
+        // Passenger confirms boarding -> reminders stop repeating even if 3 min pass
+        const confirmBoard = await request(testApp)
+          .post(`/api/trips/${remTripId}/confirm-boarding`)
+          .set('Authorization', `Bearer ${freshEmp.body.token}`);
+        expect(confirmBoard.status).toBe(200);
+        db.prepare('UPDATE trip_requests SET last_reminder_sent_at = ? WHERE id = ?').run(new Date(Date.now() - 3 * 60_000).toISOString(), remTripId);
+        await request(testApp).get('/api/notifications').set('Authorization', `Bearer ${freshEmp.body.token}`);
+        const paxCountAfterBoard = (
+          db
+            .prepare("SELECT COUNT(*) as c FROM notifications WHERE user_id = ? AND related_entity_id = ? AND trigger_type = 'TRIP_10MIN_DEPARTURE_REMINDER'")
+            .get(freshEmp.body.user.id, remTripId) as { c: number }
+        ).c;
+        expect(paxCountAfterBoard).toBe(2);
+
+        // Pending Approval Reminder for FM (Stage 1) and HWS (Stage 2)
+        const secondDriver = db.prepare('SELECT id FROM driver_profiles WHERE id != 1 ORDER BY id ASC LIMIT 1').get() as { id: number };
+        const pendCreate = await request(testApp)
+          .post('/api/trips')
+          .set('Authorization', `Bearer ${freshEmp.body.token}`)
+          .send({
+            vehicle_id: 2,
+            purpose: 'Pending Approval Reminder Check',
+            origin: 'HQ',
+            destination: 'Kawasan EJIP',
+            start_time: new Date(Date.now() + 35 * 60_000).toISOString(),
+            end_time: new Date(Date.now() + 120 * 60_000).toISOString(),
+            passenger_count: 1,
+          });
+        expect(pendCreate.status).toBe(201);
+        const pendTripId = Number(pendCreate.body.tripId);
+
+        await request(testApp).get('/api/notifications').set('Authorization', `Bearer ${freshFm.body.token}`);
+        const fmAppRem = (
+          db
+            .prepare("SELECT COUNT(*) as c FROM notifications WHERE user_id = ? AND related_entity_id = ? AND trigger_type = 'PENDING_APPROVAL_REMINDER'")
+            .get(freshFm.body.user.id, pendTripId) as { c: number }
+        ).c;
+        expect(fmAppRem).toBe(1);
+
+        await request(testApp)
+          .post(`/api/trips/${pendTripId}/decision`)
+          .set('Authorization', `Bearer ${freshFm.body.token}`)
+          .send({ decision: 'APPROVED', vehicle_id: 2, driver_profile_id: secondDriver.id, reason: 'FM Stage 1' });
+        db.prepare('UPDATE trip_requests SET last_approval_reminder_at = NULL WHERE id = ?').run(pendTripId);
+        await request(testApp).get('/api/notifications').set('Authorization', `Bearer ${freshHws.body.token}`);
+        const hwsAppRem = (
+          db
+            .prepare("SELECT COUNT(*) as c FROM notifications WHERE user_id = ? AND related_entity_id = ? AND trigger_type = 'PENDING_APPROVAL_REMINDER'")
+            .get(freshHws.body.user.id, pendTripId) as { c: number }
+        ).c;
+        expect(hwsAppRem).toBe(1);
+
+        // A1 session-gated Web Push: active Employee receives push, >30-min idle Employee suppresses push, Driver keeps receiving
+        await request(testApp)
+          .post('/api/notifications/subscribe')
+          .set('Authorization', `Bearer ${freshEmp.body.token}`)
+          .send({
+            endpoint: 'https://test-push.internal/emp-alex-active',
+            keys: { p256dh: 'key-emp', auth: 'auth-emp' },
+          });
+        await request(testApp)
+          .post('/api/notifications/subscribe')
+          .set('Authorization', `Bearer ${apkLogin.body.token}`)
+          .send({
+            endpoint: 'https://test-push.internal/drv-budi-persistent',
+            keys: { p256dh: 'key-drv', auth: 'auth-drv' },
+          });
+
+        const { sendUserNotification } = await import('../src/server/push.ts');
+        const activePushNotifId = sendUserNotification(db, {
+          userId: freshEmp.body.user.id,
+          triggerType: 'TRIP_STARTED',
+          title: 'Trip Started',
+          body: 'Active session push test',
+        });
+        const activePushRow = db.prepare('SELECT delivery_status FROM notifications WHERE id = ?').get(activePushNotifId) as { delivery_status: string };
+        expect(activePushRow.delivery_status).toBe('PUSH_AND_IN_APP_SENT');
+
+        const freshEmpSk = String(freshEmp.body.token).split('.')[0];
+        db.prepare('UPDATE sessions SET last_active_at = ? WHERE token = ?').run(Date.now() - 35 * 60_000, freshEmpSk);
+        const idlePushNotifId = sendUserNotification(db, {
+          userId: freshEmp.body.user.id,
+          triggerType: 'TRIP_COMPLETED',
+          title: 'Trip Completed',
+          body: 'Idle session must suppress background push',
+        });
+        const idlePushRow = db.prepare('SELECT delivery_status FROM notifications WHERE id = ?').get(idlePushNotifId) as { delivery_status: string };
+        expect(idlePushRow.delivery_status).toBe('IN_APP_STORED');
+
+        const drvPersistentNotifId = sendUserNotification(db, {
+          userId: apkLogin.body.user.id,
+          triggerType: 'DRIVER_10MIN_DEPARTURE_REMINDER',
+          title: 'Mobilize to Pickup',
+          body: 'Driver stays signed in and receives background alerts',
+        });
+        const drvPersistentRow = db.prepare('SELECT delivery_status FROM notifications WHERE id = ?').get(drvPersistentNotifId) as { delivery_status: string };
+        expect(drvPersistentRow.delivery_status).toBe('PUSH_AND_IN_APP_SENT');
+
+        // 5. Frontend hooks, separate App Settings menu, removed APK test/update/battery buttons, Android native invariants, & hygiene invariants
         const fs = await import('fs');
         const path = await import('path');
         const appTsx = fs.readFileSync(path.resolve(__dirname, '../src/App.tsx'), 'utf-8');
+        const fgsJava = fs.readFileSync(path.resolve(__dirname, '../android/app/src/main/java/com/galaxyfleet/app/FleetForegroundService.java'), 'utf-8');
+        const notifHelperJava = fs.readFileSync(path.resolve(__dirname, '../android/app/src/main/java/com/galaxyfleet/app/NotificationHelper.java'), 'utf-8');
+        const alarmSoundJava = fs.readFileSync(path.resolve(__dirname, '../android/app/src/main/java/com/galaxyfleet/app/AlarmSoundPlayer.java'), 'utf-8');
+        const serverAppTs = fs.readFileSync(path.resolve(__dirname, '../src/server/app.ts'), 'utf-8');
+
         expect(appTsx).toContain('GalaxyFleetNative');
         expect(appTsx).toContain('id="btn-download-android-apk"');
         expect(appTsx).toContain('id="app-settings-modal"');
@@ -6008,6 +6198,12 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         expect(appTsx).not.toContain('No worries, your booking is our priority');
         expect(appTsx.match(/[\u2600-\u26FF\u{1F300}-\u{1FAFF}]/gu) || []).toHaveLength(0);
         expect(appTsx.match(/#(10b981|059669|22c55e|16a34a|4ade80|34d399|047857|15803d)/gi) || []).toHaveLength(0);
+        expect(serverAppTs.match(/[\u2600-\u26FF\u{1F300}-\u{1FAFF}]/gu) || []).toHaveLength(0);
+        expect(fgsJava).toContain('isTier1FullScreenAlarm');
+        expect(fgsJava).toContain('rem.optLong("trip_id", rem.optLong("tripId"');
+        expect(fgsJava).not.toContain('return "rem:" + relatedEntityId;');
+        expect(notifHelperJava).toContain('localizeTitle');
+        expect(alarmSoundJava).toContain('USAGE_NOTIFICATION');
       }, 30000);
     });
   });

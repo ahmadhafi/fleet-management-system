@@ -3115,6 +3115,11 @@ export function App() {
     });
   };
 
+  const langRef = useRef(lang);
+  useEffect(() => {
+    langRef.current = lang;
+  }, [lang]);
+
   // Automatically detect & share user location when logged in, prompt for notifications, and refresh all users' pins periodically
   useEffect(() => {
     if (!user) return;
@@ -3171,6 +3176,45 @@ export function App() {
       }
     };
 
+    const alertedNotifIds = new Set<number>();
+    const markAndAlert = (
+      notifId: number | undefined,
+      title: string,
+      body: string,
+      triggerType?: string,
+      relatedEntityId?: number
+    ) => {
+      if (notifId && alertedNotifIds.has(notifId)) return;
+      if (notifId) {
+        alertedNotifIds.add(notifId);
+        if (alertedNotifIds.size > 200) {
+          const first = alertedNotifIds.values().next().value;
+          if (first !== undefined) alertedNotifIds.delete(first);
+        }
+      }
+      const curLang = langRef.current;
+      const tTitle = translateNotificationText(title, curLang);
+      const tBody = translateNotificationText(body, curLang);
+      const uTrig = String(triggerType || '').toUpperCase();
+      const isDepRem = uTrig.includes('DEPARTURE_REMINDER') || uTrig.includes('10MIN_DEPARTURE_REMINDER');
+      const isTier1 =
+        uTrig === 'SOS_ALERT' ||
+        uTrig.includes('DISPATCH_ORDER') ||
+        uTrig === 'DISPATCH_REMINDER' ||
+        isDepRem ||
+        uTrig.includes('AUTO_CANCEL_NO_SHOW');
+      const tag = isDepRem
+        ? `departure-reminder-${relatedEntityId || 'trip'}`
+        : `${triggerType || 'fleet'}-${notifId || relatedEntityId || Date.now()}`;
+      playNotificationChime();
+      triggerSystemNotification(tTitle, {
+        body: tBody,
+        tag,
+        renotify: true,
+        ...(isTier1 ? { requireInteraction: true } : {}),
+      } as NotificationOptions);
+    };
+
     const upsertCalendarTrip = (trip: any) => {
       if (!trip || !trip.id) return;
       const st = String(trip.status || '').toUpperCase();
@@ -3209,7 +3253,13 @@ export function App() {
             // Immediately sync trips and bookings when an alert arrives
             void syncTripsAndSchedule(true);
             for (const item of newItems) {
-              triggerSystemNotification(item.title, { body: item.body });
+              markAndAlert(
+                Number(item.id) || undefined,
+                item.title,
+                item.body,
+                item.trigger_type,
+                Number(item.related_entity_id) || undefined
+              );
             }
           }
           return list;
@@ -3297,11 +3347,14 @@ export function App() {
 
             if (payload.type === 'SOS_ALERT' || payload.type === 'SOS_UPDATED') {
               if (payload.type === 'SOS_ALERT') {
-                playNotificationChime();
                 const inc = payload.data?.incident;
-                triggerSystemNotification('Emergency SOS Alert', {
-                  body: inc ? `${inc.incident_type} — ${inc.driver_name || 'Driver'} (${inc.registration_plate || 'Fleet'})` : 'Driver reported an emergency.',
-                });
+                markAndAlert(
+                  undefined,
+                  'Emergency SOS Alert',
+                  inc ? `${inc.incident_type} — ${inc.driver_name || 'Driver'} (${inc.registration_plate || 'Fleet'})` : 'Driver reported an emergency.',
+                  'SOS_ALERT',
+                  Number(inc?.id) || undefined
+                );
               }
               apiRequest('/api/sos-incidents', { passivePoll: true })
                 .then((sr) => {
@@ -3340,8 +3393,11 @@ export function App() {
 
                 if (payload.type === 'TRIP_APPROVED') {
                   playNotificationChime();
-                  triggerSystemNotification('Booking Approved & Dispatched!', {
-                    body: `Driver ${trip.assigned_driver_name || 'Assigned'} has been dispatched with ${trip.make} ${trip.model} (${trip.registration_plate || 'Company Fleet'}).`,
+                  triggerSystemNotification(translateNotificationText('Booking Approved & Dispatched!', langRef.current), {
+                    body: translateNotificationText(
+                      `Driver ${trip.assigned_driver_name || 'Assigned'} has been dispatched with ${trip.make} ${trip.model} (${trip.registration_plate || 'Company Fleet'}).`,
+                      langRef.current
+                    ),
                   });
                   setStatusBanner({
                     type: 'success',
@@ -3377,13 +3433,21 @@ export function App() {
               }
             } else if (payload.type === 'DEPARTURE_REMINDER') {
               const rem = payload.data || {};
-              playNotificationChime();
-              triggerSystemNotification(rem.title || 'Departure Reminder', {
-                body: rem.body || 'Your operational car departs soon. Please confirm boarding or board within 20 minutes to avoid auto-cancellation.',
-              });
+              const remNotifId = Number(rem.notificationId || rem.notification_id || 0) || undefined;
+              const remTripId = Number(rem.tripId || rem.trip_id || 0) || undefined;
+              markAndAlert(
+                remNotifId,
+                rem.title || 'Departure Reminder',
+                rem.body || 'Your operational car departs soon. Please confirm boarding or board within 20 minutes to avoid auto-cancellation.',
+                'TRIP_10MIN_DEPARTURE_REMINDER',
+                remTripId
+              );
               setStatusBanner({
                 type: 'warning',
-                text: rem.body || 'Reminder: Your operational car is ready. Please tap "I Am Here / Confirm Boarding" or board within 20 minutes of departure.',
+                text: translateNotificationText(
+                  rem.body || 'Reminder: Your operational car is ready. Please tap "I Am Here / Confirm Boarding" or board within 20 minutes of departure.',
+                  langRef.current
+                ),
               });
               void syncTripsAndSchedule(true);
             } else if (payload.type === 'NOTIFICATION') {
@@ -3393,8 +3457,13 @@ export function App() {
                   if (prev.some((n: any) => Number(n.id) === Number(notif.id))) return prev;
                   return [notif, ...prev];
                 });
-                playNotificationChime();
-                triggerSystemNotification(notif.title, { body: notif.body });
+                markAndAlert(
+                  Number(notif.id),
+                  notif.title,
+                  notif.body,
+                  notif.trigger_type,
+                  Number(notif.related_entity_id) || undefined
+                );
                 apiRequest('/api/notifications', { passivePoll: true })
                   .then((nr) => {
                     if (Array.isArray(nr?.notifications)) setNotifications(applyLocalNegotiationDecisions(nr.notifications));
@@ -10867,7 +10936,7 @@ export function App() {
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 700, fontSize: '13px', color: 'var(--color-text-primary)' }}>
                     <Smartphone size={16} style={{ color: 'var(--color-samsung-blue)' }} />
-                    <span>{t('Installed App')} • GalaxyFleet Android v1.4.0</span>
+                    <span>{t('Installed App')} • GalaxyFleet Android v1.5.0</span>
                   </div>
                   <div className="type-caption">
                     {t('Stay updated effortlessly with automatic background checks.')}
@@ -21217,7 +21286,7 @@ export function App() {
 
             {/* Clean Driver App Version Footer */}
             <div style={{ textAlign: 'center', padding: '8px 0', color: 'var(--color-text-secondary)', fontSize: '12px' }}>
-              GalaxyFleet Driver v1.4.0 (Corporate Edition) • Samsung Mobility
+              GalaxyFleet Driver v1.5.0 (Corporate Edition) • Samsung Mobility
             </div>
           </div>
         );

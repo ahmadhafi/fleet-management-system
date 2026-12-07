@@ -71,7 +71,34 @@ export function sendUserNotification(
     auth: string;
   }>;
 
-  const deliveryStatus = subs.length > 0 ? 'PUSH_AND_IN_APP_SENT' : 'IN_APP_STORED';
+  // Enforce A1: non-drivers stop receiving background push/SSE alerts once 30-min idle session expires; Drivers stay active until manual sign-out
+  let canDeliverBackground = false;
+  try {
+    const recipient = db.prepare('SELECT role, is_active FROM users WHERE id = ?').get(params.userId) as
+      | { role: string; is_active: number }
+      | undefined;
+    if (recipient && recipient.is_active !== 0) {
+      if (recipient.role === 'DRV') {
+        const drvSess = db.prepare('SELECT 1 as ok FROM sessions WHERE user_id = ? AND revoked = 0 LIMIT 1').get(params.userId);
+        canDeliverBackground = Boolean(drvSess);
+      } else {
+        const nowMs = Date.now();
+        const idleRow = db.prepare("SELECT value FROM system_settings WHERE key = 'session_idle_timeout_minutes'").get() as
+          | { value: string }
+          | undefined;
+        const parsedIdleMin = Number(idleRow?.value);
+        const idleTimeoutMs = (Number.isFinite(parsedIdleMin) && parsedIdleMin > 0 ? parsedIdleMin : 30) * 60 * 1000;
+        const activeSess = db
+          .prepare('SELECT 1 as ok FROM sessions WHERE user_id = ? AND revoked = 0 AND expires_at > ? AND last_active_at >= ? LIMIT 1')
+          .get(params.userId, nowMs, nowMs - idleTimeoutMs);
+        canDeliverBackground = Boolean(activeSess);
+      }
+    }
+  } catch {
+    canDeliverBackground = false;
+  }
+
+  const deliveryStatus = canDeliverBackground && subs.length > 0 ? 'PUSH_AND_IN_APP_SENT' : 'IN_APP_STORED';
 
   const result = db.prepare(`
     INSERT INTO notifications (
@@ -89,7 +116,7 @@ export function sendUserNotification(
     deliveryStatus
   );
 
-  if (subs.length > 0) {
+  if (canDeliverBackground && subs.length > 0) {
     ensureVapidKeys(db);
     const payload = JSON.stringify({
       title: safeTitle,
@@ -119,7 +146,7 @@ export function sendUserNotification(
   }
 
   const notificationId = Number(result.lastInsertRowid);
-  if (!params.skipSseBroadcast) {
+  if (canDeliverBackground && !params.skipSseBroadcast) {
     try {
       liveEvents.broadcast({
         type: 'NOTIFICATION',

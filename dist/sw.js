@@ -23,12 +23,26 @@ self.addEventListener('push', (event) => {
     }
   }
 
+  const trig = String(payload.triggerType || '').toUpperCase();
+  const isTier1 =
+    trig === 'SOS_ALERT' ||
+    trig.includes('DISPATCH_ORDER') ||
+    trig === 'DISPATCH_REMINDER' ||
+    trig.includes('DEPARTURE_REMINDER') ||
+    trig.includes('AUTO_CANCEL_NO_SHOW');
+  const isDepReminder = trig.includes('DEPARTURE_REMINDER');
+  const tag = isDepReminder
+    ? `departure-reminder-${payload.relatedEntityId || 'trip'}`
+    : `${payload.triggerType || 'fleet'}-${payload.relatedEntityId || Date.now()}`;
+
   const options = {
     body: payload.body,
     icon: '/icons/icon-192.png?v=3',
     badge: '/icons/icon-192.png?v=3',
-    tag: payload.triggerType || 'fleet-notification',
+    tag,
     renotify: true,
+    requireInteraction: isTier1,
+    vibrate: isTier1 ? [350, 150, 350, 150, 500] : [200, 100, 200],
     data: payload,
   };
 

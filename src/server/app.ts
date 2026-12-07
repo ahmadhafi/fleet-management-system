@@ -12968,19 +12968,62 @@ export function createApp() {
     res.send(pdfBuffer);
   });
 
-  // Item #1: Constant reminder starting 10 minutes before departure (every 2 minutes) & 20-minute auto-cancellation for passenger no-show
+  // Constant reminder starting 10 minutes before departure (every 2 minutes), driver T-10/T-5 mobilization alerts, 20-min no-show auto-cancel, & pending approval reminders
   function checkTripAlertsAndAutoCancellations(db: ReturnType<typeof getDb>) {
     const now = new Date();
     const nowMs = now.getTime();
     const nowIso = now.toISOString();
 
+    const formatWibShort = (isoStr: string): string => {
+      const dt = new Date(isoStr);
+      if (Number.isNaN(dt.getTime())) return String(isoStr || '');
+      return `${dt.toLocaleTimeString('id-ID', {
+        timeZone: 'Asia/Jakarta',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      })} WIB, ${dt.toLocaleDateString('id-ID', {
+        timeZone: 'Asia/Jakarta',
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+      })}`;
+    };
+
+    const resolvePaxSummary = (tRow: {
+      requester_name: string | null;
+      passenger_count: number;
+      passenger_nickname: string | null;
+      passengers_json: string | null;
+    }): string => {
+      let names = String(tRow.passenger_nickname || '').trim();
+      if (!names && tRow.passengers_json) {
+        try {
+          const parsed = JSON.parse(tRow.passengers_json);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            names = parsed
+              .map((p: any, idx: number) => `${idx + 1}. ${String(p?.nickname || p?.name || p || '').trim()}`)
+              .filter(Boolean)
+              .join(', ');
+          }
+        } catch {}
+      }
+      const reqNm = String(tRow.requester_name || 'Employee').trim();
+      const count = Number(tRow.passenger_count || 1);
+      return names ? `${names} (${count} pax)` : `${reqNm} (${count} pax)`;
+    };
+
     const approvedTrips = db
       .prepare(
         `SELECT tr.id, tr.requester_id, tr.purpose, tr.origin, tr.destination, tr.start_time,
-                tr.passenger_boarded_at, tr.last_reminder_sent_at,
-                v.registration_plate, dp.user_id as driver_user_id
+                tr.passenger_boarded_at, tr.last_reminder_sent_at, tr.last_driver_reminder_stage,
+                tr.passenger_count, tr.passenger_nickname, tr.passengers_json,
+                u.nickname as requester_name,
+                v.registration_plate, v.make, v.model,
+                dp.user_id as driver_user_id, dp.full_name as driver_name
          FROM trip_requests tr
          JOIN vehicles v ON v.id = tr.vehicle_id
+         LEFT JOIN users u ON u.id = tr.requester_id
          LEFT JOIN assignments a ON a.trip_request_id = tr.id AND a.is_current = 1
          LEFT JOIN driver_profiles dp ON dp.id = a.driver_profile_id
          WHERE tr.status = 'APPROVED'`
@@ -12994,94 +13037,203 @@ export function createApp() {
       start_time: string;
       passenger_boarded_at: string | null;
       last_reminder_sent_at: string | null;
+      last_driver_reminder_stage: number;
+      passenger_count: number;
+      passenger_nickname: string | null;
+      passengers_json: string | null;
+      requester_name: string | null;
       registration_plate: string;
+      make: string;
+      model: string;
       driver_user_id: number | null;
+      driver_name: string | null;
     }>;
 
     for (const t of approvedTrips) {
-      if (t.passenger_boarded_at) {
-        continue;
-      }
       const startMs = new Date(t.start_time).getTime();
-      if (!Number.isNaN(startMs)) {
-        if (nowMs >= startMs + 20 * 60 * 1000) {
-          try {
-            db.prepare("UPDATE trip_requests SET status = 'CANCELLED', updated_at = datetime('now') WHERE id = ?").run(t.id);
-            db.prepare(
-              "UPDATE bookings SET status = 'CANCELLED', cancellation_reason = 'Auto-cancelled: Passenger no-show within 20 minutes', updated_at = datetime('now') WHERE trip_request_id = ?"
-            ).run(t.id);
-            db.prepare('UPDATE assignments SET is_current = 0 WHERE trip_request_id = ?').run(t.id);
+      if (Number.isNaN(startMs)) continue;
 
+      const diffToStartMs = startMs - nowMs;
+      const formattedWib = formatWibShort(t.start_time);
+      const vehicleLabel = `${t.make || ''} ${t.model || ''} (${t.registration_plate})`.trim();
+      const reqName = String(t.requester_name || 'Employee').trim();
+      const paxSummary = resolvePaxSummary(t);
+
+      // 1. Auto-cancel after +20 min no-show (only if passenger hasn't confirmed boarding)
+      if (!t.passenger_boarded_at && nowMs >= startMs + 20 * 60 * 1000) {
+        try {
+          db.prepare("UPDATE trip_requests SET status = 'CANCELLED', updated_at = datetime('now') WHERE id = ?").run(t.id);
+          db.prepare(
+            "UPDATE bookings SET status = 'CANCELLED', cancellation_reason = 'Auto-cancelled: Passenger no-show within 20 minutes', updated_at = datetime('now') WHERE trip_request_id = ?"
+          ).run(t.id);
+          db.prepare('UPDATE assignments SET is_current = 0 WHERE trip_request_id = ?').run(t.id);
+
+          sendUserNotification(db, {
+            userId: t.requester_id,
+            triggerType: 'BOOKING_AUTO_CANCEL_NO_SHOW',
+            title: 'Booking Auto-Cancelled (20-Min No Show)',
+            body: `Vehicle: ${vehicleLabel}\nPickup: ${t.origin}\nDestination: ${t.destination}\nPickup Time: ${formattedWib}\nReason: Automatically cancelled after 20 minutes without boarding confirmation. The vehicle and driver slot are now free.`,
+            relatedEntityType: 'TRIP_REQUEST',
+            relatedEntityId: t.id,
+          });
+
+          if (t.driver_user_id) {
             sendUserNotification(db, {
-              userId: t.requester_id,
-              triggerType: 'BOOKING_AUTO_CANCEL_NO_SHOW',
-              title: 'Booking Auto-Cancelled (20-Min No Show)',
-              body: `Your booking for "${t.purpose}" (${t.registration_plate}) was automatically cancelled because you did not confirm boarding or depart within 20 minutes of scheduled departure. The vehicle and driver slot are now free.`,
+              userId: t.driver_user_id,
+              triggerType: 'DISPATCH_AUTO_CANCEL_NO_SHOW',
+              title: 'Dispatch Order Cancelled (Passenger No-Show)',
+              body: `Vehicle: ${vehicleLabel}\nPickup: ${t.origin}\nDestination: ${t.destination}\nPickup Time: ${formattedWib}\nRequester: ${reqName}\nReason: Trip "${t.purpose}" auto-cancelled due to passenger no-show after 20 minutes. Slot is now free.`,
               relatedEntityType: 'TRIP_REQUEST',
               relatedEntityId: t.id,
             });
-
-            if (t.driver_user_id) {
-              sendUserNotification(db, {
-                userId: t.driver_user_id,
-                triggerType: 'DISPATCH_AUTO_CANCEL_NO_SHOW',
-                title: 'Dispatch Order Cancelled (Passenger No-Show)',
-                body: `Trip "${t.purpose}" was automatically cancelled due to passenger no-show after 20 minutes. Vehicle ${t.registration_plate} and your schedule slot are now free.`,
-                relatedEntityType: 'TRIP_REQUEST',
-                relatedEntityId: t.id,
-              });
-            }
-
-            broadcastTripUpdate(db, t.id, 'TRIP_UPDATED', {
-              status: 'CANCELLED',
-              cancellation_reason: 'Auto-cancelled: Passenger no-show within 20 minutes',
-            });
-          } catch (e) {
-            console.error('Error auto-cancelling trip:', e);
           }
-        } else {
-          // Constant reminder starting 10 minutes before start_time up to +20 minutes after start_time (every 2 minutes)
-          const diffToStartMs = startMs - nowMs;
-          if (diffToStartMs <= 10 * 60 * 1000) {
-            const lastRemMs = t.last_reminder_sent_at ? new Date(t.last_reminder_sent_at).getTime() : 0;
-            const shouldSendRepeat = !lastRemMs || Number.isNaN(lastRemMs) || nowMs - lastRemMs >= 2 * 60 * 1000;
 
-            if (shouldSendRepeat) {
-              db.prepare('UPDATE trip_requests SET last_reminder_sent_at = ? WHERE id = ?').run(nowIso, t.id);
-              const minsToStart = Math.round(diffToStartMs / 60000);
-              const minsUntilCancel = Math.max(1, Math.round((startMs + 20 * 60 * 1000 - nowMs) / 60000));
-              const titleText =
-                minsToStart > 0
-                  ? `Car Departing in ${minsToStart} Min (${t.registration_plate})`
-                  : `Car Waiting at Pickup (${minsUntilCancel} Min Until Auto-Cancel)`;
-              const bodyText =
-                minsToStart > 0
-                  ? `Reminder: Your booked car ${t.registration_plate} for "${t.purpose}" departs in ${minsToStart} minutes. Please head to the pickup point and tap "I Am Here / Confirm Boarding" (auto-cancels 20 min after schedule if no-show).`
-                  : `Urgent Reminder: Your booked car ${t.registration_plate} is waiting for "${t.purpose}". Please board now or tap "I Am Here / Confirm Boarding" — slot will auto-cancel in ${minsUntilCancel} minutes if no-show.`;
-
-              sendUserNotification(db, {
-                userId: t.requester_id,
-                triggerType: 'TRIP_10MIN_DEPARTURE_REMINDER',
-                title: titleText,
-                body: bodyText,
-                relatedEntityType: 'TRIP_REQUEST',
-                relatedEntityId: t.id,
-              });
-
-              liveEvents.broadcast({
-                type: 'DEPARTURE_REMINDER',
-                userId: t.requester_id,
-                data: {
-                  tripId: t.id,
-                  title: titleText,
-                  body: bodyText,
-                  minsToStart,
-                  minsUntilCancel,
-                },
-              });
-            }
-          }
+          broadcastTripUpdate(db, t.id, 'TRIP_UPDATED', {
+            status: 'CANCELLED',
+            cancellation_reason: 'Auto-cancelled: Passenger no-show within 20 minutes',
+          });
+        } catch (e) {
+          console.error('Error auto-cancelling trip:', e);
         }
+        continue;
+      }
+
+      // 2. Passenger constant reminder every 2 minutes starting T-10 min until boarding is confirmed
+      if (!t.passenger_boarded_at && diffToStartMs <= 10 * 60 * 1000) {
+        const lastRemMs = t.last_reminder_sent_at ? new Date(t.last_reminder_sent_at).getTime() : 0;
+        const shouldSendRepeat = !lastRemMs || Number.isNaN(lastRemMs) || nowMs - lastRemMs >= 2 * 60 * 1000;
+
+        if (shouldSendRepeat) {
+          db.prepare('UPDATE trip_requests SET last_reminder_sent_at = ? WHERE id = ?').run(nowIso, t.id);
+          const minsToStart = Math.round(diffToStartMs / 60000);
+          const minsUntilCancel = Math.max(1, Math.round((startMs + 20 * 60 * 1000 - nowMs) / 60000));
+          const titleText =
+            minsToStart > 0
+              ? `Car Departing in ${minsToStart} Min (${t.registration_plate})`
+              : `Car Waiting at Pickup (${minsUntilCancel} Min Until Auto-Cancel)`;
+          const statusLine =
+            minsToStart > 0
+              ? `Departs in ${minsToStart} min for "${t.purpose}". Head to pickup point and tap "I Am Here / Confirm Boarding" (auto-cancels 20 min after schedule if no-show).`
+              : `Car is waiting for "${t.purpose}". Please board now or tap "I Am Here / Confirm Boarding" (${minsUntilCancel} min until auto-cancel).`;
+          const bodyText = `Vehicle: ${vehicleLabel}\nDriver: ${t.driver_name || 'Assigned Driver'}\nPickup: ${t.origin}\nDestination: ${t.destination}\nPickup Time: ${formattedWib}\nStatus: ${statusLine}`;
+
+          const remNotifId = sendUserNotification(db, {
+            userId: t.requester_id,
+            triggerType: 'TRIP_10MIN_DEPARTURE_REMINDER',
+            title: titleText,
+            body: bodyText,
+            relatedEntityType: 'TRIP_REQUEST',
+            relatedEntityId: t.id,
+          });
+
+          liveEvents.broadcast({
+            type: 'DEPARTURE_REMINDER',
+            userId: t.requester_id,
+            data: {
+              tripId: t.id,
+              trip_id: t.id,
+              notificationId: remNotifId,
+              notification_id: remNotifId,
+              title: titleText,
+              body: bodyText,
+              minsToStart,
+              minsUntilCancel,
+            },
+          });
+        }
+      }
+
+      // 3. Driver mobilization reminders at T-10 min (stage 1) and T-5 min (stage 2)
+      if (t.driver_user_id) {
+        const currentStage = Number(t.last_driver_reminder_stage || 0);
+        if (diffToStartMs <= 10 * 60 * 1000 && diffToStartMs > 5 * 60 * 1000 && currentStage < 1) {
+          db.prepare('UPDATE trip_requests SET last_driver_reminder_stage = 1 WHERE id = ?').run(t.id);
+          const minsLeft = Math.max(1, Math.round(diffToStartMs / 60000));
+          sendUserNotification(db, {
+            userId: t.driver_user_id,
+            triggerType: 'DRIVER_10MIN_DEPARTURE_REMINDER',
+            title: `Departure in ~${minsLeft} Min (${t.registration_plate})`,
+            body: `Pickup: ${t.origin}\nDestination: ${t.destination}\nPickup Time: ${formattedWib}\nRequester: ${reqName}\nPassengers: ${paxSummary}\nVehicle: ${vehicleLabel}\nStatus: Departure in ~${minsLeft} minutes. Prepare to mobilize to pickup point.`,
+            relatedEntityType: 'TRIP_REQUEST',
+            relatedEntityId: t.id,
+          });
+        } else if (diffToStartMs <= 5 * 60 * 1000 && diffToStartMs > -20 * 60 * 1000 && currentStage < 2) {
+          db.prepare('UPDATE trip_requests SET last_driver_reminder_stage = 2 WHERE id = ?').run(t.id);
+          const minsLeft = Math.round(diffToStartMs / 60000);
+          const drvTitle =
+            minsLeft > 0
+              ? `Mobilize to Pickup in ${minsLeft} Min (${t.registration_plate})`
+              : `Pickup Time Reached (${t.registration_plate})`;
+          const drvStatus =
+            minsLeft > 0
+              ? `Departure in ${minsLeft} minutes. Please mobilize to the pickup lobby now.`
+              : 'Pickup time has arrived. Please confirm arrival with passenger at pickup point.';
+          sendUserNotification(db, {
+            userId: t.driver_user_id,
+            triggerType: 'DRIVER_10MIN_DEPARTURE_REMINDER',
+            title: drvTitle,
+            body: `Pickup: ${t.origin}\nDestination: ${t.destination}\nPickup Time: ${formattedWib}\nRequester: ${reqName}\nPassengers: ${paxSummary}\nVehicle: ${vehicleLabel}\nStatus: ${drvStatus}`,
+            relatedEntityType: 'TRIP_REQUEST',
+            relatedEntityId: t.id,
+          });
+        }
+      }
+    }
+
+    // 4. Tier 2 Pending Approval Reminder every 10 min for trips departing within 60 minutes
+    const pendingTrips = db
+      .prepare(
+        `SELECT tr.id, tr.purpose, tr.origin, tr.destination, tr.start_time, tr.last_approval_reminder_at,
+                u.nickname as requester_name
+         FROM trip_requests tr
+         LEFT JOIN users u ON u.id = tr.requester_id
+         WHERE tr.status = 'PENDING_APPROVAL'`
+      )
+      .all() as Array<{
+      id: number;
+      purpose: string;
+      origin: string;
+      destination: string;
+      start_time: string;
+      last_approval_reminder_at: string | null;
+      requester_name: string | null;
+    }>;
+
+    for (const p of pendingTrips) {
+      const startMs = new Date(p.start_time).getTime();
+      if (Number.isNaN(startMs)) continue;
+      const diffToStartMs = startMs - nowMs;
+      if (diffToStartMs > 60 * 60 * 1000 || diffToStartMs < -15 * 60 * 1000) continue;
+
+      const lastAppRemMs = p.last_approval_reminder_at ? new Date(p.last_approval_reminder_at).getTime() : 0;
+      if (lastAppRemMs && !Number.isNaN(lastAppRemMs) && nowMs - lastAppRemMs < 10 * 60 * 1000) continue;
+
+      db.prepare('UPDATE trip_requests SET last_approval_reminder_at = ? WHERE id = ?').run(nowIso, p.id);
+
+      const fmApproved = db
+        .prepare("SELECT 1 as ok FROM approval_decisions WHERE trip_request_id = ? AND decider_role = 'FM' AND decision = 'APPROVED' LIMIT 1")
+        .get(p.id);
+      const minsUntilStart = Math.round(diffToStartMs / 60000);
+      const timeDesc = minsUntilStart > 0 ? `in ${minsUntilStart} min` : 'now / overdue';
+      const formattedWib = formatWibShort(p.start_time);
+
+      const targetRolesSql = fmApproved
+        ? "SELECT id FROM users WHERE role IN ('HWS', 'ADM') AND is_active = 1 AND approval_status = 'APPROVED'"
+        : "SELECT id FROM users WHERE role IN ('FM', 'ADM') AND is_active = 1 AND approval_status = 'APPROVED'";
+      const approvers = db.prepare(targetRolesSql).all() as Array<{ id: number }>;
+
+      const title = fmApproved ? 'Pending Head of WS Approval (Departing Soon)' : 'Pending Fleet PIC Approval (Departing Soon)';
+      const body = `Requester: ${String(p.requester_name || 'Employee').trim()}\nPickup: ${p.origin}\nDestination: ${p.destination}\nPickup Time: ${formattedWib} (${timeDesc})\nStatus: "${p.purpose}" still requires approval before departure.`;
+
+      for (const appr of approvers) {
+        sendUserNotification(db, {
+          userId: appr.id,
+          triggerType: 'PENDING_APPROVAL_REMINDER',
+          title,
+          body,
+          relatedEntityType: 'TRIP_REQUEST',
+          relatedEntityId: p.id,
+        });
       }
     }
   }
@@ -13381,15 +13533,15 @@ export function createApp() {
     }
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.json({
-      versionCode: 5,
-      versionName: '1.4.0',
+      versionCode: 6,
+      versionName: '1.5.0',
       apkUrl: '/GalaxyFleet.apk',
       apkAvailable: Boolean(apkPath),
       apkSizeBytes: apkSize,
       soundVersion,
       notifySoundUrl: '/api/app/sound/notify.wav',
       urgentSoundUrl: '/api/app/sound/urgent.wav',
-      releaseNotes: 'Menambahkan sesi keluar otomatis 30 menit tidak aktif untuk Employee/FM/Head of WS/Admin (Driver tetap login permanen sampai keluar manual), serta menu Pengaturan Aplikasi terpisah yang lebih bersih.',
+      releaseNotes: 'Notifikasi latar belakang menyeluruh untuk seluruh role (pengingat keberangkatan tiap 2 menit mulai 10 menit sebelum berangkat, pengingat mobilisasi driver T-10 & T-5 menit, pengingat persetujuan FM/Head of WS, serta pemisahan alarm layar kunci & banner standar dalam bahasa sistem HP).',
     });
   });
 

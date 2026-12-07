@@ -279,25 +279,32 @@ public class IncomingAlertActivity extends AppCompatActivity {
         String trigger = intent.getStringExtra(EXTRA_TRIGGER);
         String upperTrigger = trigger != null ? trigger.toUpperCase(Locale.ROOT) : "";
         boolean isSos = upperTrigger.contains("SOS");
-        boolean isCancel = upperTrigger.contains("CANCEL");
+        boolean isAutoCancel = upperTrigger.contains("AUTO_CANCEL") || upperTrigger.contains("CANCEL");
+        boolean isDriverReminder = upperTrigger.equals("DRIVER_10MIN_DEPARTURE_REMINDER");
+        boolean isDepReminder = upperTrigger.contains("DEPARTURE_REMINDER");
         boolean isDispatch = upperTrigger.contains("DISPATCH_ORDER");
         currentNotifId = intent.getIntExtra(EXTRA_NOTIF_ID, -1);
 
         GradientDrawable pill = new GradientDrawable();
-        pill.setColor(Color.parseColor(isSos ? "#DC2626" : isCancel ? "#B45309" : "#0072DE"));
+        String pillHex = isSos ? "#DC2626" : isAutoCancel ? "#B45309" : (isDepReminder && !isDriverReminder) ? "#D97706" : "#0072DE";
+        pill.setColor(Color.parseColor(pillHex));
         pill.setCornerRadius(dp(99));
         badgeView.setBackground(pill);
         if (isSos) {
             badgeView.setText(tr("DARURAT SOS", "긴급 SOS", "EMERGENCY SOS"));
-        } else if (isCancel) {
-            badgeView.setText(tr("PEMBATALAN", "예약 취소", "CANCELLED"));
+        } else if (isAutoCancel) {
+            badgeView.setText(tr("BATAL OTOMATIS", "자동 취소", "AUTO-CANCELLED"));
+        } else if (isDriverReminder) {
+            badgeView.setText(tr("SIAP JEMPUT", "픽업 준비", "MOBILIZE NOW"));
+        } else if (isDepReminder) {
+            badgeView.setText(tr("PENGINGAT BERANGKAT", "출발 알림", "DEPARTURE REMINDER"));
         } else if (isDispatch) {
             badgeView.setText(tr("ORDER MASUK", "신규 배차", "NEW DISPATCH"));
         } else {
-            badgeView.setText(tr("GALAXYFLEET", "GALAXYFLEET", "GALAXYFLEET"));
+            badgeView.setText("GALAXYFLEET");
         }
 
-        titleView.setText(localizeTitle(rawTitle, upperTrigger));
+        titleView.setText(NotificationHelper.localizeTitle(rawTitle, trigger));
         openBtn.setText(tr("Buka GalaxyFleet", "GalaxyFleet 열기", "Open GalaxyFleet"));
         dismissBtn.setText(tr("Matikan Alarm & Tutup", "알람 끄기 및 닫기", "Silence & Dismiss"));
 
@@ -401,33 +408,15 @@ public class IncomingAlertActivity extends AppCompatActivity {
                 rows.add(new String[]{tr("DAFTAR PENUMPANG", "탑승자 명단", "PASSENGERS"), val, null});
             } else if (rawKey.equals("vehicle") || rawKey.equals("kendaraan")) {
                 rows.add(new String[]{tr("KENDARAAN", "차량", "VEHICLE"), val, null});
+            } else if (rawKey.equals("driver") || rawKey.equals("pengemudi")) {
+                rows.add(new String[]{tr("PENGEMUDI", "운전기사", "DRIVER"), val, null});
+            } else if (rawKey.equals("status")) {
+                rows.add(new String[]{tr("STATUS", "상태", "STATUS"), val, "#60A5FA"});
             } else if (rawKey.equals("reason") || rawKey.equals("alasan")) {
                 rows.add(new String[]{tr("ALASAN", "사유", "REASON"), val, null});
             }
         }
         return rows;
-    }
-
-    private static String localizeTitle(String rawTitle, String upperTrigger) {
-        if (upperTrigger.contains("DISPATCH_ORDER")) {
-            return tr("Order Perjalanan Baru", "새 배차 요청", "New Dispatch Order");
-        }
-        if (upperTrigger.contains("DISPATCH_CANCELLED") || (rawTitle != null && rawTitle.toLowerCase(Locale.ROOT).contains("cancelled by passenger"))) {
-            return tr("Pesanan Dibatalkan Pemesan", "승객이 예약을 취소함", "Booking Cancelled by Passenger");
-        }
-        if (upperTrigger.contains("TRIP_APPROVED")) {
-            return tr("Pesanan Mobil Disetujui", "차량 예약 승인됨", "Booking Approved & Dispatched");
-        }
-        if (upperTrigger.contains("DEPARTURE_REMINDER")) {
-            return tr("Pengingat Keberangkatan", "출발 알림", "Departure Reminder");
-        }
-        if (upperTrigger.contains("SOS")) {
-            return tr("Peringatan Darurat SOS", "긴급 SOS 경보", "Emergency SOS Alert");
-        }
-        if (rawTitle != null && !rawTitle.trim().isEmpty()) {
-            return rawTitle.trim();
-        }
-        return tr("Pembaruan Armada", "차량 운영 알림", "Fleet Update");
     }
 
     private static String replaceIsoTimestampsWithLocal(String input) {

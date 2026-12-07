@@ -299,6 +299,8 @@ function initializeSchema(db: AppDatabase) {
       return_pickup_time TEXT,
       passenger_boarded_at TEXT,
       last_reminder_sent_at TEXT,
+      last_driver_reminder_stage INTEGER NOT NULL DEFAULT 0,
+      last_approval_reminder_at TEXT,
       commute_type TEXT,
       gps_verified INTEGER NOT NULL DEFAULT 0,
       gps_verification_note TEXT,
@@ -704,6 +706,12 @@ function initializeSchema(db: AppDatabase) {
   } catch {}
   try {
     db.exec('ALTER TABLE trip_requests ADD COLUMN last_reminder_sent_at TEXT;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE trip_requests ADD COLUMN last_driver_reminder_stage INTEGER NOT NULL DEFAULT 0;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE trip_requests ADD COLUMN last_approval_reminder_at TEXT;');
   } catch {}
   try {
     db.exec('ALTER TABLE trip_requests ADD COLUMN origin_lat REAL;');

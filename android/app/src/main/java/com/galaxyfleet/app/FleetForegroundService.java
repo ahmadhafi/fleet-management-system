@@ -124,8 +124,10 @@ public class FleetForegroundService extends Service {
 
         String role = Prefs.getUserRole(this);
         String subtitle = "DRV".equals(role)
-                ? (Prefs.isDriverInTrip(this) ? "Dalam perjalanan • GPS layar-mati aktif" : "Siaga order & pelacakan GPS aktif")
-                : "Terhubung ke galaxyfleet.web.id untuk notifikasi pop-up";
+                ? (Prefs.isDriverInTrip(this)
+                    ? NotificationHelper.tr("Dalam perjalanan • GPS layar-mati aktif", "운행 중 • 화면 꺼짐 GPS 활성", "In trip • Screen-off GPS active")
+                    : NotificationHelper.tr("Siaga order & pelacakan GPS aktif", "배차 대기 및 GPS 추적 활성", "On duty • Live GPS tracking active"))
+                : NotificationHelper.tr("Terhubung untuk notifikasi operasional real-time", "실시간 운영 알림 연결됨", "Connected for real-time operational alerts");
         startSafeForeground(role, subtitle);
 
         if (ACTION_TRIGGER_TEST_ALERT.equals(action)) {
@@ -227,9 +229,11 @@ public class FleetForegroundService extends Service {
 
         String subtitle = isDriver
                 ? (Prefs.isDriverInTrip(this)
-                    ? "Dalam perjalanan • GPS layar-mati aktif"
-                    : (wantsGps ? "Siaga order • GPS latar belakang aktif" : "Siaga order • Aktifkan izin lokasi sepanjang waktu"))
-                : "Siaga pop-up & alarm notifikasi real-time";
+                    ? NotificationHelper.tr("Dalam perjalanan • GPS layar-mati aktif", "운행 중 • 화면 꺼짐 GPS 활성", "In trip • Screen-off GPS active")
+                    : (wantsGps
+                        ? NotificationHelper.tr("Siaga order • GPS latar belakang aktif", "배차 대기 • 백그라운드 GPS 활성", "On duty • Background GPS active")
+                        : NotificationHelper.tr("Siaga order • Aktifkan izin lokasi sepanjang waktu", "배차 대기 • 항상 위치 허용 필요", "On duty • Enable Always-on location permission")))
+                : NotificationHelper.tr("Siaga notifikasi operasional real-time", "실시간 운영 알림 대기 중", "Ready for real-time operational alerts");
         startSafeForeground(role, subtitle);
 
         if (wantsGps) {
@@ -459,8 +463,9 @@ public class FleetForegroundService extends Service {
                 if (Prefs.hasAlertedRecently(this, dedupKey)) return;
                 Prefs.markAlerted(this, dedupKey);
 
-                boolean urgent = isUrgentTrigger(trigger);
-                NotificationHelper.showIncomingPopupAlert(this, (int) Math.max(10L, nId), title, body, trigger, urgent, false);
+                boolean urgent = isTier1FullScreenAlarm(trigger);
+                int displayId = resolveDisplayNotifId(trigger, nId, relId);
+                NotificationHelper.showIncomingPopupAlert(this, displayId, title, body, trigger, urgent, false);
             } else if ("SOS_ALERT".equals(type)) {
                 JSONObject data = payload.optJSONObject("data");
                 JSONObject inc = data != null ? data.optJSONObject("incident") : null;
@@ -483,14 +488,23 @@ public class FleetForegroundService extends Service {
             } else if ("DEPARTURE_REMINDER".equals(type)) {
                 JSONObject rem = payload.optJSONObject("data");
                 if (rem == null) return;
-                long tripId = rem.optLong("trip_id", -1L);
-                String dedupKey = tripId > 0 ? "rem:" + tripId : "rem:" + rem.optString("title", "");
+                long tripId = rem.optLong("trip_id", rem.optLong("tripId", -1L));
+                long nId = rem.optLong("notification_id", rem.optLong("notificationId", -1L));
+                long uid = Prefs.getUserId(this);
+                if (uid > 0 && nId > Prefs.getLastSeenNotifId(this, uid)) {
+                    Prefs.setLastSeenNotifId(this, uid, nId);
+                }
+
+                String dedupKey = nId > 0
+                        ? ("notif:" + nId)
+                        : ("rem:" + tripId + ":" + (System.currentTimeMillis() / 90_000L));
                 if (Prefs.hasAlertedRecently(this, dedupKey)) return;
                 Prefs.markAlerted(this, dedupKey);
 
-                String title = rem.optString("title", "Pengingat Keberangkatan");
-                String body = rem.optString("body", "Mobil dinas segera berangkat. Konfirmasi kehadiran sekarang.");
-                NotificationHelper.showIncomingPopupAlert(this, (int) (80000L + Math.max(1L, tripId)), title, body, "DEPARTURE_REMINDER", true, false);
+                String title = rem.optString("title", "Departure Reminder");
+                String body = rem.optString("body", "");
+                int displayId = resolveDisplayNotifId("TRIP_10MIN_DEPARTURE_REMINDER", nId, tripId);
+                NotificationHelper.showIncomingPopupAlert(this, displayId, title, body, "TRIP_10MIN_DEPARTURE_REMINDER", true, false);
             }
         } catch (Throwable ignored) {}
     }
@@ -556,8 +570,9 @@ public class FleetForegroundService extends Service {
 
                 String title = item.optString("title", "GalaxyFleet");
                 String body = item.optString("body", "");
-                boolean urgent = isUrgentTrigger(trigger);
-                NotificationHelper.showIncomingPopupAlert(this, (int) Math.max(10L, id), title, body, trigger, urgent, false);
+                boolean urgent = isTier1FullScreenAlarm(trigger);
+                int displayId = resolveDisplayNotifId(trigger, id, relId);
+                NotificationHelper.showIncomingPopupAlert(this, displayId, title, body, trigger, urgent, false);
             }
             if (maxId > lastSeen) {
                 Prefs.setLastSeenNotifId(this, uid, maxId);
@@ -716,29 +731,33 @@ public class FleetForegroundService extends Service {
         if (upper.contains("SOS") && relatedEntityId > 0) {
             return "sos:" + relatedEntityId;
         }
-        if (upper.contains("DEPARTURE_REMINDER") && relatedEntityId > 0) {
-            return "rem:" + relatedEntityId;
+        if (notifId > 0) {
+            return "notif:" + notifId;
         }
-        return "notif:" + notifId;
+        return "evt:" + upper + ":" + relatedEntityId + ":" + (System.currentTimeMillis() / 90_000L);
     }
 
-    private static boolean isUrgentTrigger(String trigger) {
-        if (trigger == null) return true;
+    private static boolean isDepartureReminderTrigger(String trigger) {
+        if (trigger == null) return false;
         String u = trigger.toUpperCase(Locale.ROOT);
-        return u.contains("TRIP")
-                || u.contains("DISPATCH")
-                || u.contains("SOS")
-                || u.contains("REMINDER")
-                || u.contains("NEGOTIAT")
-                || u.contains("HITCHHIKE")
-                || u.contains("CANCEL")
-                || u.contains("APPROV")
-                || u.contains("REJECT")
-                || u.contains("STANDBY")
-                || u.contains("OPFUND")
-                || u.contains("EXPENSE")
-                || u.contains("PRETRIP")
-                || u.contains("STOP");
+        return u.contains("DEPARTURE_REMINDER") || u.contains("10MIN_DEPARTURE_REMINDER");
+    }
+
+    private static int resolveDisplayNotifId(String trigger, long notifId, long relatedEntityId) {
+        if (isDepartureReminderTrigger(trigger) && relatedEntityId > 0) {
+            return (int) (80000L + (relatedEntityId % 9000L));
+        }
+        return (int) Math.max(10L, notifId);
+    }
+
+    private static boolean isTier1FullScreenAlarm(String trigger) {
+        if (trigger == null) return false;
+        String u = trigger.toUpperCase(Locale.ROOT);
+        return u.contains("DISPATCH_ORDER")
+                || u.equals("DISPATCH_REMINDER")
+                || u.equals("SOS_ALERT")
+                || u.contains("DEPARTURE_REMINDER")
+                || u.contains("AUTO_CANCEL_NO_SHOW");
     }
 
     private static String formatIsoUtc(long epochMs) {
