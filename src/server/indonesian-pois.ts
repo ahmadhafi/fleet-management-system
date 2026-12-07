@@ -104,7 +104,13 @@ const ABBREVIATION_MAP: Record<string, string[]> = {
   gbk: ['gelora', 'bung', 'karno', 'senayan', 'jakarta', 'pusat'],
   monas: ['monumen', 'nasional', 'gambir', 'jakarta', 'pusat'],
   tmii: ['taman', 'mini', 'indonesia', 'indah', 'jakarta', 'timur'],
-  sein: ['samsung', 'electronics', 'indonesia', 'jababeka', 'cikarang'],
+  sein: ['samsung', 'electronics', 'indonesia'],
+  'sein-p': ['sein-p', 'factory', 'jababeka', 'cikarang'],
+  seinp: ['sein-p', 'factory', 'jababeka', 'cikarang'],
+  'sein-s': ['sein-s', 'sales', 'mas', 'mansyur', 'karet', 'tengsin'],
+  seins: ['sein-s', 'sales', 'mas', 'mansyur', 'karet', 'tengsin'],
+  srin: ['srin', 'research'],
+  sds: ['sds'],
 };
 
 export function normalizeIndoQuery(raw: string): { lower: string; tokens: string[]; expandedTokens: string[] } {
@@ -608,11 +614,12 @@ export function searchIndonesianPois(
     let matchedConcepts = 0;
     for (const tok of tokens) {
       const candidates = ABBREVIATION_MAP[tok] ? [tok, ...ABBREVIATION_MAP[tok]] : [tok];
-      const matchedName = candidates.some((c) => nameLower.includes(c));
+      const directNameMatch = nameLower.includes(tok);
+      const matchedName = directNameMatch || candidates.some((c) => nameLower.includes(c));
       const matchedAddr = !matchedName && candidates.some((c) => addrLower.includes(c));
       const matchedAny = matchedName || matchedAddr || candidates.some((c) => haystack.includes(c));
       if (matchedAny) {
-        score += matchedName ? 32 : matchedAddr ? 24 : 18;
+        score += directNameMatch ? 44 : matchedName ? 32 : matchedAddr ? 24 : 18;
         matchedConcepts += 1;
       } else if (tok.length >= 4) {
         // Prefix / fuzzy token match for typos or partial Indonesian words

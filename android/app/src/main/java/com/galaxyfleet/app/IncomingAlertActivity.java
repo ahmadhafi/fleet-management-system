@@ -225,6 +225,11 @@ public class IncomingAlertActivity extends AppCompatActivity {
         dismissBtn.setOnClickListener(v -> {
             AlarmSoundPlayer.stopAlarm(this);
             NotificationHelper.cancelNotification(this, currentNotifId);
+            try {
+                Intent silenced = new Intent(StopAlarmReceiver.ACTION_ALARM_SILENCED);
+                silenced.setPackage(getPackageName());
+                sendBroadcast(silenced);
+            } catch (Throwable ignored) {}
             finish();
         });
         card.addView(dismissBtn, new LinearLayout.LayoutParams(
@@ -240,6 +245,11 @@ public class IncomingAlertActivity extends AppCompatActivity {
     private void openGalaxyFleetAfterUnlock() {
         AlarmSoundPlayer.stopAlarm(this);
         NotificationHelper.cancelNotification(this, currentNotifId);
+        try {
+            Intent silenced = new Intent(StopAlarmReceiver.ACTION_ALARM_SILENCED);
+            silenced.setPackage(getPackageName());
+            sendBroadcast(silenced);
+        } catch (Throwable ignored) {}
 
         KeyguardManager km = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && km != null && km.isKeyguardLocked()) {

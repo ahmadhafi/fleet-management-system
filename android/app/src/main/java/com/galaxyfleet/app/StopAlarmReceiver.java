@@ -7,6 +7,7 @@ import android.content.Intent;
 
 public class StopAlarmReceiver extends BroadcastReceiver {
     public static final String ACTION_STOP_ALARM = "com.galaxyfleet.app.ACTION_STOP_ALARM";
+    public static final String ACTION_ALARM_SILENCED = "com.galaxyfleet.app.ACTION_ALARM_SILENCED";
     public static final String EXTRA_NOTIF_ID = "notif_id";
 
     @Override
@@ -25,6 +26,11 @@ public class StopAlarmReceiver extends BroadcastReceiver {
             Intent closeOverlay = new Intent(IncomingAlertActivity.ACTION_CLOSE_ALERT);
             closeOverlay.setPackage(context.getPackageName());
             context.sendBroadcast(closeOverlay);
+        } catch (Throwable ignored) {}
+        try {
+            Intent silenced = new Intent(ACTION_ALARM_SILENCED);
+            silenced.setPackage(context.getPackageName());
+            context.sendBroadcast(silenced);
         } catch (Throwable ignored) {}
     }
 }

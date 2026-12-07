@@ -5822,18 +5822,18 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
 
         const verRes = await request(testApp).get('/api/app/version');
         expect(verRes.status).toBe(200);
-        expect(verRes.body.versionCode).toBe(7);
-        expect(verRes.body.versionName).toBe('1.6.0');
+        expect(verRes.body.versionCode).toBe(8);
+        expect(verRes.body.versionName).toBe('1.6.1');
         expect(verRes.body.soundVersion).toBeTruthy();
         expect(verRes.body.apkUrl).toBe('/GalaxyFleet.apk');
-        expect(verRes.body.downloadUrl).toBe('/api/app/download-apk?v=1.6.0&c=7');
+        expect(verRes.body.downloadUrl).toBe('/api/app/download-apk?v=1.6.1&c=8');
 
         const versionedApkDl = await request(testApp).get(verRes.body.downloadUrl);
         expect(versionedApkDl.status).toBe(200);
         expect(versionedApkDl.headers['content-type']).toContain('application/vnd.android.package-archive');
-        expect(versionedApkDl.headers['content-disposition']).toContain('GalaxyFleet-v1.6.0.apk');
+        expect(versionedApkDl.headers['content-disposition']).toContain('GalaxyFleet-v1.6.1.apk');
         expect(versionedApkDl.headers['cache-control']).toContain('no-store');
-        expect(versionedApkDl.headers['x-galaxyfleet-version']).toBe('1.6.0');
+        expect(versionedApkDl.headers['x-galaxyfleet-version']).toBe('1.6.1');
 
         const notifyWavRes = await request(testApp).get('/api/app/sound/notify.wav');
         expect(notifyWavRes.status).toBe(200);
@@ -6279,6 +6279,84 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         expect(alarmSoundJava).toContain('USAGE_NOTIFICATION');
         expect(alarmSoundJava).not.toContain('25_000L');
         expect(mainActivityJava).toContain('stopActiveAlarmAndOverlay()');
+        expect(mainActivityJava).toContain('public boolean isAlarmRinging()');
+        expect(mainActivityJava).toContain('notifyWebViewAlarmSilenced()');
+        expect(mainActivityJava).toContain('StopAlarmReceiver.ACTION_ALARM_SILENCED');
+        const stopAlarmJava = fs.readFileSync(path.resolve(__dirname, '../android/app/src/main/java/com/galaxyfleet/app/StopAlarmReceiver.java'), 'utf-8');
+        const incomingAlertJava = fs.readFileSync(path.resolve(__dirname, '../android/app/src/main/java/com/galaxyfleet/app/IncomingAlertActivity.java'), 'utf-8');
+        expect(stopAlarmJava).toContain('ACTION_ALARM_SILENCED');
+        expect(incomingAlertJava).toContain('StopAlarmReceiver.ACTION_ALARM_SILENCED');
+        expect(appTsx).toContain("window.addEventListener('gf:alarm-silenced'");
+        expect(appTsx).toContain('isAlarmRinging');
+        expect(appTsx).toContain('resolveCanonicalCorporatePoiCoords(rawTargetLabel)');
+        expect(appTsx).not.toContain("lblLow.includes('samsung') && (lblLow.includes('sein')");
+
+        // 6. v1.6.1 Samsung 4-building disambiguation (SEIN-P Jababeka, SEIN-S Jakarta, SRIN Jakarta, SDS Jakarta)
+        const { searchIndonesianPois } = await import('../src/server/indonesian-pois.ts');
+        const { resolveCanonicalCorporatePoiCoords } = await import('../src/utils/corporatePois.ts');
+
+        const seinS = resolveCanonicalCorporatePoiCoords('PT Samsung Electronics Indonesia Sales (SEIN-S)');
+        expect(seinS).toBeTruthy();
+        expect(seinS!.tag).toBe('SEIN-S');
+        expect(seinS!.lat).toBeCloseTo(-6.210764, 5);
+        expect(seinS!.lon).toBeCloseTo(106.817327, 5);
+
+        const seinSAlt = resolveCanonicalCorporatePoiCoords('Samsung Electronics Indonesia Sales (SEIN-S) Jakarta');
+        expect(seinSAlt?.tag).toBe('SEIN-S');
+        expect(seinSAlt?.lat).toBeCloseTo(-6.210764, 5);
+
+        const seinP = resolveCanonicalCorporatePoiCoords('Samsung Electronics Indonesia Factory (SEIN-P)');
+        expect(seinP?.tag).toBe('SEIN-P');
+        expect(seinP?.lat).toBeCloseTo(-6.288812, 5);
+        expect(seinP?.lon).toBeCloseTo(107.134738, 5);
+
+        const seinPJababeka = resolveCanonicalCorporatePoiCoords('Samsung Electronics Indonesia Factory (SEIN-P Jababeka)');
+        expect(seinPJababeka?.tag).toBe('SEIN-P');
+        expect(seinPJababeka?.lat).toBeCloseTo(-6.288812, 5);
+
+        const srin = resolveCanonicalCorporatePoiCoords('PT Samsung Research Indonesia (SRIN)');
+        expect(srin?.tag).toBe('SRIN');
+        expect(srin?.lat).toBeCloseTo(-6.217587, 5);
+        expect(srin?.lon).toBeCloseTo(106.813037, 5);
+
+        const srinAlt = resolveCanonicalCorporatePoiCoords('Samsung Research Indonesia (SRIN Jakarta)');
+        expect(srinAlt?.tag).toBe('SRIN');
+
+        const sds = resolveCanonicalCorporatePoiCoords('Samsung SDS Indonesia');
+        expect(sds?.tag).toBe('SDS');
+        expect(sds?.lat).toBeCloseTo(-6.217587, 5);
+        expect(sds?.lon).toBeCloseTo(106.813037, 5);
+
+        const sdsAlt = resolveCanonicalCorporatePoiCoords('Samsung SDS Indonesia (SDS Jakarta)');
+        expect(sdsAlt?.tag).toBe('SDS');
+
+        // Confirm ShinHeung I (Lippo) vs II (Jurong) remain cleanly separated
+        expect(resolveCanonicalCorporatePoiCoords('PT ShinHeung Indonesia I (Lippo)')?.tag).toBe('Lippo');
+        expect(resolveCanonicalCorporatePoiCoords('PT ShinHeung Indonesia II (Jurong)')?.tag).toBe('Jurong');
+
+        // Server POI search & /api/geocode/search must rank each Samsung building #1 with exact coordinates
+        const poiSeinS = searchIndonesianPois('SEIN-S');
+        expect(poiSeinS[0]?.name).toContain('SEIN-S');
+        expect(poiSeinS[0]?.lat).toBeCloseTo(-6.210764, 5);
+
+        const poiSeinP = searchIndonesianPois('SEIN-P');
+        expect(poiSeinP[0]?.name).toContain('SEIN-P');
+        expect(poiSeinP[0]?.lat).toBeCloseTo(-6.288812, 5);
+
+        const poiSrin = searchIndonesianPois('SRIN Jakarta');
+        expect(poiSrin[0]?.name).toContain('SRIN');
+        expect(poiSrin[0]?.lat).toBeCloseTo(-6.217587, 5);
+
+        const poiSds = searchIndonesianPois('Samsung SDS Jakarta');
+        expect(poiSds[0]?.name).toContain('SDS');
+        expect(poiSds[0]?.lat).toBeCloseTo(-6.217587, 5);
+
+        const geoSeinS = await request(testApp)
+          .get('/api/geocode/search?q=SEIN-S')
+          .set('Authorization', `Bearer ${freshAdm.body.token}`);
+        expect(geoSeinS.status).toBe(200);
+        expect(geoSeinS.body.results[0]?.name).toContain('SEIN-S');
+        expect(Number(geoSeinS.body.results[0]?.lat)).toBeCloseTo(-6.210764, 4);
       }, 30000);
     });
   });

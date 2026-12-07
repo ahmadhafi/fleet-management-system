@@ -5,8 +5,10 @@ import android.annotation.SuppressLint;
 import android.app.AlertDialog;
 import android.app.DownloadManager;
 import android.app.NotificationManager;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -98,6 +100,24 @@ public class MainActivity extends AppCompatActivity {
             }
     );
 
+    private boolean alarmSilencedReceiverRegistered = false;
+    private final BroadcastReceiver alarmSilencedReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            notifyWebViewAlarmSilenced();
+        }
+    };
+
+    private void notifyWebViewAlarmSilenced() {
+        runOnUiThread(() -> {
+            if (webView != null) {
+                try {
+                    webView.evaluateJavascript("window.dispatchEvent(new Event('gf:alarm-silenced'));", null);
+                } catch (Throwable ignored) {}
+            }
+        });
+    }
+
     private void stopActiveAlarmAndOverlay() {
         AlarmSoundPlayer.stopAlarm(this);
         try {
@@ -105,12 +125,22 @@ public class MainActivity extends AppCompatActivity {
             closeOverlay.setPackage(getPackageName());
             sendBroadcast(closeOverlay);
         } catch (Throwable ignored) {}
+        notifyWebViewAlarmSilenced();
     }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         NotificationHelper.ensureChannels(this);
+        try {
+            ContextCompat.registerReceiver(
+                    this,
+                    alarmSilencedReceiver,
+                    new IntentFilter(StopAlarmReceiver.ACTION_ALARM_SILENCED),
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+            );
+            alarmSilencedReceiverRegistered = true;
+        } catch (Throwable ignored) {}
         stopActiveAlarmAndOverlay();
 
         buildLayout();
@@ -141,6 +171,17 @@ public class MainActivity extends AppCompatActivity {
         super.onResume();
         stopActiveAlarmAndOverlay();
         CookieManager.getInstance().flush();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (alarmSilencedReceiverRegistered) {
+            try {
+                unregisterReceiver(alarmSilencedReceiver);
+            } catch (Throwable ignored) {}
+            alarmSilencedReceiverRegistered = false;
+        }
+        super.onDestroy();
     }
 
     private void buildLayout() {
@@ -791,6 +832,11 @@ public class MainActivity extends AppCompatActivity {
         @JavascriptInterface
         public void stopAlarm() {
             stopActiveAlarmAndOverlay();
+        }
+
+        @JavascriptInterface
+        public boolean isAlarmRinging() {
+            return AlarmSoundPlayer.isUrgentRinging();
         }
 
         @JavascriptInterface

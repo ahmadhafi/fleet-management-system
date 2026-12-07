@@ -98,6 +98,7 @@ export interface GalaxyFleetNativeBridge {
   clearSession?: () => void;
   triggerTestAlert?: (delaySeconds: number) => void;
   stopAlarm?: () => void;
+  isAlarmRinging?: () => boolean;
   openBatterySettings?: () => void;
 }
 
@@ -153,107 +154,12 @@ const FALLBACK_GROUPS = [
   { id: 13, name: 'Driver G', code: 'DRV' },
 ];
 
-export const SAMSUNG_JABABEKA_FACILITY = {
-  name: 'PT Samsung Electronics Indonesia (SEIN)',
-  fullName: 'PT Samsung Electronics Indonesia - Jababeka Plant',
-  address: 'Jl. Jababeka Raya Blok F. 29 No.31, Harja Mekar, Kec. Cikarang Utara, Kabupaten Bekasi, Jawa Barat 17530',
-  shortAddress: 'Jl. Jababeka Raya Blok F. 29 No.31, Cikarang Utara',
-  lat: -6.287549,
-  lon: 107.1356063,
-  mapsUrl: 'https://maps.app.goo.gl/3SNQBaMPZwVQCy857?g_st=ac',
-};
-
-const QUICK_CORPORATE_POIS = [
-  {
-    label: 'PT ShinHeung Indonesia I (Lippo)',
-    name: 'PT ShinHeung Indonesia I (Lippo)',
-    tag: 'Lippo',
-    sub: 'Cikarang Selatan, Bekasi',
-    address: 'Jl. Inti I Blok C 3 No.2, Cibatu, Cikarang Selatan, Kabupaten Bekasi, Jawa Barat 17530',
-    lat: -6.335926,
-    lon: 107.135425,
-    mapsUrl: 'https://maps.app.goo.gl/2s3r49HDxX31nbZNA?g_st=ac',
-  },
-  {
-    label: 'PT ShinHeung Indonesia II (Jurong)',
-    name: 'PT ShinHeung Indonesia II (Jurong)',
-    tag: 'Jurong',
-    sub: 'Jababeka III, Cikarang Utara',
-    address: 'Kawasan Industri Jababeka III, Jl. Tekno Raya Blok A-5A, Pasir Gombong, Cikarang Utara, Bekasi 17530',
-    lat: -6.282772,
-    lon: 107.156785,
-    mapsUrl: 'https://maps.app.goo.gl/MQyPAuSYpgE9aNdV6?g_st=ac',
-  },
-  {
-    label: 'PT DaeHwa',
-    name: 'PT DaeHwa',
-    tag: 'DaeHwa',
-    sub: 'Mekarmukti, Cikarang Utara',
-    address: 'Jl. Industri Utara IV, Mekarmukti, Cikarang Utara, Kabupaten Bekasi, Jawa Barat 17530',
-    lat: -6.298682,
-    lon: 107.159264,
-    mapsUrl: 'https://maps.app.goo.gl/Hqv5sC5WGR7M14ik7?g_st=ac',
-  },
-  {
-    label: 'PT Longvin Indonesia',
-    name: 'PT Longvin Indonesia',
-    tag: 'Longvin',
-    sub: 'Parungkuda, Sukabumi',
-    address: 'Jl. Siliwangi Kp. Palagan, Bojong Kokosan, Parungkuda, Kabupaten Sukabumi, Jawa Barat 43157',
-    lat: -6.826819,
-    lon: 106.758685,
-    mapsUrl: 'https://maps.app.goo.gl/kKjtkU2o8atKyMci9?g_st=ac',
-  },
-  {
-    label: 'PT Samsung Electronics Indonesia Sales (SEIN-S)',
-    name: 'PT Samsung Electronics Indonesia Sales (SEIN-S)',
-    tag: 'SEIN-S',
-    sub: 'Karet Tengsin, Jakarta Pusat',
-    address: 'Jl. K.H. Mas Mansyur No.126, Karet Tengsin, Tanah Abang, Jakarta Pusat 10220',
-    lat: -6.210764,
-    lon: 106.817327,
-    mapsUrl: 'https://maps.app.goo.gl/kfoE4RLXgMkdFLsD6?g_st=ac',
-  },
-  {
-    label: 'PT Samsung Research Indonesia (SRIN)',
-    name: 'PT Samsung Research Indonesia (SRIN)',
-    tag: 'SRIN',
-    sub: 'Wisma GKBI, Sudirman',
-    address: 'Wisma GKBI Lt. 26, Jl. Jend. Sudirman No. 28, Bendungan Hilir, Tanah Abang, Jakarta Pusat 10210',
-    lat: -6.217587,
-    lon: 106.813037,
-    mapsUrl: 'https://maps.app.goo.gl/hEsBnzeycz12dVvdA?g_st=ac',
-  },
-  {
-    label: 'Samsung SDS Indonesia',
-    name: 'Samsung SDS Indonesia',
-    tag: 'SDS',
-    sub: 'Wisma GKBI, Sudirman',
-    address: 'Wisma GKBI, Jl. Jend. Sudirman No. 28, Bendungan Hilir, Tanah Abang, Jakarta Pusat 10210',
-    lat: -6.217587,
-    lon: 106.813037,
-    mapsUrl: 'https://maps.app.goo.gl/hEsBnzeycz12dVvdA?g_st=ac',
-  },
-  {
-    label: 'Samsung Electronics Indonesia Factory (SEIN-P)',
-    name: 'Samsung Electronics Indonesia Factory (SEIN-P)',
-    tag: 'SEIN-P',
-    sub: 'Jababeka Factory, Cikarang',
-    address: 'Jl. Jababeka Raya Blok F. 29 No.31, Harja Mekar, Kec. Cikarang Utara, Kabupaten Bekasi, Jawa Barat 17530',
-    lat: -6.288812,
-    lon: 107.134738,
-    mapsUrl: 'https://maps.app.goo.gl/eCrM8e4eEqwYsv7BA?g_st=ac',
-  },
-  {
-    label: 'Soekarno-Hatta (CGK)',
-    name: 'Bandara Internasional Soekarno-Hatta (CGK) - Terminal 3',
-    tag: 'Airport',
-    sub: 'Terminal 3 Ultimate (CGK)',
-    address: 'Bandara Soekarno-Hatta Terminal 3 Ultimate, Benda, Kota Tangerang',
-    lat: -6.12556,
-    lon: 106.65589,
-  },
-];
+import {
+  SAMSUNG_JABABEKA_FACILITY,
+  QUICK_CORPORATE_POIS,
+  resolveCanonicalCorporatePoiCoords,
+} from './utils/corporatePois';
+export { SAMSUNG_JABABEKA_FACILITY, resolveCanonicalCorporatePoiCoords };
 
 type BookingStep = 'HOME' | 'ROUTE' | 'VEHICLE' | 'SUMMARY' | 'WAITING' | 'IN_TRIP' | 'SCHEDULE_VIEW';
 
@@ -714,11 +620,13 @@ export function App() {
   const [pushSubscribed, setPushSubscribed] = useState<boolean>(false);
   const [showInstallGuideModal, setShowInstallGuideModal] = useState<boolean>(false);
   const [latestApkMeta, setLatestApkMeta] = useState<{ versionCode: number; versionName: string; downloadUrl: string }>({
-    versionCode: 7,
-    versionName: '1.6.0',
-    downloadUrl: '/api/app/download-apk?v=1.6.0&c=7',
+    versionCode: 8,
+    versionName: '1.6.1',
+    downloadUrl: '/api/app/download-apk?v=1.6.1&c=8',
   });
   const [activeAlarmRinging, setActiveAlarmRinging] = useState<boolean>(false);
+  const lastAppFocusAtRef = useRef<number>(Date.now());
+  const alarmSilencedAtRef = useRef<number>(0);
   const [showAdminNotifTesterModal, setShowAdminNotifTesterModal] = useState<boolean>(false);
   const [adminNotifCatalog, setAdminNotifCatalog] = useState<
     Array<{
@@ -750,6 +658,7 @@ export function App() {
   const [showNotificationPromptBanner, setShowNotificationPromptBanner] = useState<boolean>(false);
 
   const handleSilenceActiveAlarm = useCallback(() => {
+    alarmSilencedAtRef.current = Date.now();
     stopContinuousWebAlarm();
     setActiveAlarmRinging(false);
     try {
@@ -758,18 +667,40 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    const onNativeAlarmSilenced = () => {
+      alarmSilencedAtRef.current = Date.now();
+      stopContinuousWebAlarm();
+      setActiveAlarmRinging(false);
+    };
     const onAppOpenedOrFocused = () => {
-      if (document.visibilityState === 'visible' && activeAlarmRinging) {
+      if (document.visibilityState === 'visible') {
+        lastAppFocusAtRef.current = Date.now();
         handleSilenceActiveAlarm();
       }
     };
+    window.addEventListener('gf:alarm-silenced', onNativeAlarmSilenced);
     window.addEventListener('focus', onAppOpenedOrFocused);
     document.addEventListener('visibilitychange', onAppOpenedOrFocused);
     return () => {
+      window.removeEventListener('gf:alarm-silenced', onNativeAlarmSilenced);
       window.removeEventListener('focus', onAppOpenedOrFocused);
       document.removeEventListener('visibilitychange', onAppOpenedOrFocused);
     };
-  }, [activeAlarmRinging, handleSilenceActiveAlarm]);
+  }, [handleSilenceActiveAlarm]);
+
+  useEffect(() => {
+    if (!activeAlarmRinging) return undefined;
+    const checkNative = window.GalaxyFleetNative?.isAlarmRinging;
+    if (typeof checkNative !== 'function') return undefined;
+    const poll = window.setInterval(() => {
+      try {
+        if (!window.GalaxyFleetNative?.isAlarmRinging?.()) {
+          setActiveAlarmRinging(false);
+        }
+      } catch {}
+    }, 600);
+    return () => window.clearInterval(poll);
+  }, [activeAlarmRinging]);
 
   const openAdminNotifTester = useCallback(async () => {
     setShowAdminNotifTesterModal(true);
@@ -832,7 +763,7 @@ export function App() {
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!active || !data || !data.versionName) return;
-        const code = Number(data.versionCode || 7);
+        const code = Number(data.versionCode || 8);
         const name = String(data.versionName);
         setLatestApkMeta({
           versionCode: code,
@@ -2470,21 +2401,8 @@ export function App() {
     ): Promise<{ lat: number; lon: number } | null> => {
       const cleaned = cleanPlaceQuery(queryStr);
       if (!cleaned || cleaned.length < 2) return null;
-      const qLow = cleaned.toLowerCase();
-      if (qLow.includes('shinheung') || qLow.includes('shin heung')) {
-        const isPlant2 = qLow.includes('jurong') || qLow.includes('jababeka') || /\b(ii|2)\b/.test(qLow);
-        const poi = QUICK_CORPORATE_POIS.find((p) =>
-          isPlant2 ? p.tag === 'Jurong' : p.tag === 'Lippo'
-        );
-        if (poi) return { lat: poi.lat, lon: poi.lon };
-      }
-      const exactCorporate = QUICK_CORPORATE_POIS.find(
-        (p) => qLow.includes(p.name.toLowerCase()) || qLow.includes(p.label.toLowerCase())
-      );
-      if (exactCorporate) return { lat: exactCorporate.lat, lon: exactCorporate.lon };
-      if (qLow.includes('samsung') && (qLow.includes('sein') || qLow.includes('cikarang') || qLow.includes('factory') || qLow.includes('jababeka'))) {
-        return { lat: SAMSUNG_JABABEKA_FACILITY.lat, lon: SAMSUNG_JABABEKA_FACILITY.lon };
-      }
+      const canonical = resolveCanonicalCorporatePoiCoords(cleaned);
+      if (canonical) return { lat: canonical.lat, lon: canonical.lon };
       const nearQs =
         bias && Number.isFinite(bias.lat) && Number.isFinite(bias.lon)
           ? `&nearLat=${encodeURIComponent(bias.lat)}&nearLon=${encodeURIComponent(bias.lon)}`
@@ -2524,12 +2442,18 @@ export function App() {
 
     const run = async () => {
       const gpsBias = myCoords && Number.isFinite(myCoords.lat) && Number.isFinite(myCoords.lon) ? myCoords : null;
-      const dHit = hasSavedDest
+      const canonicalDest = resolveCanonicalCorporatePoiCoords(drvDestStr);
+      const dHit = canonicalDest
+        ? { lat: canonicalDest.lat, lon: canonicalDest.lon }
+        : hasSavedDest
         ? { lat: savedDestLat, lon: savedDestLon }
         : await quickGeocode(drvDestStr, gpsBias);
       if (cancelled) return;
       const origBias = gpsBias || dHit;
-      const oHit = hasSavedOrig
+      const canonicalOrig = resolveCanonicalCorporatePoiCoords(drvOriginStr);
+      const oHit = canonicalOrig
+        ? { lat: canonicalOrig.lat, lon: canonicalOrig.lon }
+        : hasSavedOrig
         ? { lat: savedOrigLat, lon: savedOrigLon }
         : drvOriginStr
         ? await quickGeocode(drvOriginStr, origBias)
@@ -3367,8 +3291,34 @@ export function App() {
         ? `departure-reminder-${relatedEntityId || 'trip'}`
         : `${triggerType || 'fleet'}-${notifId || relatedEntityId || Date.now()}`;
       if (isTier1) {
-        startContinuousWebAlarm();
-        setActiveAlarmRinging(true);
+        const nowMs = Date.now();
+        const recentlyFocusedOrSilenced =
+          nowMs - Math.max(lastAppFocusAtRef.current, alarmSilencedAtRef.current) < 2200;
+        const nativeBridge = window.GalaxyFleetNative;
+        if (nativeBridge && typeof nativeBridge.isAlarmRinging === 'function') {
+          if (!recentlyFocusedOrSilenced) {
+            try {
+              if (nativeBridge.isAlarmRinging()) {
+                setActiveAlarmRinging(true);
+              } else {
+                const triggeredAt = nowMs;
+                window.setTimeout(() => {
+                  try {
+                    if (
+                      alarmSilencedAtRef.current < triggeredAt &&
+                      window.GalaxyFleetNative?.isAlarmRinging?.()
+                    ) {
+                      setActiveAlarmRinging(true);
+                    }
+                  } catch {}
+                }, 450);
+              }
+            } catch {}
+          }
+        } else if (!recentlyFocusedOrSilenced) {
+          startContinuousWebAlarm();
+          setActiveAlarmRinging(true);
+        }
       } else {
         playNotificationChime();
       }
@@ -11114,7 +11064,7 @@ export function App() {
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 700, fontSize: '13px', color: 'var(--color-text-primary)' }}>
                     <Smartphone size={16} style={{ color: 'var(--color-samsung-blue)' }} />
-                    <span>{t('Installed App')} • GalaxyFleet Android v1.6.0</span>
+                    <span>{t('Installed App')} • GalaxyFleet Android v1.6.1</span>
                   </div>
                   <div className="type-caption">
                     {t('Stay updated effortlessly with automatic background checks.')}
@@ -11182,7 +11132,10 @@ export function App() {
           aria-modal="true"
           aria-label={t('Notification Test Center (Admin)')}
           style={{ zIndex: 10020, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px', background: 'rgba(0, 0, 0, 0.72)' }}
-          onClick={() => setShowAdminNotifTesterModal(false)}
+          onClick={() => {
+            handleSilenceActiveAlarm();
+            setShowAdminNotifTesterModal(false);
+          }}
         >
           <div
             className="gf-modal-card"
@@ -11215,7 +11168,10 @@ export function App() {
                 type="button"
                 className="gf-btn gf-btn-secondary"
                 style={{ padding: '4px 10px', minHeight: '32px' }}
-                onClick={() => setShowAdminNotifTesterModal(false)}
+                onClick={() => {
+                  handleSilenceActiveAlarm();
+                  setShowAdminNotifTesterModal(false);
+                }}
                 aria-label="Close"
               >
                 ✕
@@ -12595,23 +12551,9 @@ export function App() {
         const rawTargetCoords = isPickupMode
           ? navAppModalTarget.originCoords || (Number(activeDriverDispatch?.trip_request_id) === Number(navAppModalTarget.tripId) ? driverOriginCoords : null)
           : navAppModalTarget.destCoords || (Number(activeDriverDispatch?.trip_request_id) === Number(navAppModalTarget.tripId) ? driverDestCoords : null);
-        // Canonical corporate plant disambiguation so ShinHeung I (Lippo) & ShinHeung II (Jurong) never get swapped
-        const lblLow = rawTargetLabel.toLowerCase();
-        const canonicalPoiCoords = (() => {
-          if (lblLow.includes('shinheung') || lblLow.includes('shin heung')) {
-            const isPlant2 = lblLow.includes('jurong') || lblLow.includes('jababeka') || /\b(ii|2)\b/.test(lblLow);
-            const poi = QUICK_CORPORATE_POIS.find((p) => (isPlant2 ? p.tag === 'Jurong' : p.tag === 'Lippo'));
-            return poi ? { lat: poi.lat, lon: poi.lon } : null;
-          }
-          if (lblLow.includes('daehwa') || lblLow.includes('dae hwa')) {
-            const poi = QUICK_CORPORATE_POIS.find((p) => p.tag === 'DaeHwa');
-            return poi ? { lat: poi.lat, lon: poi.lon } : null;
-          }
-          if (lblLow.includes('samsung') && (lblLow.includes('sein') || lblLow.includes('cikarang') || lblLow.includes('factory') || lblLow.includes('jababeka'))) {
-            return { lat: SAMSUNG_JABABEKA_FACILITY.lat, lon: SAMSUNG_JABABEKA_FACILITY.lon };
-          }
-          return null;
-        })();
+        // Canonical corporate building disambiguation for all 4 Samsung buildings (SEIN-P, SEIN-S, SRIN, SDS) and partner plants
+        const canonicalPoiMatch = resolveCanonicalCorporatePoiCoords(rawTargetLabel);
+        const canonicalPoiCoords = canonicalPoiMatch ? { lat: canonicalPoiMatch.lat, lon: canonicalPoiMatch.lon } : null;
         const targetCoords = canonicalPoiCoords || rawTargetCoords;
         const hasCoords = Boolean(targetCoords && Number.isFinite(targetCoords.lat) && Number.isFinite(targetCoords.lon));
         const encAddr = encodeURIComponent(targetLabel);
@@ -21753,7 +21695,7 @@ export function App() {
 
             {/* Clean Driver App Version Footer */}
             <div style={{ textAlign: 'center', padding: '8px 0', color: 'var(--color-text-secondary)', fontSize: '12px' }}>
-              GalaxyFleet Driver v1.6.0 (Corporate Edition) • Samsung Mobility
+              GalaxyFleet Driver v1.6.1 (Corporate Edition) • Samsung Mobility
             </div>
           </div>
         );

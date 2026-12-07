@@ -13939,8 +13939,8 @@ export function createApp() {
   });
 
   const appRoot = resolveAppRoot();
-  const LATEST_APK_VERSION_CODE = 7;
-  const LATEST_APK_VERSION_NAME = '1.6.0';
+  const LATEST_APK_VERSION_CODE = 8;
+  const LATEST_APK_VERSION_NAME = '1.6.1';
   const resolveApkPath = (): string | null => {
     const candidates = [
       path.join(appRoot, 'dist', 'GalaxyFleet.apk'),
@@ -14008,7 +14008,7 @@ export function createApp() {
       soundVersion,
       notifySoundUrl: '/api/app/sound/notify.wav',
       urgentSoundUrl: '/api/app/sound/urgent.wav',
-      releaseNotes: 'Alarm notifikasi order driver, tindak lanjut order, pengingat berangkat & SOS kini berbunyi terus-menerus sampai aplikasi dibuka atau tombol Matikan Suara ditekan, serta penambahan Pusat Tes Notifikasi khusus Admin untuk menguji seluruh jenis notifikasi dan kontennya.',
+      releaseNotes: 'Perbaikan v1.6.1: navigasi Google Maps & Waze untuk keempat gedung Samsung (SEIN-P Jababeka, SEIN-S Jakarta, SRIN Jakarta, SDS Jakarta) kini selalu mengarah ke titik gedung yang tepat, serta banner Alarm Ringing otomatis hilang segera setelah alarm dimatikan atau modal tes ditutup.',
     });
   });
 
