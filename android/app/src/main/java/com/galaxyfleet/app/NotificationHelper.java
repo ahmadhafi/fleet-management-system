@@ -138,6 +138,10 @@ public final class NotificationHelper {
                 ctx, safeId + 100000, fullScreenIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
 
+        String lang = java.util.Locale.getDefault().getLanguage();
+        boolean isId = "id".equalsIgnoreCase(lang) || "in".equalsIgnoreCase(lang);
+        boolean isKo = "ko".equalsIgnoreCase(lang);
+
         String channelId = urgent ? CHANNEL_URGENT : CHANNEL_GENERAL;
         NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, channelId)
                 .setSmallIcon(R.drawable.ic_stat_fleet)
@@ -150,8 +154,8 @@ public final class NotificationHelper {
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setAutoCancel(true)
                 .setContentIntent(openPi)
-                .addAction(0, "Buka", openPi)
-                .addAction(0, "Matikan Suara", stopPi);
+                .addAction(0, isId ? "Buka" : isKo ? "열기" : "Open", openPi)
+                .addAction(0, isId ? "Matikan Suara" : isKo ? "음소거" : "Silence", stopPi);
 
         if (urgent) {
             builder.setFullScreenIntent(fullScreenPi, true);

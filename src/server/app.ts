@@ -4941,11 +4941,68 @@ export function createApp() {
         });
 
         if (outcome.assignedDriverUserId) {
+          const tripDetail = db
+            .prepare(
+              `SELECT tr.origin, tr.destination, tr.origin_lat, tr.origin_lon, tr.dest_lat, tr.dest_lon,
+                      tr.start_time, tr.purpose, tr.passenger_count, tr.passenger_nickname, tr.passengers_json,
+                      u.nickname as requester_name
+               FROM trip_requests tr
+               LEFT JOIN users u ON u.id = tr.requester_id
+               WHERE tr.id = ?`
+            )
+            .get(tripId) as any;
+
+          const calcRoadKm = (lat1: any, lon1: any, lat2: any, lon2: any): number | null => {
+            const a1 = Number(lat1), o1 = Number(lon1), a2 = Number(lat2), o2 = Number(lon2);
+            if (!Number.isFinite(a1) || !Number.isFinite(o1) || !Number.isFinite(a2) || !Number.isFinite(o2)) return null;
+            if (a1 === 0 && o1 === 0) return null;
+            if (a2 === 0 && o2 === 0) return null;
+            const toRad = (deg: number) => (deg * Math.PI) / 180;
+            const dLat = toRad(a2 - a1);
+            const dLon = toRad(o2 - o1);
+            const h = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(a1)) * Math.cos(toRad(a2)) * Math.sin(dLon / 2) ** 2;
+            const km = 6371 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h)) * 1.25;
+            return Math.max(0.1, Number(km.toFixed(1)));
+          };
+
+          const drvLoc = db
+            .prepare('SELECT latitude, longitude FROM user_locations WHERE user_id = ?')
+            .get(outcome.assignedDriverUserId) as { latitude: number; longitude: number } | undefined;
+          const pickupDistKm = drvLoc ? calcRoadKm(drvLoc.latitude, drvLoc.longitude, tripDetail?.origin_lat, tripDetail?.origin_lon) : null;
+          const tripDistKm = calcRoadKm(tripDetail?.origin_lat, tripDetail?.origin_lon, tripDetail?.dest_lat, tripDetail?.dest_lon);
+
+          const startDt = new Date(tripDetail?.start_time || trip.start_time);
+          const formattedWib = !Number.isNaN(startDt.getTime())
+            ? `${startDt.toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit', hour12: false })} WIB, ${startDt.toLocaleDateString('id-ID', { timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short', year: 'numeric' })}`
+            : String(trip.start_time);
+
+          let passengerNames = String(tripDetail?.passenger_nickname || '').trim();
+          if (!passengerNames && tripDetail?.passengers_json) {
+            try {
+              const parsed = JSON.parse(tripDetail.passengers_json);
+              if (Array.isArray(parsed) && parsed.length > 0) {
+                passengerNames = parsed
+                  .map((p: any, idx: number) => `${idx + 1}. ${String(p?.nickname || p?.name || p || '').trim()}`)
+                  .filter(Boolean)
+                  .join(', ');
+              }
+            } catch {}
+          }
+          const reqName = String(tripDetail?.requester_name || 'Employee').trim();
+          const paxCount = Number(tripDetail?.passenger_count || 1);
+          const paxSummary = passengerNames ? `${passengerNames} (${paxCount} pax)` : `${reqName} (${paxCount} pax)`;
+
+          const pickupLine = `Pickup: ${tripDetail?.origin || trip.origin}${pickupDistKm != null ? ` (~${pickupDistKm} km)` : ''}`;
+          const destLine = `Destination: ${tripDetail?.destination || trip.destination}${tripDistKm != null ? ` (~${tripDistKm} km)` : ''}`;
+          const timeLine = `Pickup Time: ${formattedWib}`;
+          const requesterLine = `Requester: ${reqName}`;
+          const passengersLine = `Passengers: ${paxSummary}`;
+
           sendUserNotification(db, {
             userId: outcome.assignedDriverUserId,
             triggerType: 'DISPATCH_ORDER_ASSIGNED',
-            title: 'New Dispatch Order Assigned (Auto-Accepted)',
-            body: `Dispatch order for "${trip.purpose}"${modeTag} (${trip.origin} -> ${trip.destination}) starting at ${trip.start_time} has been automatically accepted. Upload start odometer photo to begin trip.`,
+            title: 'New Dispatch Order Assigned',
+            body: `${pickupLine}\n${destLine}\n${timeLine}\n${requesterLine}\n${passengersLine}`,
             relatedEntityType: 'TRIP_REQUEST',
             relatedEntityId: tripId,
           });
@@ -5225,11 +5282,15 @@ export function createApp() {
     });
 
     if (activeAssignment?.driver_user_id) {
+      const cDt = new Date(trip.start_time);
+      const formattedCancelWib = !Number.isNaN(cDt.getTime())
+        ? `${cDt.toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit', hour12: false })} WIB, ${cDt.toLocaleDateString('id-ID', { timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short', year: 'numeric' })}`
+        : String(trip.start_time);
       sendUserNotification(db, {
         userId: activeAssignment.driver_user_id,
         triggerType: 'DISPATCH_CANCELLED_BY_PASSENGER',
         title: 'Booking Cancelled by Passenger',
-        body: `Trip "${trip.purpose}" (${activeAssignment.registration_plate || 'Fleet Car'}) scheduled for ${trip.start_time} was cancelled by ${user.nickname}. Reason: ${cancellationReason}. Your slot is now free.`,
+        body: `Pickup Time: ${formattedCancelWib}\nRequester: ${user.nickname}\nVehicle: ${activeAssignment.registration_plate || 'Fleet Car'}\nReason: ${cancellationReason}`,
         relatedEntityType: 'TRIP_REQUEST',
         relatedEntityId: tripId,
       });
@@ -13321,15 +13382,15 @@ export function createApp() {
     }
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.json({
-      versionCode: 3,
-      versionName: '1.2.0',
+      versionCode: 4,
+      versionName: '1.3.0',
       apkUrl: '/GalaxyFleet.apk',
       apkAvailable: Boolean(apkPath),
       apkSizeBytes: apkSize,
       soundVersion,
       notifySoundUrl: '/api/app/sound/notify.wav',
       urgentSoundUrl: '/api/app/sound/urgent.wav',
-      releaseNotes: 'Tampilan izin modern bergaya One UI, pemilih aplikasi navigasi bergaya Choose an action (Google Maps, Waze, dll.) dengan koordinat akurat, dan pemesanan waktu fleksibel (+5 menit mobilisasi).',
+      releaseNotes: 'Tampilan notifikasi layar kunci lebih profesional, otomatis mengikuti bahasa sistem HP (tanpa bahasa campuran), menampilkan alamat & jarak Pickup/Tujuan, waktu jemput, pemesan & daftar penumpang, serta langsung membuka GalaxyFleet setelah buka sandi.',
     });
   });
 

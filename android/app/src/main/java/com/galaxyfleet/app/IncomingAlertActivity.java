@@ -12,17 +12,24 @@ import android.os.Build;
 import android.os.Bundle;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Date;
+import java.util.List;
 import java.util.Locale;
+import java.util.TimeZone;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class IncomingAlertActivity extends AppCompatActivity {
     public static final String ACTION_CLOSE_ALERT = "com.galaxyfleet.app.ACTION_CLOSE_ALERT";
@@ -34,8 +41,11 @@ public class IncomingAlertActivity extends AppCompatActivity {
 
     private TextView badgeView;
     private TextView titleView;
-    private TextView bodyView;
+    private LinearLayout detailsContainer;
+    private TextView fallbackBodyView;
     private TextView timeView;
+    private Button openBtn;
+    private Button dismissBtn;
     private int currentNotifId = -1;
 
     private final BroadcastReceiver closeReceiver = new BroadcastReceiver() {
@@ -44,6 +54,22 @@ public class IncomingAlertActivity extends AppCompatActivity {
             finish();
         }
     };
+
+    private static String sysLang() {
+        String lang = Locale.getDefault().getLanguage();
+        if (lang == null) return "en";
+        String l = lang.toLowerCase(Locale.ROOT);
+        if (l.equals("id") || l.equals("in")) return "id";
+        if (l.equals("ko")) return "ko";
+        return "en";
+    }
+
+    private static String tr(String idText, String koText, String enText) {
+        String l = sysLang();
+        if ("id".equals(l)) return idText;
+        if ("ko".equals(l)) return koText;
+        return enText;
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -77,10 +103,6 @@ public class IncomingAlertActivity extends AppCompatActivity {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true);
             setTurnScreenOn(true);
-            KeyguardManager km = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
-            if (km != null) {
-                km.requestDismissKeyguard(this, null);
-            }
         }
         window.addFlags(
                 WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
@@ -94,66 +116,86 @@ public class IncomingAlertActivity extends AppCompatActivity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setGravity(Gravity.CENTER);
-        root.setBackgroundColor(Color.parseColor("#060D37"));
-        int pad = dp(22);
-        root.setPadding(pad, pad, pad, pad);
+        root.setBackgroundColor(Color.parseColor("#060B19"));
+        int pad = dp(18);
+        root.setPadding(pad, dp(28), pad, dp(24));
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(false);
+        scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
 
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable cardBg = new GradientDrawable();
-        cardBg.setColor(Color.parseColor("#0F1B54"));
-        cardBg.setCornerRadius(dp(22));
-        cardBg.setStroke(dp(2), Color.parseColor("#258CFB"));
+        cardBg.setColor(Color.parseColor("#0F172A"));
+        cardBg.setCornerRadius(dp(26));
+        cardBg.setStroke(dp(1), Color.parseColor("#243452"));
         card.setBackground(cardBg);
-        int cPad = dp(22);
-        card.setPadding(cPad, cPad, cPad, cPad);
+        card.setPadding(dp(20), dp(20), dp(20), dp(20));
+
+        // Top row: badge + timestamp
+        LinearLayout headerRow = new LinearLayout(this);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
 
         badgeView = new TextView(this);
-        badgeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        badgeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         badgeView.setTypeface(Typeface.DEFAULT_BOLD);
         badgeView.setTextColor(Color.WHITE);
-        badgeView.setPadding(dp(12), dp(6), dp(12), dp(6));
-        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        badgeLp.bottomMargin = dp(14);
-        card.addView(badgeView, badgeLp);
+        badgeView.setPadding(dp(11), dp(5), dp(11), dp(5));
+        headerRow.addView(badgeView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        titleView = new TextView(this);
-        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
-        titleView.setTypeface(Typeface.DEFAULT_BOLD);
-        titleView.setTextColor(Color.WHITE);
-        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        titleLp.bottomMargin = dp(10);
-        card.addView(titleView, titleLp);
-
-        bodyView = new TextView(this);
-        bodyView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        bodyView.setTextColor(Color.parseColor("#DBEAFE"));
-        bodyView.setLineSpacing(dp(4), 1.0f);
-        LinearLayout.LayoutParams bodyLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        bodyLp.bottomMargin = dp(14);
-        card.addView(bodyView, bodyLp);
+        View spacer = new View(this);
+        headerRow.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
 
         timeView = new TextView(this);
-        timeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        timeView.setTextColor(Color.parseColor("#93C5FD"));
-        LinearLayout.LayoutParams timeLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        timeLp.bottomMargin = dp(22);
-        card.addView(timeView, timeLp);
+        timeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        timeView.setTextColor(Color.parseColor("#94A3B8"));
+        headerRow.addView(timeView);
 
-        Button openBtn = new Button(this);
-        openBtn.setText("BUKA GALAXYFLEET");
+        LinearLayout.LayoutParams headerLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        headerLp.bottomMargin = dp(14);
+        card.addView(headerRow, headerLp);
+
+        titleView = new TextView(this);
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+        titleView.setTypeface(Typeface.DEFAULT_BOLD);
+        titleView.setTextColor(Color.WHITE);
+        titleView.setLineSpacing(dp(2), 1.0f);
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        titleLp.bottomMargin = dp(14);
+        card.addView(titleView, titleLp);
+
+        // Structured details card container (Pickup, Destination, Pickup Time, Requester, Passengers)
+        detailsContainer = new LinearLayout(this);
+        detailsContainer.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable detailsBg = new GradientDrawable();
+        detailsBg.setColor(Color.parseColor("#162036"));
+        detailsBg.setCornerRadius(dp(16));
+        detailsBg.setStroke(dp(1), Color.parseColor("#243452"));
+        detailsContainer.setBackground(detailsBg);
+        detailsContainer.setPadding(dp(14), dp(12), dp(14), dp(12));
+        LinearLayout.LayoutParams detailsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        detailsLp.bottomMargin = dp(18);
+        card.addView(detailsContainer, detailsLp);
+
+        fallbackBodyView = new TextView(this);
+        fallbackBodyView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+        fallbackBodyView.setTextColor(Color.parseColor("#CBD5E1"));
+        fallbackBodyView.setLineSpacing(dp(4), 1.0f);
+        fallbackBodyView.setVisibility(View.GONE);
+        LinearLayout.LayoutParams bodyLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bodyLp.bottomMargin = dp(18);
+        card.addView(fallbackBodyView, bodyLp);
+
+        openBtn = new Button(this);
+        openBtn.setText(tr("Buka GalaxyFleet", "GalaxyFleet 열기", "Open GalaxyFleet"));
+        openBtn.setAllCaps(false);
         openBtn.setTextColor(Color.WHITE);
         openBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         openBtn.setTypeface(Typeface.DEFAULT_BOLD);
@@ -161,30 +203,22 @@ public class IncomingAlertActivity extends AppCompatActivity {
         openBg.setColor(Color.parseColor("#0072DE"));
         openBg.setCornerRadius(dp(14));
         openBtn.setBackground(openBg);
-        openBtn.setPadding(dp(16), dp(14), dp(16), dp(14));
-        openBtn.setOnClickListener(v -> {
-            AlarmSoundPlayer.stopAlarm(this);
-            NotificationHelper.cancelNotification(this, currentNotifId);
-            Intent openIntent = new Intent(this, MainActivity.class);
-            openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-            startActivity(openIntent);
-            finish();
-        });
+        openBtn.setPadding(dp(16), dp(13), dp(16), dp(13));
+        openBtn.setOnClickListener(v -> openGalaxyFleetAfterUnlock());
         LinearLayout.LayoutParams openLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        );
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         openLp.bottomMargin = dp(10);
         card.addView(openBtn, openLp);
 
-        Button dismissBtn = new Button(this);
-        dismissBtn.setText("MATIKAN ALARM / TUTUP");
-        dismissBtn.setTextColor(Color.parseColor("#E2E8F0"));
+        dismissBtn = new Button(this);
+        dismissBtn.setText(tr("Matikan Alarm & Tutup", "알람 끄기 및 닫기", "Silence & Dismiss"));
+        dismissBtn.setAllCaps(false);
+        dismissBtn.setTextColor(Color.parseColor("#CBD5E1"));
         dismissBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         dismissBtn.setTypeface(Typeface.DEFAULT_BOLD);
         GradientDrawable dismissBg = new GradientDrawable();
         dismissBg.setColor(Color.parseColor("#1E293B"));
-        dismissBg.setStroke(dp(1), Color.parseColor("#475569"));
+        dismissBg.setStroke(dp(1), Color.parseColor("#334155"));
         dismissBg.setCornerRadius(dp(14));
         dismissBtn.setBackground(dismissBg);
         dismissBtn.setPadding(dp(16), dp(12), dp(16), dp(12));
@@ -194,35 +228,233 @@ public class IncomingAlertActivity extends AppCompatActivity {
             finish();
         });
         card.addView(dismissBtn, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        ));
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        root.addView(card, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        ));
+        scroll.addView(card, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         setContentView(root);
+    }
+
+    private void openGalaxyFleetAfterUnlock() {
+        AlarmSoundPlayer.stopAlarm(this);
+        NotificationHelper.cancelNotification(this, currentNotifId);
+
+        KeyguardManager km = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && km != null && km.isKeyguardLocked()) {
+            km.requestDismissKeyguard(this, new KeyguardManager.KeyguardDismissCallback() {
+                @Override
+                public void onDismissSucceeded() {
+                    launchMainApp();
+                }
+
+                @Override
+                public void onDismissCancelled() {
+                    // User cancelled PIN/biometric prompt; keep alert screen visible
+                }
+
+                @Override
+                public void onDismissError() {
+                    launchMainApp();
+                }
+            });
+        } else {
+            launchMainApp();
+        }
+    }
+
+    private void launchMainApp() {
+        Intent openIntent = new Intent(this, MainActivity.class);
+        openIntent.putExtra("from_alert", true);
+        openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        startActivity(openIntent);
+        finish();
     }
 
     private void applyIntentData(Intent intent) {
         if (intent == null) return;
-        String title = intent.getStringExtra(EXTRA_TITLE);
-        String body = intent.getStringExtra(EXTRA_BODY);
+        String rawTitle = intent.getStringExtra(EXTRA_TITLE);
+        String rawBody = intent.getStringExtra(EXTRA_BODY);
         String trigger = intent.getStringExtra(EXTRA_TRIGGER);
-        boolean isSos = trigger != null && trigger.toUpperCase(Locale.ROOT).contains("SOS");
+        String upperTrigger = trigger != null ? trigger.toUpperCase(Locale.ROOT) : "";
+        boolean isSos = upperTrigger.contains("SOS");
+        boolean isCancel = upperTrigger.contains("CANCEL");
+        boolean isDispatch = upperTrigger.contains("DISPATCH_ORDER");
         currentNotifId = intent.getIntExtra(EXTRA_NOTIF_ID, -1);
 
         GradientDrawable pill = new GradientDrawable();
-        pill.setColor(Color.parseColor(isSos ? "#DC2626" : "#0072DE"));
+        pill.setColor(Color.parseColor(isSos ? "#DC2626" : isCancel ? "#B45309" : "#0072DE"));
         pill.setCornerRadius(dp(99));
         badgeView.setBackground(pill);
-        badgeView.setText(isSos ? "DARURAT SOS • GALAXYFLEET" : "GALAXYFLEET ALERT");
+        if (isSos) {
+            badgeView.setText(tr("DARURAT SOS", "긴급 SOS", "EMERGENCY SOS"));
+        } else if (isCancel) {
+            badgeView.setText(tr("PEMBATALAN", "예약 취소", "CANCELLED"));
+        } else if (isDispatch) {
+            badgeView.setText(tr("ORDER MASUK", "신규 배차", "NEW DISPATCH"));
+        } else {
+            badgeView.setText(tr("GALAXYFLEET", "GALAXYFLEET", "GALAXYFLEET"));
+        }
 
-        titleView.setText(title != null && !title.isEmpty() ? title : "Pembaruan Tugas / Order Masuk");
-        bodyView.setText(body != null && !body.isEmpty() ? body : "Silakan buka GalaxyFleet untuk melihat detail terbaru.");
-        String nowStr = new SimpleDateFormat("dd MMM yyyy • HH:mm:ss", Locale.getDefault()).format(new Date());
+        titleView.setText(localizeTitle(rawTitle, upperTrigger));
+        openBtn.setText(tr("Buka GalaxyFleet", "GalaxyFleet 열기", "Open GalaxyFleet"));
+        dismissBtn.setText(tr("Matikan Alarm & Tutup", "알람 끄기 및 닫기", "Silence & Dismiss"));
+
+        String nowStr = new SimpleDateFormat("dd MMM • HH:mm", Locale.getDefault()).format(new Date());
         timeView.setText(nowStr);
+
+        String cleanedBody = replaceIsoTimestampsWithLocal(rawBody != null ? rawBody : "");
+        List<String[]> parsedRows = parseStructuredRows(cleanedBody);
+        detailsContainer.removeAllViews();
+
+        if (!parsedRows.isEmpty()) {
+            detailsContainer.setVisibility(View.VISIBLE);
+            fallbackBodyView.setVisibility(View.GONE);
+            for (int i = 0; i < parsedRows.size(); i++) {
+                String[] row = parsedRows.get(i);
+                addDetailRow(row[0], row[1], row[2], i < parsedRows.size() - 1);
+            }
+        } else {
+            detailsContainer.setVisibility(View.GONE);
+            fallbackBodyView.setVisibility(View.VISIBLE);
+            fallbackBodyView.setText(!cleanedBody.isEmpty()
+                    ? cleanedBody
+                    : tr("Silakan buka GalaxyFleet untuk melihat detail terbaru.",
+                         "최신 세부 정보를 보려면 GalaxyFleet를 여세요.",
+                         "Open GalaxyFleet to view the latest details."));
+        }
+    }
+
+    private void addDetailRow(String label, String value, String dotHex, boolean showDivider) {
+        LinearLayout rowWrap = new LinearLayout(this);
+        rowWrap.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout labelRow = new LinearLayout(this);
+        labelRow.setOrientation(LinearLayout.HORIZONTAL);
+        labelRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        if (dotHex != null && !dotHex.isEmpty()) {
+            View dot = new View(this);
+            GradientDrawable dotBg = new GradientDrawable();
+            dotBg.setShape(GradientDrawable.OVAL);
+            dotBg.setColor(Color.parseColor(dotHex));
+            dot.setBackground(dotBg);
+            LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(8), dp(8));
+            dotLp.rightMargin = dp(7);
+            labelRow.addView(dot, dotLp);
+        }
+
+        TextView lblView = new TextView(this);
+        lblView.setText(label);
+        lblView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        lblView.setTypeface(Typeface.DEFAULT_BOLD);
+        lblView.setTextColor(Color.parseColor("#93C5FD"));
+        labelRow.addView(lblView);
+        rowWrap.addView(labelRow);
+
+        TextView valView = new TextView(this);
+        valView.setText(value);
+        valView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+        valView.setTypeface(Typeface.DEFAULT_BOLD);
+        valView.setTextColor(Color.WHITE);
+        valView.setLineSpacing(dp(2), 1.0f);
+        LinearLayout.LayoutParams valLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        valLp.topMargin = dp(2);
+        rowWrap.addView(valView, valLp);
+
+        detailsContainer.addView(rowWrap);
+
+        if (showDivider) {
+            View div = new View(this);
+            div.setBackgroundColor(Color.parseColor("#243452"));
+            LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+            divLp.topMargin = dp(10);
+            divLp.bottomMargin = dp(10);
+            detailsContainer.addView(div, divLp);
+        }
+    }
+
+    private List<String[]> parseStructuredRows(String text) {
+        List<String[]> rows = new ArrayList<>();
+        if (text == null || !text.contains(":")) return rows;
+        String[] lines = text.split("\\r?\\n");
+        for (String line : lines) {
+            String trimmed = line.trim();
+            int idx = trimmed.indexOf(':');
+            if (idx <= 0 || idx >= trimmed.length() - 1) continue;
+            String rawKey = trimmed.substring(0, idx).trim().toLowerCase(Locale.ROOT);
+            String val = trimmed.substring(idx + 1).trim();
+            if (val.isEmpty()) continue;
+
+            if (rawKey.equals("pickup") || rawKey.equals("penjemputan")) {
+                rows.add(new String[]{tr("ALAMAT PENJEMPUTAN & JARAK", "픽업 주소 및 거리", "PICKUP LOCATION & DISTANCE"), val, "#3B82F6"});
+            } else if (rawKey.equals("destination") || rawKey.equals("tujuan")) {
+                rows.add(new String[]{tr("ALAMAT TUJUAN & JARAK", "목적지 및 거리", "DESTINATION & DISTANCE"), val, "#F8FAFC"});
+            } else if (rawKey.equals("pickup time") || rawKey.equals("waktu jemput")) {
+                rows.add(new String[]{tr("WAKTU PENJEMPUTAN", "픽업 시간", "PICKUP TIME"), val, "#60A5FA"});
+            } else if (rawKey.equals("requester") || rawKey.equals("pemesan")) {
+                rows.add(new String[]{tr("PEMESAN", "요청자", "REQUESTER"), val, null});
+            } else if (rawKey.equals("passengers") || rawKey.equals("penumpang")) {
+                rows.add(new String[]{tr("DAFTAR PENUMPANG", "탑승자 명단", "PASSENGERS"), val, null});
+            } else if (rawKey.equals("vehicle") || rawKey.equals("kendaraan")) {
+                rows.add(new String[]{tr("KENDARAAN", "차량", "VEHICLE"), val, null});
+            } else if (rawKey.equals("reason") || rawKey.equals("alasan")) {
+                rows.add(new String[]{tr("ALASAN", "사유", "REASON"), val, null});
+            }
+        }
+        return rows;
+    }
+
+    private static String localizeTitle(String rawTitle, String upperTrigger) {
+        if (upperTrigger.contains("DISPATCH_ORDER")) {
+            return tr("Order Perjalanan Baru", "새 배차 요청", "New Dispatch Order");
+        }
+        if (upperTrigger.contains("DISPATCH_CANCELLED") || (rawTitle != null && rawTitle.toLowerCase(Locale.ROOT).contains("cancelled by passenger"))) {
+            return tr("Pesanan Dibatalkan Pemesan", "승객이 예약을 취소함", "Booking Cancelled by Passenger");
+        }
+        if (upperTrigger.contains("TRIP_APPROVED")) {
+            return tr("Pesanan Mobil Disetujui", "차량 예약 승인됨", "Booking Approved & Dispatched");
+        }
+        if (upperTrigger.contains("DEPARTURE_REMINDER")) {
+            return tr("Pengingat Keberangkatan", "출발 알림", "Departure Reminder");
+        }
+        if (upperTrigger.contains("SOS")) {
+            return tr("Peringatan Darurat SOS", "긴급 SOS 경보", "Emergency SOS Alert");
+        }
+        if (rawTitle != null && !rawTitle.trim().isEmpty()) {
+            return rawTitle.trim();
+        }
+        return tr("Pembaruan Armada", "차량 운영 알림", "Fleet Update");
+    }
+
+    private static String replaceIsoTimestampsWithLocal(String input) {
+        if (input == null || input.isEmpty()) return "";
+        Pattern isoPat = Pattern.compile("\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(?::\\d{2})?(?:\\.\\d+)?Z");
+        Matcher m = isoPat.matcher(input);
+        StringBuffer sb = new StringBuffer();
+        SimpleDateFormat outFmt = new SimpleDateFormat("HH:mm, dd MMM yyyy", Locale.getDefault());
+        while (m.find()) {
+            String iso = m.group();
+            String replacement = iso;
+            try {
+                String norm = iso.replaceAll("\\.\\d+Z$", "Z");
+                SimpleDateFormat inFmt = new SimpleDateFormat(
+                        norm.length() == 17 ? "yyyy-MM-dd'T'HH:mm'Z'" : "yyyy-MM-dd'T'HH:mm:ss'Z'",
+                        Locale.US
+                );
+                inFmt.setTimeZone(TimeZone.getTimeZone("UTC"));
+                Date d = inFmt.parse(norm);
+                if (d != null) {
+                    replacement = outFmt.format(d);
+                }
+            } catch (Throwable ignored) {}
+            m.appendReplacement(sb, Matcher.quoteReplacement(replacement));
+        }
+        m.appendTail(sb);
+        return sb.toString();
     }
 
     private int dp(int val) {
