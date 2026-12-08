@@ -62,6 +62,7 @@ public class MainActivity extends AppCompatActivity {
     private static final int REQ_BG_LOCATION = 2002;
 
     private WebView webView;
+    private WebView activePrintWebView;
     private LinearLayout offlineOverlay;
     private TextView offlineDescView;
     private boolean pageLoadFailed = false;
@@ -858,6 +859,106 @@ public class MainActivity extends AppCompatActivity {
         @JavascriptInterface
         public void checkForAppUpdate() {
             runOnUiThread(() -> AppUpdater.checkAndPromptAppUpdate(MainActivity.this, true));
+        }
+
+        @JavascriptInterface
+        public boolean canPrint() {
+            return true;
+        }
+
+        /**
+         * Android WebView ignores window.print(). Render the report HTML in an offscreen
+         * WebView and hand it to the system PrintManager (Print / Save as PDF, A4 portrait).
+         */
+        @JavascriptInterface
+        public void printHtml(String html, String jobName) {
+            final String safeHtml = html != null ? html : "<html><body></body></html>";
+            final String safeJob = (jobName == null || jobName.trim().isEmpty()) ? "GalaxyFleet Report" : jobName.trim();
+            runOnUiThread(() -> {
+                try {
+                    WebView printView = new WebView(MainActivity.this);
+                    printView.getSettings().setJavaScriptEnabled(false);
+                    printView.setWebViewClient(new WebViewClient() {
+                        private boolean printed = false;
+
+                        @Override
+                        public void onPageFinished(WebView view, String url) {
+                            if (printed) return;
+                            printed = true;
+                            try {
+                                android.print.PrintManager pm =
+                                    (android.print.PrintManager) getSystemService(Context.PRINT_SERVICE);
+                                if (pm == null) {
+                                    Toast.makeText(MainActivity.this, "Layanan cetak tidak tersedia", Toast.LENGTH_SHORT).show();
+                                    return;
+                                }
+                                android.print.PrintAttributes attrs = new android.print.PrintAttributes.Builder()
+                                    .setMediaSize(android.print.PrintAttributes.MediaSize.ISO_A4)
+                                    .setColorMode(android.print.PrintAttributes.COLOR_MODE_COLOR)
+                                    .setMinMargins(android.print.PrintAttributes.Margins.NO_MARGINS)
+                                    .build();
+                                pm.print(safeJob, view.createPrintDocumentAdapter(safeJob), attrs);
+                            } catch (Throwable t) {
+                                Toast.makeText(MainActivity.this, "Gagal membuka dialog cetak", Toast.LENGTH_SHORT).show();
+                            } finally {
+                                activePrintWebView = null;
+                            }
+                        }
+                    });
+                    activePrintWebView = printView;
+                    String base = Prefs.getServerUrl(MainActivity.this);
+                    printView.loadDataWithBaseURL(base, safeHtml, "text/html", "UTF-8", null);
+                } catch (Throwable t) {
+                    Toast.makeText(MainActivity.this, "Gagal membuka dialog cetak", Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
+
+        /** Save a base64-encoded file (e.g. report PDF) into the public Downloads folder and open it. */
+        @JavascriptInterface
+        public boolean saveBase64File(String base64, String fileName, String mimeType) {
+            try {
+                byte[] bytes = android.util.Base64.decode(base64, android.util.Base64.DEFAULT);
+                String name = (fileName == null || fileName.trim().isEmpty()) ? "GalaxyFleet_Report.pdf" : fileName.trim();
+                String mime = (mimeType == null || mimeType.trim().isEmpty()) ? "application/pdf" : mimeType.trim();
+                Uri uri;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    android.content.ContentValues values = new android.content.ContentValues();
+                    values.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+                    values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+                    values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                    uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                    if (uri == null) return false;
+                    try (java.io.OutputStream os = getContentResolver().openOutputStream(uri)) {
+                        if (os == null) return false;
+                        os.write(bytes);
+                    }
+                } else {
+                    File dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+                    if (dir == null) return false;
+                    if (!dir.exists()) dir.mkdirs();
+                    File out = new File(dir, name);
+                    try (java.io.FileOutputStream fos = new java.io.FileOutputStream(out)) {
+                        fos.write(bytes);
+                    }
+                    uri = FileProvider.getUriForFile(MainActivity.this, getPackageName() + ".fileprovider", out);
+                }
+                final Uri openUri = uri;
+                final String openMime = mime;
+                final String shownName = name;
+                runOnUiThread(() -> {
+                    Toast.makeText(MainActivity.this, "Tersimpan di Download: " + shownName, Toast.LENGTH_LONG).show();
+                    try {
+                        Intent view = new Intent(Intent.ACTION_VIEW);
+                        view.setDataAndType(openUri, openMime);
+                        view.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(view);
+                    } catch (Throwable ignored) {}
+                });
+                return true;
+            } catch (Throwable t) {
+                return false;
+            }
         }
 
         @JavascriptInterface

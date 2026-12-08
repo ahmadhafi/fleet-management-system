@@ -61,6 +61,7 @@ import { AppShell, AdminShell, type NavSection, type AdminModule } from './compo
 import { DriverScheduleCalendar, isHistoryTripRecord, todayLocalDateStr } from './components/DriverScheduleCalendar';
 import { BottomSheet, type SnapPoint } from './components/BottomSheet';
 import { ReceiptReportSheet, RECEIPT_REPORT_CATEGORIES, openPrintableHtmlDocument } from './components/ReceiptReportSheet';
+import { ReportPreviewHost, saveBlobAsFile } from './components/ReportPreviewModal';
 import {
   MapView,
   estimateRouteMetrics,
@@ -137,6 +138,60 @@ function clearLastActivityMs() {
     // ignore storage errors
   }
 }
+
+const EMPTY_USAGE_ANALYTICS = {
+  tripDurationSummary: { totalCompletedTrips: 0, totalDurationFormatted: '0 Hours 0 Minutes', trips: [] as any[] },
+  combinedOverall: {
+    allTime: { trips: 0, distanceKm: 0 },
+    month: { trips: 0, distanceKm: 0 },
+    gasolineSummary: { totalLitres: 0, totalFuelCost: 0 },
+    electricSummary: { totalKwh: 0, totalChargingCost: 0 },
+  },
+  expensesBreakdownIdr: {
+    gas_litres: 0,
+    gas_idr: 0,
+    electric_kwh: 0,
+    electric_idr: 0,
+    toll_idr: 0,
+    parking_idr: 0,
+    maint_idr: 0,
+    total_operational_cost_idr: 0,
+  },
+  perVehicle: [] as any[],
+  perDriver: [] as any[],
+};
+
+/** Deep-fills missing analytics sections with zeros so reports can always be generated, even with no data. */
+function normalizeUsageAnalytics(raw: any): any {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const co = src.combinedOverall && typeof src.combinedOverall === 'object' ? src.combinedOverall : {};
+  const tds = src.tripDurationSummary && typeof src.tripDurationSummary === 'object' ? src.tripDurationSummary : {};
+  const base = EMPTY_USAGE_ANALYTICS;
+  return {
+    ...src,
+    tripDurationSummary: {
+      ...base.tripDurationSummary,
+      ...tds,
+      trips: Array.isArray(tds.trips) ? tds.trips : [],
+    },
+    combinedOverall: {
+      ...co,
+      allTime: { ...base.combinedOverall.allTime, ...(co.allTime || {}) },
+      month: { ...base.combinedOverall.month, ...(co.month || {}) },
+      gasolineSummary: { ...base.combinedOverall.gasolineSummary, ...(co.gasolineSummary || {}) },
+      electricSummary: { ...base.combinedOverall.electricSummary, ...(co.electricSummary || {}) },
+    },
+    expensesBreakdownIdr: { ...base.expensesBreakdownIdr, ...(src.expensesBreakdownIdr || {}) },
+    perVehicle: Array.isArray(src.perVehicle) ? src.perVehicle : [],
+    perDriver: Array.isArray(src.perDriver) ? src.perDriver : [],
+  };
+}
+
+const EXECUTIVE_REPORT_PREVIEW_OPTS = () => ({
+  title: 'GalaxyFleet Executive Management Report',
+  pdfUrl: '/api/reports/executive-pdf?format=pdf',
+  pdfFilename: `GalaxyFleet_Executive_Report_${new Date().toISOString().slice(0, 10)}.pdf`,
+});
 
 const FALLBACK_GROUPS = [
   { id: 1, name: 'Innovation G', code: 'INNOVATION_G' },
@@ -620,9 +675,9 @@ export function App() {
   const [pushSubscribed, setPushSubscribed] = useState<boolean>(false);
   const [showInstallGuideModal, setShowInstallGuideModal] = useState<boolean>(false);
   const [latestApkMeta, setLatestApkMeta] = useState<{ versionCode: number; versionName: string; downloadUrl: string }>({
-    versionCode: 8,
-    versionName: '1.6.1',
-    downloadUrl: '/api/app/download-apk?v=1.6.1&c=8',
+    versionCode: 9,
+    versionName: '1.6.2',
+    downloadUrl: '/api/app/download-apk?v=1.6.2&c=9',
   });
   const [activeAlarmRinging, setActiveAlarmRinging] = useState<boolean>(false);
   const lastAppFocusAtRef = useRef<number>(Date.now());
@@ -763,7 +818,7 @@ export function App() {
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!active || !data || !data.versionName) return;
-        const code = Number(data.versionCode || 8);
+        const code = Number(data.versionCode || 9);
         const name = String(data.versionName);
         setLatestApkMeta({
           versionCode: code,
@@ -893,7 +948,10 @@ export function App() {
   const [expenses, setExpenses] = useState<any[]>([]);
   const [documents, setDocuments] = useState<any[]>([]);
   const [_gpsLatest, setGpsLatest] = useState<any>(null);
-  const [usageAnalytics, setUsageAnalytics] = useState<any>(null);
+  const [usageAnalyticsRaw, setUsageAnalytics] = useState<any>(null);
+  // Always provide a fully-shaped analytics object so the Reports page, Executive Briefing modal
+  // and every Print / PDF button stay available even when there is no data (fresh DB / after reset).
+  const usageAnalytics = useMemo(() => normalizeUsageAnalytics(usageAnalyticsRaw), [usageAnalyticsRaw]);
   const [auditEvents, setAuditEvents] = useState<any[]>([]);
 
   // Booking Form State (default +5 min for driver mobilization from office to front lobby)
@@ -9972,6 +10030,12 @@ export function App() {
             aria-modal="true"
             aria-label="Digital Summary Report Approval"
             style={{ zIndex: 1200 }}
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                reportApprovalSnoozedRef.current[String(reportApprovalPopup.period_key)] = true;
+                setReportApprovalPopup(null);
+              }
+            }}
           >
             <div className="gf-modal-card" style={{ maxWidth: '520px', width: '94vw', maxHeight: '90vh', overflowY: 'auto', borderRadius: '20px', padding: '20px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '12px', marginBottom: '14px' }}>
@@ -10117,35 +10181,70 @@ export function App() {
                   </div>
                 </>
               )}
-              <button
-                type="button"
-                className={myRoleStatus === 'APPROVED' || reportApprovalPopup.overall_status === 'APPROVED' ? 'gf-btn gf-btn-secondary pressable' : 'gf-btn gf-btn-ghost'}
-                style={{ width: '100%', marginTop: '8px', fontSize: '12.5px', color: myRoleStatus === 'APPROVED' ? undefined : '#64748b' }}
-                onClick={() => {
-                  reportApprovalSnoozedRef.current[String(reportApprovalPopup.period_key)] = true;
-                  setReportApprovalPopup(null);
-                }}
-              >
-                {myRoleStatus === 'APPROVED' || reportApprovalPopup.overall_status === 'APPROVED' ? t('Close') : t('Review Later')}
-              </button>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '8px' }}>
+                <button
+                  id="btn-report-approval-print"
+                  type="button"
+                  className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                  style={{ flex: '1 1 140px', fontSize: '12.5px' }}
+                  onClick={async () => {
+                    try {
+                      const tok = getStoredToken();
+                      const resp = await fetch('/api/reports/executive-pdf?format=html', {
+                        headers: tok ? { Authorization: `Bearer ${tok}` } : {},
+                      });
+                      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+                      const html = await resp.text();
+                      openPrintableHtmlDocument(html, EXECUTIVE_REPORT_PREVIEW_OPTS());
+                    } catch {
+                      setStatusBanner({ type: 'danger', text: 'Unable to generate the report. Check your connection and try again.' });
+                    }
+                  }}
+                >
+                  <Printer size={14} /> {t('Print / Save PDF')}
+                </button>
+                <button
+                  id="btn-report-approval-close"
+                  type="button"
+                  className={myRoleStatus === 'APPROVED' || reportApprovalPopup.overall_status === 'APPROVED' ? 'gf-btn gf-btn-secondary pressable' : 'gf-btn gf-btn-ghost'}
+                  style={{ flex: '1 1 140px', fontSize: '12.5px', color: myRoleStatus === 'APPROVED' ? undefined : '#64748b' }}
+                  onClick={() => {
+                    reportApprovalSnoozedRef.current[String(reportApprovalPopup.period_key)] = true;
+                    setReportApprovalPopup(null);
+                  }}
+                >
+                  {myRoleStatus === 'APPROVED' || reportApprovalPopup.overall_status === 'APPROVED' ? t('Close') : t('Review Later')}
+                </button>
+              </div>
             </div>
           </div>
         );
       })()}
 
-      {showExecutiveReportModal && usageAnalytics && (
-        <div className="gf-modal-backdrop gf-print-backdrop" role="dialog" aria-modal="true" aria-label="Executive Briefing Report">
+      <ReportPreviewHost />
+
+      {showExecutiveReportModal && (
+        <div
+          className="gf-modal-backdrop gf-print-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Executive Briefing Report"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowExecutiveReportModal(false);
+          }}
+        >
           <div className="gf-modal-card gf-print-card" style={{ maxWidth: '1040px', width: '95vw', maxHeight: '92vh', overflowY: 'auto' }}>
-            <div className="gf-no-print" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', borderBottom: '2px solid #e2e8f0', paddingBottom: '12px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                <div style={{ width: '36px', height: '36px', borderRadius: '8px', background: '#0072de', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 800, fontSize: '16px' }}>GF</div>
+            <div className="gf-no-print" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '16px', borderBottom: '2px solid #e2e8f0', paddingBottom: '12px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+                <div style={{ width: '36px', height: '36px', flexShrink: 0, borderRadius: '8px', background: '#0072de', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 800, fontSize: '16px' }}>GF</div>
                 <div>
                   <h2 style={{ fontSize: '18px', fontWeight: 800, margin: 0, color: '#0f172a' }}>GalaxyFleet Executive Management Report</h2>
                   <div style={{ fontSize: '12px', color: '#64748b' }}>Currency: Indonesian Rupiah (IDR) • Generated {new Date().toLocaleDateString('id-ID', { dateStyle: 'full' })}</div>
                 </div>
               </div>
-              <div style={{ display: 'flex', gap: '8px' }}>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                 <button
+                  id="btn-exec-modal-print"
                   type="button"
                   className="gf-btn gf-btn-primary pressable"
                   onClick={async () => {
@@ -10154,21 +10253,42 @@ export function App() {
                       const resp = await fetch('/api/reports/executive-pdf?format=html', {
                         headers: tok ? { Authorization: `Bearer ${tok}` } : {},
                       });
-                      if (resp.ok) {
-                        const html = await resp.text();
-                        openPrintableHtmlDocument(html);
-                        return;
-                      }
-                    } catch {}
-                    window.print();
+                      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+                      const html = await resp.text();
+                      openPrintableHtmlDocument(html, EXECUTIVE_REPORT_PREVIEW_OPTS());
+                    } catch {
+                      setStatusBanner({ type: 'danger', text: 'Unable to generate the Executive Report. Check your connection and try again.' });
+                    }
                   }}
                   style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
                 >
                   <Printer size={16} /> Print / Save PDF
                 </button>
                 <button
+                  id="btn-exec-modal-download"
                   type="button"
-                  className="gf-btn gf-btn-secondary"
+                  className="gf-btn gf-btn-secondary pressable"
+                  onClick={async () => {
+                    try {
+                      const tok = getStoredToken();
+                      const resp = await fetch('/api/reports/executive-pdf?format=pdf', {
+                        headers: tok ? { Authorization: `Bearer ${tok}` } : {},
+                      });
+                      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+                      const blob = await resp.blob();
+                      await saveBlobAsFile(blob, `GalaxyFleet_Executive_Report_${new Date().toISOString().slice(0, 10)}.pdf`, 'application/pdf');
+                    } catch {
+                      setStatusBanner({ type: 'danger', text: 'Unable to download Executive Report PDF. Please try again.' });
+                    }
+                  }}
+                  style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
+                >
+                  <FileDown size={16} /> Download PDF
+                </button>
+                <button
+                  id="btn-exec-modal-close"
+                  type="button"
+                  className="gf-btn gf-btn-secondary pressable"
                   onClick={() => setShowExecutiveReportModal(false)}
                 >
                   Close
@@ -11119,7 +11239,7 @@ export function App() {
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 700, fontSize: '13px', color: 'var(--color-text-primary)' }}>
                     <Smartphone size={16} style={{ color: 'var(--color-samsung-blue)' }} />
-                    <span>{t('Installed App')} • GalaxyFleet Android v1.6.1</span>
+                    <span>{t('Installed App')} • GalaxyFleet Android v1.6.2</span>
                   </div>
                   <div className="type-caption">
                     {t('Stay updated effortlessly with automatic background checks.')}
@@ -13795,7 +13915,53 @@ export function App() {
             )
           ) : adminExpenseViewTab === 'REPORT_SIGNOFF' ? (
             reportApprovals.length === 0 ? (
-              <EmptyState message={t('No periodic summary reports generated yet.')} />
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', alignItems: 'center' }}>
+                <EmptyState message={t('No periodic summary reports generated yet.')} />
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', justifyContent: 'center' }}>
+                  <button
+                    type="button"
+                    className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                    onClick={async () => {
+                      try {
+                        const tok = getStoredToken();
+                        const resp = await fetch('/api/reports/executive-pdf?format=html', {
+                          headers: tok ? { Authorization: `Bearer ${tok}` } : {},
+                        });
+                        if (!resp.ok) throw new Error('Failed to load Executive Report PDF');
+                        const html = await resp.text();
+                        openPrintableHtmlDocument(html, EXECUTIVE_REPORT_PREVIEW_OPTS());
+                      } catch (err: any) {
+                        setStatusBanner({ type: 'danger', text: err?.message || 'Unable to open Executive Report PDF.' });
+                      }
+                    }}
+                  >
+                    <Printer size={14} /> {t('Open Executive Report (PDF/Print)')}
+                  </button>
+                  <button
+                    type="button"
+                    className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                    onClick={async () => {
+                      try {
+                        const tok = getStoredToken();
+                        const resp = await fetch('/api/reports/receipts-pdf?category=PARKING_TOLL&format=html', {
+                          headers: tok ? { Authorization: `Bearer ${tok}` } : {},
+                        });
+                        if (!resp.ok) throw new Error('Failed to load Parking & Toll A4 PDF');
+                        const html = await resp.text();
+                        openPrintableHtmlDocument(html, {
+                          title: 'Struk Digital Transaksi Parkir & Tol (1-Page A4)',
+                          pdfUrl: '/api/reports/receipts-pdf?category=PARKING_TOLL&format=pdf',
+                          pdfFilename: `GalaxyFleet_Struk_Parkir_Tol_${new Date().toISOString().slice(0, 10)}.pdf`,
+                        });
+                      } catch (err: any) {
+                        setStatusBanner({ type: 'danger', text: err?.message || 'Unable to open Parking & Toll A4 PDF.' });
+                      }
+                    }}
+                  >
+                    <FileDown size={14} /> {t('Parking & Toll Struk (1-Page A4 PDF)')}
+                  </button>
+                </div>
+              </div>
             ) : (
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '10px' }}>
                 {reportApprovals.map((rep) => {
@@ -17410,7 +17576,7 @@ export function App() {
             </div>
           )}
 
-          {adminModule === 'ANALYTICS_REPORT' && usageAnalytics && (
+          {adminModule === 'ANALYTICS_REPORT' && (
             <>
               {/* Executive Reports Header Toolbar */}
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '12px' }}>
@@ -17433,7 +17599,7 @@ export function App() {
                         });
                         if (!resp.ok) throw new Error('Failed to load Executive Report PDF');
                         const html = await resp.text();
-                        openPrintableHtmlDocument(html);
+                        openPrintableHtmlDocument(html, EXECUTIVE_REPORT_PREVIEW_OPTS());
                       } catch (err: any) {
                         setStatusBanner({ type: 'danger', text: err?.message || 'Unable to open Executive Report PDF.' });
                       }
@@ -17454,7 +17620,11 @@ export function App() {
                         });
                         if (!resp.ok) throw new Error('Failed to load Parking & Toll A4 PDF');
                         const html = await resp.text();
-                        openPrintableHtmlDocument(html);
+                        openPrintableHtmlDocument(html, {
+                          title: 'Struk Digital Transaksi Parkir & Tol (1-Page A4)',
+                          pdfUrl: '/api/reports/receipts-pdf?category=PARKING_TOLL&format=pdf',
+                          pdfFilename: `GalaxyFleet_Struk_Parkir_Tol_${new Date().toISOString().slice(0, 10)}.pdf`,
+                        });
                       } catch (err: any) {
                         setStatusBanner({ type: 'danger', text: err?.message || 'Unable to open Parking & Toll A4 PDF.' });
                       }
@@ -17526,14 +17696,12 @@ export function App() {
                           const resp = await fetch(`/api/analytics/cost-allocation.csv?month=${encodeURIComponent(analyticsMonth)}`, {
                             headers: tok ? { Authorization: `Bearer ${tok}` } : {},
                           });
+                          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
                           const blob = await resp.blob();
-                          const url = URL.createObjectURL(blob);
-                          const a = document.createElement('a');
-                          a.href = url;
-                          a.download = `department-cost-allocation-${analyticsMonth}.csv`;
-                          a.click();
-                          URL.revokeObjectURL(url);
-                        } catch {}
+                          await saveBlobAsFile(blob, `department-cost-allocation-${analyticsMonth}.csv`, 'text/csv');
+                        } catch {
+                          setStatusBanner({ type: 'danger', text: 'Unable to download the CSV report. Please try again.' });
+                        }
                       }}
                     >
                       <FileDown size={13} /> {t('Download Monthly CSV')}
@@ -17549,14 +17717,12 @@ export function App() {
                           const resp = await fetch(`/api/analytics/driver-overtime.csv?month=${encodeURIComponent(analyticsMonth)}`, {
                             headers: tok ? { Authorization: `Bearer ${tok}` } : {},
                           });
+                          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
                           const blob = await resp.blob();
-                          const url = URL.createObjectURL(blob);
-                          const a = document.createElement('a');
-                          a.href = url;
-                          a.download = `driver-overtime-${analyticsMonth}.csv`;
-                          a.click();
-                          URL.revokeObjectURL(url);
-                        } catch {}
+                          await saveBlobAsFile(blob, `driver-overtime-${analyticsMonth}.csv`, 'text/csv');
+                        } catch {
+                          setStatusBanner({ type: 'danger', text: 'Unable to download the CSV report. Please try again.' });
+                        }
                       }}
                     >
                       <FileDown size={13} /> {t('Download Overtime CSV')}
@@ -21783,7 +21949,7 @@ export function App() {
 
             {/* Clean Driver App Version Footer */}
             <div style={{ textAlign: 'center', padding: '8px 0', color: 'var(--color-text-secondary)', fontSize: '12px' }}>
-              GalaxyFleet Driver v1.6.1 (Corporate Edition) • Samsung Mobility
+              GalaxyFleet Driver v1.6.2 (Corporate Edition) • Samsung Mobility
             </div>
           </div>
         );

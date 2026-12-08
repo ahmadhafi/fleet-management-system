@@ -5822,18 +5822,18 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
 
         const verRes = await request(testApp).get('/api/app/version');
         expect(verRes.status).toBe(200);
-        expect(verRes.body.versionCode).toBe(8);
-        expect(verRes.body.versionName).toBe('1.6.1');
+        expect(verRes.body.versionCode).toBe(9);
+        expect(verRes.body.versionName).toBe('1.6.2');
         expect(verRes.body.soundVersion).toBeTruthy();
         expect(verRes.body.apkUrl).toBe('/GalaxyFleet.apk');
-        expect(verRes.body.downloadUrl).toBe('/api/app/download-apk?v=1.6.1&c=8');
+        expect(verRes.body.downloadUrl).toBe('/api/app/download-apk?v=1.6.2&c=9');
 
         const versionedApkDl = await request(testApp).get(verRes.body.downloadUrl);
         expect(versionedApkDl.status).toBe(200);
         expect(versionedApkDl.headers['content-type']).toContain('application/vnd.android.package-archive');
-        expect(versionedApkDl.headers['content-disposition']).toContain('GalaxyFleet-v1.6.1.apk');
+        expect(versionedApkDl.headers['content-disposition']).toContain('GalaxyFleet-v1.6.2.apk');
         expect(versionedApkDl.headers['cache-control']).toContain('no-store');
-        expect(versionedApkDl.headers['x-galaxyfleet-version']).toBe('1.6.1');
+        expect(versionedApkDl.headers['x-galaxyfleet-version']).toBe('1.6.2');
 
         const notifyWavRes = await request(testApp).get('/api/app/sound/notify.wav');
         expect(notifyWavRes.status).toBe(200);
@@ -6491,6 +6491,118 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         expect((db.prepare('SELECT COUNT(*) as c FROM report_approvals').get() as { c: number }).c).toBe(0);
         expect((db.prepare('SELECT COUNT(*) as c FROM audit_events').get() as { c: number }).c).toBe(1);
         expect((db.prepare('SELECT COUNT(*) as c FROM vehicles').get() as { c: number }).c).toBe(0);
+      }, 30000);
+    });
+
+    describe('Report Print PDF & Close Buttons + Empty-Data Report Generation (v1.6.2)', () => {
+      it('generates valid HTML & binary PDF reports even when database is completely empty (0 vehicles, 0 trips, 0 expenses), with clickable Print & Close controls', async () => {
+        resetDbForTesting(':memory:');
+        const testApp = createApp();
+        const admRes = await request(testApp).post('/api/auth/login').send({ group_username: 'admin', password: 'Admin@123' });
+        expect(admRes.status).toBe(200);
+        const admTok = admRes.body.token;
+
+        // Ensure DB is empty (0 vehicles, 0 trips, 0 expenses, 0 report approvals)
+        const resetRes = await request(testApp)
+          .post('/api/admin/system/reset-data')
+          .set('Authorization', `Bearer ${admTok}`)
+          .send({ mode: 'FACTORY_RESET', confirmation_code: 'RESET' });
+        expect(resetRes.status).toBe(200);
+
+        // 1. Executive Report HTML when empty -> 200, clickable Print + Close buttons (no inline onclick), zeroed KPIs
+        const execHtml = await request(testApp)
+          .get('/api/reports/executive-pdf?format=html')
+          .set('Authorization', `Bearer ${admTok}`);
+        expect(execHtml.status).toBe(200);
+        expect(execHtml.headers['content-type']).toContain('text/html');
+        expect(execHtml.text).toContain('data-gf-action="print"');
+        expect(execHtml.text).toContain('data-gf-action="close"');
+        expect(execHtml.text).not.toContain('onclick="window.');
+        expect(execHtml.text).toContain('0 Trips');
+        expect(execHtml.text).toContain('No vehicles registered yet.');
+
+        // 2. Executive Report binary PDF when empty (even if Accept includes text/html!)
+        const execPdf = await request(testApp)
+          .get('/api/reports/executive-pdf?format=pdf')
+          .set('Authorization', `Bearer ${admTok}`)
+          .set('Accept', 'text/html,application/pdf,*/*')
+          .buffer(true)
+          .parse((res, cb) => {
+            const chunks: Buffer[] = [];
+            res.on('data', (c: Buffer) => chunks.push(c));
+            res.on('end', () => cb(null, Buffer.concat(chunks)));
+          });
+        expect(execPdf.status).toBe(200);
+        expect(execPdf.headers['content-type']).toContain('application/pdf');
+        const execPdfStr = (execPdf.body as Buffer).toString('latin1');
+        expect(execPdfStr.startsWith('%PDF-1.4')).toBe(true);
+        expect(execPdfStr).toContain('xref');
+        expect(execPdfStr).toContain('%%EOF');
+        expect(execPdfStr).toContain('0 trips');
+
+        // 3. 1-Page A4 Parking & Toll Receipt HTML when empty -> 200, clickable Print + Close buttons, Rp. 0 & 0 Struk
+        const recHtml = await request(testApp)
+          .get('/api/reports/receipts-pdf?category=PARKING_TOLL&format=html')
+          .set('Authorization', `Bearer ${admTok}`);
+        expect(recHtml.status).toBe(200);
+        expect(recHtml.headers['content-type']).toContain('text/html');
+        expect(recHtml.text).toContain('data-gf-action="print"');
+        expect(recHtml.text).toContain('data-gf-action="close"');
+        expect(recHtml.text).not.toContain('onclick="window.');
+        expect(recHtml.text).toContain('Total Transaksi : Rp. 0');
+        expect(recHtml.text).toContain('0 Struk');
+
+        // 4. 1-Page A4 Parking & Toll Receipt binary PDF when empty -> valid PDF-1.4
+        const recPdf = await request(testApp)
+          .get('/api/reports/receipts-pdf?category=PARKING_TOLL&format=pdf')
+          .set('Authorization', `Bearer ${admTok}`)
+          .buffer(true)
+          .parse((res, cb) => {
+            const chunks: Buffer[] = [];
+            res.on('data', (c: Buffer) => chunks.push(c));
+            res.on('end', () => cb(null, Buffer.concat(chunks)));
+          });
+        expect(recPdf.status).toBe(200);
+        expect(recPdf.headers['content-type']).toContain('application/pdf');
+        const recPdfStr = (recPdf.body as Buffer).toString('latin1');
+        expect(recPdfStr.startsWith('%PDF-1.4')).toBe(true);
+        expect(recPdfStr).toContain('xref');
+        expect(recPdfStr).toContain('%%EOF');
+        expect(recPdfStr).toContain('Total Transaksi : Rp. 0');
+
+        // 5. Verify UI & Android native print bridge wiring
+        const fs = await import('node:fs');
+        const path = await import('node:path');
+        const appSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'App.tsx'), 'utf8');
+        expect(appSrc).not.toContain("adminModule === 'ANALYTICS_REPORT' && usageAnalytics");
+        expect(appSrc).not.toContain('showExecutiveReportModal && usageAnalytics');
+        expect(appSrc).toContain('<ReportPreviewHost />');
+        expect(appSrc).toContain('id="btn-exec-modal-print"');
+        expect(appSrc).toContain('id="btn-exec-modal-download"');
+        expect(appSrc).toContain('id="btn-exec-modal-close"');
+        expect(appSrc).toContain('id="btn-report-approval-print"');
+        expect(appSrc).toContain('id="btn-report-approval-close"');
+
+        const modalSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'ReportPreviewModal.tsx'), 'utf8');
+        expect(modalSrc).toContain('id="btn-report-preview-print"');
+        expect(modalSrc).toContain('id="btn-report-preview-download"');
+        expect(modalSrc).toContain('id="btn-report-preview-close"');
+        expect(modalSrc).toContain('nb.printHtml');
+        expect(modalSrc).toContain('nb.saveBase64File');
+
+        const sheetSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'ReceiptReportSheet.tsx'), 'utf8');
+        expect(sheetSrc).toContain('id="btn-print-receipt-report"');
+        expect(sheetSrc).toContain('id="btn-download-receipt-pdf"');
+        expect(sheetSrc).not.toContain('filteredExpenses.length === 0');
+
+        const javaSrc = fs.readFileSync(
+          path.join(process.cwd(), 'android', 'app', 'src', 'main', 'java', 'com', 'galaxyfleet', 'app', 'MainActivity.java'),
+          'utf8'
+        );
+        expect(javaSrc).toContain('public void printHtml(String html, String jobName)');
+        expect(javaSrc).toContain('PrintManager');
+        expect(javaSrc).toContain('MediaSize.ISO_A4');
+        expect(javaSrc).toContain('public boolean saveBase64File(String base64, String fileName, String mimeType)');
       }, 30000);
     });
   });

@@ -11,6 +11,7 @@ import { checkDriverConflict, checkVehicleConflict } from './conflict.ts';
 import { createRateLimiter } from './rate-limit.ts';
 import { liveEvents, type LiveEvent } from './events.ts';
 import { searchIndonesianPois, reverseGeocodeIndonesianPoi } from './indonesian-pois.ts';
+import { buildSimplePdf, REPORT_PAGE_TOOLBAR_SCRIPT, type PdfLine } from './simple-pdf.ts';
 import { evaluateGanjilGenap, normalizeGanjilGenapMode } from '../utils/ganjilGenap.ts';
 
 function computeDriverTodayDutyHours(
@@ -12829,6 +12830,7 @@ export function createApp() {
       border: none;
     }
     .btn-blue { background: #0072de; color: #fff; }
+    .btn-secondary { background: #e2e8f0; color: #0f172a; }
     @media print {
       body { background: #fff; padding: 0; }
       .report-wrap { border: none; box-shadow: none; padding: 0; }
@@ -12838,8 +12840,9 @@ export function createApp() {
   </style>
 </head>
 <body>
-  <div class="no-print">
-    <button class="btn btn-blue" onclick="window.print()">Print / Save as 1-Page PDF</button>
+  <div class="no-print gf-report-toolbar">
+    <button type="button" id="gf-report-print" data-gf-action="print" class="btn btn-blue">Print / Save as 1-Page PDF</button>
+    <button type="button" id="gf-report-close" data-gf-action="close" class="btn btn-secondary">Close</button>
   </div>
   <div class="report-wrap">
     <div class="header">
@@ -12969,18 +12972,43 @@ export function createApp() {
       </div>
     </div>
   </div>
+${REPORT_PAGE_TOOLBAR_SCRIPT}
 </body>
 </html>
     `;
 
-    if (_req.query.format === 'html' || _req.headers.accept?.includes('text/html')) {
+    const fmt = String(_req.query.format || '').trim().toLowerCase();
+    res.setHeader('Cache-Control', 'no-store');
+    if (fmt === 'html' || (fmt !== 'pdf' && _req.headers.accept?.includes('text/html'))) {
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       return res.send(htmlContent);
     }
 
-    const pdfBuffer = Buffer.from(
-      `%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >>\nendobj\n5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\nendobj\n6 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n4 0 obj\n<< /Length 1100 >>\nstream\nBT\n/F1 16 Tf 50 790 Td (GALAXYFLEET EXECUTIVE MANAGEMENT REPORT) Tj\n/F2 9.5 Tf 0 -18 Td (Executive Briefing - One-Page Certified Audit | Currency: Indonesian Rupiah [IDR]) Tj\n/F1 11 Tf 0 -26 Td (1. OPERATIONAL & FINANCIAL KPI OVERVIEW) Tj\n/F2 9.5 Tf 0 -16 Td (- Total Operational Vehicles: ${vehicles.length} cars | Completed Trips: ${completedTrips.length} trips) Tj\n0 -14 Td (- Total Cumulative Trip Duration: ${totalHours} Hours ${totalMins} Minutes) Tj\n0 -14 Td (- Total Distance Traveled: ${totalKm} km) Tj\n0 -14 Td (- Total Operational Expenditure: Rp ${Number(totalCostIdr).toLocaleString('id-ID')}) Tj\n/F1 11 Tf 0 -26 Td (2. ENERGY & EXPENSE BREAKDOWN IN IDR) Tj\n/F2 9.5 Tf 0 -16 Td (- Gasoline Fuel: ${fuelAgg.l.toFixed(1)} Litres | Cost: Rp ${Number(fuelAgg.s).toLocaleString('id-ID')}) Tj\n0 -14 Td (- Electric EV: ${evAgg.k.toFixed(1)} kWh | Cost: Rp ${Number(evAgg.s).toLocaleString('id-ID')}) Tj\n0 -14 Td (- Highway Tollway Operational Fees: Rp ${Number(tollAgg.s).toLocaleString('id-ID')}) Tj\n0 -14 Td (- Parking Facility Fees: Rp ${Number(parkingAgg.s).toLocaleString('id-ID')}) Tj\n/F1 11 Tf 0 -26 Td (3. DIGITAL SYSTEM AUDIT APPROVALS - NO MANUAL SIGNING) Tj\n/F2 9.5 Tf 0 -16 Td (- Fleet Operation PIC: [APPROVED BY SYSTEM - Digitally Certified]) Tj\n0 -14 Td (- Head Of WS Part: [APPROVED BY SYSTEM - Digitally Certified]) Tj\n0 -14 Td (- Executive General Manager: [APPROVED BY SYSTEM - Digitally Certified]) Tj\n/F1 9 Tf 0 -35 Td (STRICTLY CONFIDENTIAL - AUTHORIZED EXECUTIVE ACCESS ONLY) Tj\nET\nendstream\nendobj\nxref\n0 7\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000300 00000 n \n0000000210 00000 n \n0000000255 00000 n \ntrailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n1420\n%%EOF\n`,
-      'utf8'
+    const idr = (v: unknown) => `Rp ${Math.round(Number(v || 0)).toLocaleString('id-ID')}`;
+    const pdfBuffer = buildSimplePdf(
+      [
+        { text: 'GALAXYFLEET EXECUTIVE MANAGEMENT REPORT', size: 16, bold: true, color: [0, 0.447, 0.871] },
+        { text: `Executive Briefing - One-Page Certified Audit | Currency: Indonesian Rupiah (IDR) | Generated ${auditTimestamp}`, size: 9 },
+        { text: '1. OPERATIONAL & FINANCIAL KPI OVERVIEW', size: 11, bold: true, gapBefore: 14 },
+        { text: `- Total Operational Vehicles: ${vehicles.length} cars | Completed Trips: ${completedTrips.length} trips`, gapBefore: 4 },
+        { text: `- Total Cumulative Trip Duration: ${totalHours} Hours ${totalMins} Minutes` },
+        { text: `- Total Distance Traveled: ${totalKm} km` },
+        { text: `- Total Operational Expenditure: ${idr(totalCostIdr)}` },
+        { text: '2. ENERGY & EXPENSE BREAKDOWN IN IDR', size: 11, bold: true, gapBefore: 14 },
+        { text: `- Gasoline Fuel: ${Number(fuelAgg.l || 0).toFixed(1)} Litres | Cost: ${idr(fuelAgg.s)}`, gapBefore: 4 },
+        { text: `- Electric EV: ${Number(evAgg.k || 0).toFixed(1)} kWh | Cost: ${idr(evAgg.s)}` },
+        { text: `- Highway Tollway Operational Fees: ${idr(tollAgg.s)}` },
+        { text: `- Parking Facility Fees: ${idr(parkingAgg.s)}` },
+        ...(completedTrips.length === 0 && vehicles.length === 0
+          ? [{ text: 'No operational data recorded yet for this period (empty report).', gapBefore: 8, color: [0.4, 0.45, 0.55] as [number, number, number] }]
+          : []),
+        { text: '3. DIGITAL SYSTEM AUDIT APPROVALS - NO MANUAL SIGNING', size: 11, bold: true, gapBefore: 14 },
+        { text: '- Fleet Operation PIC: [APPROVED BY SYSTEM - Digitally Certified]', gapBefore: 4 },
+        { text: '- Head Of WS Part: [APPROVED BY SYSTEM - Digitally Certified]' },
+        { text: '- Executive General Manager: [APPROVED BY SYSTEM - Digitally Certified]' },
+        { text: 'STRICTLY CONFIDENTIAL - AUTHORIZED EXECUTIVE ACCESS ONLY', size: 9, bold: true, gapBefore: 24 },
+      ],
+      'GalaxyFleet Executive Management Report'
     );
 
     res.setHeader('Content-Type', 'application/pdf');
@@ -13185,6 +13213,58 @@ export function createApp() {
         summary_by_trip: summaryByTrip,
         items: filtered,
       });
+    }
+
+    if (formatParam === 'pdf') {
+      const rp = (v: unknown) => `Rp. ${Math.round(Number(v || 0)).toLocaleString('id-ID')}`;
+      const titleRight =
+        categoryParam === 'PARKING_TOLL'
+          ? 'Struk Digital Transaksi Parkir & Tol'
+          : categoryParam === 'ALL'
+          ? 'Struk Digital Transaksi Operasional'
+          : `Struk Digital Transaksi ${catLabelId[categoryParam] || categoryParam}`;
+      const muted: [number, number, number] = [0.4, 0.45, 0.55];
+      const lines: PdfLine[] = [
+        { text: 'PT Samsung Electronics Indonesia', size: 15, bold: true, color: [0, 0.447, 0.871] },
+        { text: `GalaxyFleet Reimburse Summary - ${titleRight}`, size: 10, bold: true },
+        {
+          text: `${filtered.length} Struk | Dicetak ${new Date().toLocaleDateString('id-ID', { timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short', year: 'numeric' })}${monthParam !== 'ALL' ? ` | Periode ${monthParam}` : ''}`,
+          size: 9,
+          color: muted,
+        },
+        { text: 'RINGKASAN PER KATEGORI', size: 10.5, bold: true, gapBefore: 12 },
+      ];
+      if (summaryByCategory.length === 0) lines.push({ text: '- Belum ada transaksi (Rp. 0)', color: muted });
+      for (const c of summaryByCategory) lines.push({ text: `- ${c.label}: ${c.count} struk | ${rp(c.total_amount)}` });
+      lines.push({ text: 'RINGKASAN PER DRIVER', size: 10.5, bold: true, gapBefore: 10 });
+      if (summaryByDriver.length === 0) lines.push({ text: '- Belum ada driver dengan transaksi', color: muted });
+      for (const d of summaryByDriver) lines.push({ text: `- ${d.driver_name}: ${d.count} struk | Terpakai ${rp(d.total_amount)}` });
+      lines.push({ text: 'RINGKASAN PER TRIP', size: 10.5, bold: true, gapBefore: 10 });
+      if (summaryByTrip.length === 0) lines.push({ text: '- Belum ada trip dengan transaksi', color: muted });
+      for (const t of summaryByTrip) lines.push({ text: `- ${t.label} - ${t.driver_name}: ${t.count} struk | ${rp(t.total_amount)}` });
+      lines.push({ text: 'DETAIL STRUK', size: 10.5, bold: true, gapBefore: 10 });
+      if (filtered.length === 0) {
+        lines.push({ text: 'Belum ada struk transaksi yang cocok dengan filter yang dipilih.', color: muted });
+      }
+      filtered.forEach((ex, idx) => {
+        const dt = new Date(ex.date_time || ex.created_at || '');
+        const when = Number.isNaN(dt.getTime())
+          ? String(ex.date_time || '-')
+          : dt.toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+        lines.push({
+          text: `${idx + 1}. ${catLabelId[ex.report_category] || ex.report_category} | ${when} | ${ex.driver_name || 'Driver'} | ${ex.registration_plate || '-'}${ex.trip_request_id ? ` | Trip #${ex.trip_request_id}` : ''} | ${rp(ex.effective_amount)}`,
+          size: 8.5,
+        });
+      });
+      lines.push({ text: `Total Transaksi : ${rp(grandTotal)}`, size: 12, bold: true, gapBefore: 14, color: [0, 0.447, 0.871] });
+      lines.push({ text: `Total Dana Terpakai (Used) : ${rp(grandTotal)} - ${filtered.length} Struk`, size: 9.5 });
+
+      const pdf = buildSimplePdf(lines, 'GalaxyFleet Reimburse Struk Summary');
+      const stamp = new Date().toISOString().slice(0, 10);
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="galaxyfleet_struk_${categoryParam.toLowerCase().replace(/[^a-z0-9_]+/g, "_")}_${stamp}.pdf"`);
+      return res.send(pdf);
     }
 
     const esc = (s: unknown) =>
@@ -13536,8 +13616,8 @@ export function createApp() {
   <div class="toolbar">
     <div class="toolbar-info">1-Sheet A4 Printable Summary • ${count} Struk • Total: ${esc(formatRpDot(grandTotal))}</div>
     <div class="toolbar-actions">
-      <button type="button" class="btn btn-primary" onclick="window.print()">Print / Save 1-Page A4 PDF</button>
-      <button type="button" class="btn btn-secondary" onclick="window.close()">Close</button>
+      <button type="button" id="gf-report-print" data-gf-action="print" class="btn btn-primary">Print / Save 1-Page A4 PDF</button>
+      <button type="button" id="gf-report-close" data-gf-action="close" class="btn btn-secondary">Close</button>
     </div>
   </div>
   <div class="a4-sheet">
@@ -13566,6 +13646,7 @@ export function createApp() {
       </div>
     </div>
   </div>
+${REPORT_PAGE_TOOLBAR_SCRIPT}
 </body>
 </html>`;
 
@@ -14545,8 +14626,8 @@ export function createApp() {
   });
 
   const appRoot = resolveAppRoot();
-  const LATEST_APK_VERSION_CODE = 8;
-  const LATEST_APK_VERSION_NAME = '1.6.1';
+  const LATEST_APK_VERSION_CODE = 9;
+  const LATEST_APK_VERSION_NAME = '1.6.2';
   const resolveApkPath = (): string | null => {
     const candidates = [
       path.join(appRoot, 'dist', 'GalaxyFleet.apk'),
@@ -14614,7 +14695,7 @@ export function createApp() {
       soundVersion,
       notifySoundUrl: '/api/app/sound/notify.wav',
       urgentSoundUrl: '/api/app/sound/urgent.wav',
-      releaseNotes: 'Perbaikan v1.6.1: navigasi Google Maps & Waze untuk keempat gedung Samsung (SEIN-P Jababeka, SEIN-S Jakarta, SRIN Jakarta, SDS Jakarta) kini selalu mengarah ke titik gedung yang tepat, serta banner Alarm Ringing otomatis hilang segera setelah alarm dimatikan atau modal tes ditutup.',
+      releaseNotes: 'Perbaikan v1.6.2: tombol Print / Save PDF dan Close di semua halaman laporan kini selalu bisa ditekan (termasuk di aplikasi Android melalui dialog Cetak / Simpan sebagai PDF bawaan Android), tersedia tombol Download PDF, dan laporan tetap bisa dibuat walaupun datanya masih kosong.',
     });
   });
 

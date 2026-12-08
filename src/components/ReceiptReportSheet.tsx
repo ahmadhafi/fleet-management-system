@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react';
-import { Printer, Filter, Receipt } from 'lucide-react';
+import { Printer, Filter, Receipt, FileDown } from 'lucide-react';
 import { useAppLanguage } from '../utils/i18n';
 import { getStoredToken } from '../api';
+import { openReportPreview, saveBlobAsFile } from './ReportPreviewModal';
 
 export interface ReceiptCategoryDef {
   id: 'Parking' | 'Toll' | 'Gas' | 'Charging' | 'Car Care' | 'Maintenance';
@@ -89,48 +90,15 @@ export function mapExpenseToReportCategory(rawCategory: string): ReceiptCategory
   return found ? found.id : 'Car Care';
 }
 
-export function openPrintableHtmlDocument(html: string): void {
-  try {
-    const popup = window.open('', '_blank');
-    if (popup && popup.document) {
-      popup.document.open();
-      popup.document.write(html);
-      popup.document.close();
-      popup.focus();
-      return;
-    }
-  } catch {
-    // Fall back to hidden iframe printing if popups are blocked (e.g. Android WebView)
-  }
-
-  const iframe = document.createElement('iframe');
-  iframe.style.position = 'fixed';
-  iframe.style.right = '0';
-  iframe.style.bottom = '0';
-  iframe.style.width = '0';
-  iframe.style.height = '0';
-  iframe.style.border = '0';
-  document.body.appendChild(iframe);
-
-  const doc = iframe.contentDocument || iframe.contentWindow?.document;
-  if (!doc || !iframe.contentWindow) {
-    document.body.removeChild(iframe);
-    window.print();
-    return;
-  }
-  doc.open();
-  doc.write(html);
-  doc.close();
-  window.setTimeout(() => {
-    try {
-      iframe.contentWindow?.focus();
-      iframe.contentWindow?.print();
-    } finally {
-      window.setTimeout(() => {
-        if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
-      }, 1500);
-    }
-  }, 350);
+/**
+ * Opens a server-rendered report in the in-app preview modal (Print / Download PDF / Close),
+ * which works on desktop, mobile browsers and inside the Android APK WebView.
+ */
+export function openPrintableHtmlDocument(
+  html: string,
+  opts: { title?: string; pdfUrl?: string; pdfFilename?: string } = {}
+): void {
+  openReportPreview({ html, ...opts });
 }
 
 interface ReceiptReportSheetProps {
@@ -171,6 +139,8 @@ export const ReceiptReportSheet: React.FC<ReceiptReportSheetProps> = ({
   const [selectedMonth, setSelectedMonth] = useState<string>('ALL');
   const [selectedStatus, setSelectedStatus] = useState<string>('ALL');
   const [printingPdf, setPrintingPdf] = useState<boolean>(false);
+  const [downloadingPdf, setDownloadingPdf] = useState<boolean>(false);
+  const [printError, setPrintError] = useState<string>('');
 
   const availableMonths = useMemo(() => {
     const set = new Set<string>();
@@ -318,6 +288,7 @@ export const ReceiptReportSheet: React.FC<ReceiptReportSheetProps> = ({
   }, [filteredExpenses]);
 
   const handleOpenOnePageA4Pdf = async () => {
+    setPrintError('');
     setPrintingPdf(true);
     try {
       const params = new URLSearchParams({
@@ -333,16 +304,50 @@ export const ReceiptReportSheet: React.FC<ReceiptReportSheetProps> = ({
       const resp = await fetch(`/api/reports/receipts-pdf?${params.toString()}`, {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
-      if (!resp.ok) {
-        window.print();
-        return;
-      }
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const html = await resp.text();
-      openPrintableHtmlDocument(html);
+      const pdfParams = new URLSearchParams(params);
+      pdfParams.set('format', 'pdf');
+      openPrintableHtmlDocument(html, {
+        title: docSubtitleRight,
+        pdfUrl: `/api/reports/receipts-pdf?${pdfParams.toString()}`,
+        pdfFilename: `GalaxyFleet_Struk_${selectedCategory}_${new Date().toISOString().slice(0, 10)}.pdf`,
+      });
     } catch {
-      window.print();
+      setPrintError(t('Unable to generate the report. Check your connection and try again.'));
     } finally {
       setPrintingPdf(false);
+    }
+  };
+
+  const handleDownloadPdf = async () => {
+    setPrintError('');
+    setDownloadingPdf(true);
+    try {
+      const params = new URLSearchParams({
+        category: selectedCategory,
+        driver_id: selectedDriver,
+        trip_id: selectedTrip,
+        vehicle_id: selectedVehicleId,
+        month: selectedMonth,
+        status: selectedStatus,
+        format: 'pdf',
+      });
+      const token = getStoredToken();
+      const resp = await fetch(`/api/reports/receipts-pdf?${params.toString()}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const blob = await resp.blob();
+      await saveBlobAsFile(
+        blob,
+        `GalaxyFleet_Struk_${selectedCategory}_${new Date().toISOString().slice(0, 10)}.pdf`,
+        'application/pdf'
+      );
+    } catch {
+      setPrintError(t('Unable to download the PDF report. Check your connection and try again.'));
+    } finally {
+      setDownloadingPdf(false);
     }
   };
 
@@ -388,16 +393,32 @@ export const ReceiptReportSheet: React.FC<ReceiptReportSheetProps> = ({
             <Filter size={15} style={{ color: 'var(--color-samsung-blue)' }} />
             <span>{t('1-Page A4 Reimburse Struk Summary (Parking & Tolls)')}</span>
           </div>
-          <button
-            id="btn-print-receipt-report"
-            type="button"
-            className="gf-btn gf-btn-primary gf-btn-sm pressable"
-            disabled={printingPdf}
-            onClick={handleOpenOnePageA4Pdf}
-          >
-            <Printer size={14} /> {printingPdf ? t('Preparing A4 PDF...') : t('Print / Save 1-Page A4 PDF')}
-          </button>
+          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+            <button
+              id="btn-print-receipt-report"
+              type="button"
+              className="gf-btn gf-btn-primary gf-btn-sm pressable"
+              disabled={printingPdf}
+              onClick={handleOpenOnePageA4Pdf}
+            >
+              <Printer size={14} /> {printingPdf ? t('Preparing A4 PDF...') : t('Print / Save 1-Page A4 PDF')}
+            </button>
+            <button
+              id="btn-download-receipt-pdf"
+              type="button"
+              className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+              disabled={downloadingPdf}
+              onClick={handleDownloadPdf}
+            >
+              <FileDown size={14} /> {downloadingPdf ? t('Downloading...') : t('Download PDF')}
+            </button>
+          </div>
         </div>
+        {printError && (
+          <div role="alert" style={{ fontSize: '12px', fontWeight: 700, color: '#b91c1c', background: '#fef2f2', border: '1px solid #fecaca', borderRadius: '8px', padding: '6px 10px' }}>
+            {printError}
+          </div>
+        )}
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '8px' }}>
           <select
