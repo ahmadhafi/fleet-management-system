@@ -1160,12 +1160,12 @@ export const MapView: React.FC<MapViewProps> = ({
     group.clearLayers();
 
     // Helper to draw a crisp Gojek / Samsung Blue road-following polyline (white halo + solid blue + directional flow accent)
-    const drawRoadPolyline = (points: L.LatLngExpression[], weightMain = 5.5) => {
+    const drawRoadPolyline = (points: L.LatLngExpression[], weightMain = 5.5, opacityScale = 1) => {
       if (points.length < 2) return;
       L.polyline(points, {
         color: '#ffffff',
         weight: weightMain + 4.5,
-        opacity: 0.96,
+        opacity: 0.96 * opacityScale,
         lineCap: 'round',
         lineJoin: 'round',
         pane: 'overlayPane',
@@ -1174,7 +1174,7 @@ export const MapView: React.FC<MapViewProps> = ({
       L.polyline(points, {
         color: '#0072de',
         weight: weightMain,
-        opacity: 1,
+        opacity: 1 * opacityScale,
         lineCap: 'round',
         lineJoin: 'round',
         pane: 'overlayPane',
@@ -1183,7 +1183,7 @@ export const MapView: React.FC<MapViewProps> = ({
       L.polyline(points, {
         color: '#93c5fd',
         weight: Math.max(2, weightMain * 0.44),
-        opacity: 0.9,
+        opacity: 0.9 * opacityScale,
         dashArray: '8, 12',
         lineCap: 'round',
         lineJoin: 'round',
@@ -1311,19 +1311,22 @@ export const MapView: React.FC<MapViewProps> = ({
       const rawPoints: Array<[number, number]> = hasFullGeometry ? cleanRoutePoints : fallbackCurve;
       const latlngs: L.LatLngExpression[] = rawPoints as L.LatLngExpression[];
 
-      drawRoadPolyline(latlngs, 5.5);
-
       const hasRealDriverCoords = Boolean(
         driverActive && driverCoords && Number.isFinite(driverCoords.lat) && Number.isFinite(driverCoords.lon)
       );
       const liveCarPoint: [number, number] | null = hasRealDriverCoords
         ? [driverCoords!.lat, driverCoords!.lon]
         : null;
+      const focusingPassengerPickup = Boolean(!driverMapMode && liveCarPoint && !passengerTripInProgress && approachRoadPoints.length >= 2);
+
+      // While driver is still heading to pickup, subtly dim the upcoming Pickup->Destination leg
+      // so the active street-level Driver->Pickup route stands out clearly on top.
+      drawRoadPolyline(latlngs, 5.5, focusingPassengerPickup ? 0.42 : 1);
 
       if (liveCarPoint) {
         // Draw street-level road path from assigned driver's live location to passenger pickup (no straight-line jumps!)
         if (!passengerTripInProgress && approachRoadPoints.length >= 2) {
-          drawRoadPolyline(approachRoadPoints as L.LatLngExpression[], 5);
+          drawRoadPolyline(approachRoadPoints as L.LatLngExpression[], 5.5, 1);
         }
 
         renderAssignedDriverMarker(
@@ -1341,19 +1344,25 @@ export const MapView: React.FC<MapViewProps> = ({
         if (!mapInstanceRef.current || !mapContainerRef.current) return;
         const m = mapInstanceRef.current;
         m.invalidateSize({ pan: false });
-        const boundPoints: L.LatLngExpression[] = [effOrigin, effDest, ...latlngs];
-        if (liveCarPoint) boundPoints.push(liveCarPoint);
-        if (approachRoadPoints.length >= 2) {
-          boundPoints.push(...(approachRoadPoints as L.LatLngExpression[]));
-        }
+        // While driver is approaching pickup (before boarding), frame Driver -> Pickup cleanly
+        // even if the final trip destination is far away (e.g., 65 km to CGK Airport).
+        const boundPoints: L.LatLngExpression[] = focusingPassengerPickup
+          ? [liveCarPoint!, effOrigin, ...(approachRoadPoints as L.LatLngExpression[])]
+          : [
+              effOrigin,
+              effDest,
+              ...latlngs,
+              ...(liveCarPoint ? [liveCarPoint] : []),
+              ...(approachRoadPoints.length >= 2 ? (approachRoadPoints as L.LatLngExpression[]) : []),
+            ];
         const bounds = L.latLngBounds(boundPoints);
         if (!bounds.isValid()) return;
         const containerW = mapContainerRef.current.clientWidth || window.innerWidth || 390;
         if (containerW < 768) {
           // On mobile, frame route cleanly inside the visible map area (leaving room for Driver topbar, right FABs, and bottom route card)
           m.fitBounds(bounds, {
-            paddingTopLeft: driverMapMode ? [32, 84] : [28, 52],
-            paddingBottomRight: driverMapMode ? [74, 148] : [28, 34],
+            paddingTopLeft: driverMapMode ? [32, 84] : [32, 64],
+            paddingBottomRight: driverMapMode ? [74, 148] : [32, 42],
             maxZoom: 16,
             animate,
             duration: 0.55,
@@ -1368,7 +1377,7 @@ export const MapView: React.FC<MapViewProps> = ({
         }
       };
 
-      const routeFitKey = `${driverRoutePhase}|${effOrigin[0].toFixed(3)},${effOrigin[1].toFixed(3)}|${effDest[0].toFixed(3)},${effDest[1].toFixed(3)}|g:${hasFullGeometry ? 1 : 0}|a:${approachRoadPoints.length >= 2 ? 1 : 0}`;
+      const routeFitKey = `${driverRoutePhase}|${focusingPassengerPickup ? 'pickup' : 'trip'}|${effOrigin[0].toFixed(3)},${effOrigin[1].toFixed(3)}|${effDest[0].toFixed(3)},${effDest[1].toFixed(3)}|g:${hasFullGeometry ? 1 : 0}|a:${approachRoadPoints.length >= 2 ? 1 : 0}`;
       if (routeFitKey !== lastFittedRouteKeyRef.current) {
         lastFittedRouteKeyRef.current = routeFitKey;
         fitGojekRouteCamera(true);

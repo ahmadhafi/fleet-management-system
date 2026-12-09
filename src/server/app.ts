@@ -14761,6 +14761,7 @@ ${REPORT_PAGE_TOOLBAR_SCRIPT}
         if (filePath.endsWith('index.html') || filePath.endsWith('sw.js')) {
           res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
           res.setHeader('Pragma', 'no-cache');
+          res.setHeader('Expires', '0');
         } else if (filePath.endsWith('.apk')) {
           res.setHeader('Content-Type', 'application/vnd.android.package-archive');
           res.setHeader('Content-Disposition', 'attachment; filename="GalaxyFleet.apk"');
@@ -14773,6 +14774,7 @@ ${REPORT_PAGE_TOOLBAR_SCRIPT}
     app.get(/^(?!\/api).*/, (_req: Request, res: Response, next: NextFunction) => {
       res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
       res.sendFile(path.join(distDir, 'index.html'), (err) => {
         if (err && !res.headersSent) {
           next(err);

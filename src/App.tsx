@@ -758,6 +758,55 @@ export function App() {
     return () => window.clearInterval(poll);
   }, [activeAlarmRinging]);
 
+  // Automatically detect when a newer web bundle is deployed on cPanel so Android WebView
+  // and open browser tabs never stay stuck on an old cached JS bundle after deployment.
+  useEffect(() => {
+    const extractBundleName = (htmlOrSrc: string): string | null => {
+      const m = htmlOrSrc.match(/\/assets\/(index-[A-Za-z0-9_-]+\.js)/);
+      return m ? m[1] : null;
+    };
+    const runningScript = Array.from(document.querySelectorAll('script[src]'))
+      .map((el) => extractBundleName(el.getAttribute('src') || ''))
+      .find(Boolean);
+    if (!runningScript) return undefined;
+
+    let lastCheckMs = 0;
+    const checkLatestBundle = async () => {
+      const now = Date.now();
+      if (now - lastCheckMs < 45_000) return;
+      lastCheckMs = now;
+      try {
+        const resp = await fetch(`/?_gf_v=${now}`, { cache: 'no-store' });
+        if (!resp.ok) return;
+        const html = await resp.text();
+        const latest = extractBundleName(html);
+        if (latest && latest !== runningScript) {
+          const lastReload = Number(sessionStorage.getItem('gf_auto_reload_ms') || '0');
+          if (now - lastReload > 30_000) {
+            sessionStorage.setItem('gf_auto_reload_ms', String(now));
+            window.location.reload();
+          }
+        }
+      } catch {
+        // Ignore transient offline/network errors
+      }
+    };
+
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void checkLatestBundle();
+      }
+    };
+    const timer = window.setTimeout(() => void checkLatestBundle(), 4000);
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onVisible);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onVisible);
+    };
+  }, []);
+
   const openAdminNotifTester = useCallback(async () => {
     setShowAdminNotifTesterModal(true);
     setAdminNotifTestFeedback(null);
