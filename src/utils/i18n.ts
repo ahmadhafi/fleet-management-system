@@ -139,6 +139,8 @@ export const TRANSLATION_ITEMS: TranslationItem[] = [
   { en: 'Post-Event Pick-Up Time *', id: 'Waktu Jemput Pulang Acara *', ko: '행사 후 픽업 일시 *' },
   { en: 'Final Return to Pool *', id: 'Pengembalian ke Pool *', ko: '최종 풀 복귀 일시 *' },
   { en: 'Full Day End Date & Time *', id: 'Waktu Selesai Seharian Penuh *', ko: '종일 대절 종료 일시 *' },
+  { en: 'End Date & Time *', id: 'Tanggal & Waktu Selesai *', ko: '종료 일시 *' },
+  { en: 'Departure & End Time', id: 'Waktu Berangkat & Selesai', ko: '출발 및 종료 시간' },
   { en: 'Return Date & Time *', id: 'Tanggal & Waktu Kembali *', ko: '귀환 일시 *' },
   { en: 'Urgent Reason *', id: 'Alasan Mendesak *', ko: '긴급 사유 *' },
   { en: 'Enter urgent reason (e.g. client site emergency, urgent VIP transport)...', id: 'Tulis alasan urgensi (misal: darurat site klien, transport VIP mendadak)...', ko: '긴급 사유를 입력하세요 (예: 거래처 긴급 지원, VIP 의전 등)...' },

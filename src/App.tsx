@@ -24252,7 +24252,7 @@ export function App() {
                 <Clock size={18} style={{ color: 'var(--color-samsung-blue)', flexShrink: 0 }} />
                 <div style={{ minWidth: 0 }}>
                   <div style={{ fontSize: '11px', fontWeight: 800, color: 'var(--color-samsung-blue-text)', textTransform: 'uppercase' }}>
-                    2. {t('Departure & Return Time')}
+                    2. {bookReservationType === 'DROP_AND_PICKUP' ? t('Departure & Return Time') : t('Departure & End Time')}
                   </div>
                   <div style={{ fontSize: '12.5px', fontWeight: 800, color: 'var(--color-text-primary)' }}>
                     {new Date(bookStart).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })} → {new Date(bookEnd).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} ({formatBookingDuration(bookStart, bookEnd, bookDurationHours)})
@@ -24496,7 +24496,7 @@ export function App() {
 
                       <div>
                         <label className="type-caption" htmlFor="schedule-end" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
-                          {t('Return Date & Time *')}
+                          {bookReservationType === 'DROP_AND_PICKUP' ? t('Return Date & Time *') : t('End Date & Time *')}
                           {bookEndAutoEtaMin != null && bookReservationType === 'ONE_WAY' && (
                             <span style={{ marginLeft: '6px', fontSize: '10px', color: 'var(--color-samsung-blue-text)' }}>
                               ({t('Route ETA')})
