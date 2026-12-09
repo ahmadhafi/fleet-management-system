@@ -76,6 +76,7 @@ import { LanguageSwitcher } from './components/LanguageSwitcher';
 import { DisplayModeToggle } from './components/DisplayModeToggle';
 import { useAppLanguage, startDomTranslationObserver, translateDomTree, translateNotificationText, type SupportedLang } from './utils/i18n';
 import { evaluateGanjilGenap, resolveEffectivePlateParity } from './utils/ganjilGenap';
+import { computeDriverActiveLeg, fetchBestRoadRoute, haversineMeters, type DriverActiveLeg } from './utils/roadRouting';
 import { SamsungBusLogo } from './components/SamsungBusLogo';
 import { CompanyCarIcon } from './components/CompanyCarIcon';
 import { RouteFields } from './components/RouteFields';
@@ -1277,6 +1278,8 @@ export function App() {
   const [driverRoute, setDriverRoute] = useState<RouteCalculationResult | null>(null);
   const [driverOriginCoords, setDriverOriginCoords] = useState<{ lat: number; lon: number } | null>(null);
   const [driverDestCoords, setDriverDestCoords] = useState<{ lat: number; lon: number } | null>(null);
+  const [driverActiveLeg, setDriverActiveLeg] = useState<DriverActiveLeg | null>(null);
+  const [driverRouteGpsAnchor, setDriverRouteGpsAnchor] = useState<{ lat: number; lon: number } | null>(null);
   const [navAppModalTarget, setNavAppModalTarget] = useState<{
     tripId?: number;
     origin?: string;
@@ -2418,12 +2421,24 @@ export function App() {
     };
   }, [user, driverTripInProgress, gpsReportingActive, gpsNoticeAccepted]);
 
-  // Compute road route geometry & ETA for the driver's active/assigned trip using the exact coordinates booked by the user
+  // Keep a smooth 100m-quantized driver GPS anchor so live pickup/destination road routes refresh as the driver moves without spamming OSRM on GPS jitter
   useEffect(() => {
-    if (!user || user.role !== 'DRV' || !activeDriverDispatch || !activeDriverDispatch.destination) {
+    if (!myCoords || !Number.isFinite(myCoords.lat) || !Number.isFinite(myCoords.lon)) return;
+    setDriverRouteGpsAnchor((prev) => {
+      if (!prev) return { lat: myCoords.lat, lon: myCoords.lon };
+      return haversineMeters(prev, myCoords) >= 100 ? { lat: myCoords.lat, lon: myCoords.lon } : prev;
+    });
+  }, [myCoords?.lat, myCoords?.lon]);
+
+  // Compute street-level road route geometry & ETA for the driver's active leg:
+  // - APPROVED (DITUGASKAN): Driver GPS -> Pickup point (so the driver sees the actual road path to pick up the passenger)
+  // - IN_PROGRESS: Driver GPS (or Pickup fallback) -> Destination point
+  useEffect(() => {
+    if (!user || user.role !== 'DRV' || !activeDriverDispatch || (!activeDriverDispatch.destination && !activeDriverDispatch.origin)) {
       setDriverRoute(null);
       setDriverOriginCoords(null);
       setDriverDestCoords(null);
+      setDriverActiveLeg(null);
       return;
     }
     let cancelled = false;
@@ -2467,7 +2482,6 @@ export function App() {
           : '';
       const gServer = await apiRequest(`/api/geocode/search?q=${encodeURIComponent(cleaned)}${nearQs}`).catch(() => null);
       if (Array.isArray(gServer?.results) && gServer.results.length > 0) {
-        // Trust server's top relevance-ranked match (never override exact name match like ShinHeung I Lippo with a closer unrelated branch)
         return { lat: Number(gServer.results[0].lat), lon: Number(gServer.results[0].lon) };
       }
       const locParam =
@@ -2499,16 +2513,25 @@ export function App() {
     };
 
     const run = async () => {
-      const gpsBias = myCoords && Number.isFinite(myCoords.lat) && Number.isFinite(myCoords.lon) ? myCoords : null;
-      const canonicalDest = resolveCanonicalCorporatePoiCoords(drvDestStr);
+      const gpsBias =
+        driverRouteGpsAnchor && Number.isFinite(driverRouteGpsAnchor.lat) && Number.isFinite(driverRouteGpsAnchor.lon)
+          ? driverRouteGpsAnchor
+          : myCoords && Number.isFinite(myCoords.lat) && Number.isFinite(myCoords.lon)
+          ? { lat: myCoords.lat, lon: myCoords.lon }
+          : null;
+
+      const canonicalDest = drvDestStr ? resolveCanonicalCorporatePoiCoords(drvDestStr) : null;
       const dHit = canonicalDest
         ? { lat: canonicalDest.lat, lon: canonicalDest.lon }
         : hasSavedDest
         ? { lat: savedDestLat, lon: savedDestLon }
-        : await quickGeocode(drvDestStr, gpsBias);
+        : drvDestStr
+        ? await quickGeocode(drvDestStr, gpsBias)
+        : null;
       if (cancelled) return;
+
       const origBias = gpsBias || dHit;
-      const canonicalOrig = resolveCanonicalCorporatePoiCoords(drvOriginStr);
+      const canonicalOrig = drvOriginStr ? resolveCanonicalCorporatePoiCoords(drvOriginStr) : null;
       const oHit = canonicalOrig
         ? { lat: canonicalOrig.lat, lon: canonicalOrig.lon }
         : hasSavedOrig
@@ -2517,82 +2540,39 @@ export function App() {
         ? await quickGeocode(drvOriginStr, origBias)
         : null;
       if (cancelled) return;
-      const effO = oHit || (gpsBias ? { lat: gpsBias.lat, lon: gpsBias.lon } : { lat: -6.22728, lon: 106.80816 });
-      const effD = dHit || { lat: effO.lat - 0.018, lon: effO.lon + 0.022 };
+
       setDriverOriginCoords(oHit || (gpsBias ? { lat: gpsBias.lat, lon: gpsBias.lon } : null));
       setDriverDestCoords(dHit);
 
-      if (!dHit) {
+      const activeLeg = computeDriverActiveLeg({
+        tripInProgress: driverTripInProgress,
+        driverGps: gpsBias,
+        pickupCoords: oHit,
+        destCoords: dHit,
+        pickupLabel: drvOriginStr,
+        destLabel: drvDestStr,
+      });
+
+      setDriverActiveLeg(activeLeg);
+
+      if (!activeLeg) {
         setDriverRoute(null);
         return;
       }
 
-      const fetchDirectDriverOsrm = async (dUrl: string) => {
-        const ctrl = new AbortController();
-        const timer = window.setTimeout(() => ctrl.abort(), 7000);
-        try {
-          const dr = await fetch(dUrl, { signal: ctrl.signal });
-          if (!dr.ok) throw new Error(`HTTP ${dr.status}`);
-          const dd = await dr.json();
-          const rt = dd?.routes?.[0];
-          if (!rt || typeof rt.distance !== 'number' || typeof rt.duration !== 'number') {
-            throw new Error('No OSRM route');
-          }
-          const geom = Array.isArray(rt.geometry?.coordinates)
-            ? rt.geometry.coordinates
-                .filter((pt: any) => Array.isArray(pt) && pt.length >= 2)
-                .map((pt: any) => [Number(pt[1]), Number(pt[0])] as [number, number])
-            : [];
-          if (geom.length < 2) throw new Error('Empty OSRM geometry');
-          const dKm = Math.max(0.2, Number((rt.distance / 1000).toFixed(1)));
-          const dMin = Math.max(2, Math.round((rt.duration * 1.2) / 60));
-          const etaDate = new Date(Date.now() + dMin * 60_000);
-          return {
-            distanceKm: dKm,
-            durationMin: dMin,
-            etaIso: etaDate.toISOString(),
-            etaText: etaDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-            geometry: geom,
-            source: 'browser-osrm',
-          };
-        } finally {
-          window.clearTimeout(timer);
-        }
-      };
-
-      const fetchServerDriverRoute = async () => {
-        const r = await apiRequest(
-          `/api/route?originLat=${encodeURIComponent(effO.lat)}&originLon=${encodeURIComponent(effO.lon)}&destLat=${encodeURIComponent(effD.lat)}&destLon=${encodeURIComponent(effD.lon)}`
-        );
-        if (!r || r.source === 'fallback' || !Array.isArray(r.geometry) || r.geometry.length < 2) {
-          throw new Error('Server route fell back');
-        }
-        return r;
-      };
-
-      let routeRes: any = null;
-      try {
-        routeRes = await Promise.any([
-          fetchServerDriverRoute(),
-          fetchDirectDriverOsrm(`https://router.project-osrm.org/route/v1/driving/${effO.lon},${effO.lat};${effD.lon},${effD.lat}?overview=full&geometries=geojson`),
-          fetchDirectDriverOsrm(`https://routing.openstreetmap.de/routed-car/route/v1/driving/${effO.lon},${effO.lat};${effD.lon},${effD.lat}?overview=full&geometries=geojson`),
-        ]);
-      } catch {
-        routeRes = null;
-      }
-
+      const routeRes = await fetchBestRoadRoute(activeLeg.from, activeLeg.to, apiRequest);
       if (cancelled) return;
-      if (routeRes && routeRes.distanceKm > 0) {
-        const etaDate = routeRes.etaIso ? new Date(routeRes.etaIso) : new Date(Date.now() + Number(routeRes.durationMin || 10) * 60_000);
+
+      if (routeRes && routeRes.distanceKm > 0 && Array.isArray(routeRes.geometry) && routeRes.geometry.length >= 2) {
         setDriverRoute({
-          distanceKm: Number(routeRes.distanceKm || 0),
-          durationMin: Number(routeRes.durationMin || 0),
+          distanceKm: routeRes.distanceKm,
+          durationMin: routeRes.durationMin,
           etaIso: routeRes.etaIso,
-          etaText: etaDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          geometry: Array.isArray(routeRes.geometry) ? routeRes.geometry : undefined,
+          etaText: routeRes.etaText,
+          geometry: routeRes.geometry,
         });
       } else {
-        const est = estimateRouteMetrics(drvOriginStr || 'Pickup', drvDestStr, effO, effD);
+        const est = estimateRouteMetrics('Driver', activeLeg.targetLabel || 'Target', activeLeg.from, activeLeg.to);
         const etaDate = new Date(Date.now() + est.durationMin * 60_000);
         setDriverRoute({
           distanceKm: est.distanceKm,
@@ -2600,9 +2580,9 @@ export function App() {
           etaIso: etaDate.toISOString(),
           etaText: etaDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
           geometry: [
-            [effO.lat, effO.lon],
-            [(effO.lat + effD.lat) / 2, (effO.lon + effD.lon) / 2],
-            [effD.lat, effD.lon],
+            [activeLeg.from.lat, activeLeg.from.lon],
+            [(activeLeg.from.lat + activeLeg.to.lat) / 2, (activeLeg.from.lon + activeLeg.to.lon) / 2],
+            [activeLeg.to.lat, activeLeg.to.lon],
           ],
         });
       }
@@ -2622,7 +2602,9 @@ export function App() {
     activeDriverDispatch?.origin_lon,
     activeDriverDispatch?.dest_lat,
     activeDriverDispatch?.dest_lon,
-    Boolean(myCoords),
+    driverTripInProgress,
+    driverRouteGpsAnchor?.lat,
+    driverRouteGpsAnchor?.lon,
   ]);
 
   // Handlers: Login, Registration & Sign Out
@@ -5112,7 +5094,10 @@ export function App() {
     distanceKm: number;
     durationMin: number;
     etaText: string;
+    geometry?: Array<[number, number]>;
+    source?: string;
   } | null>(null);
+  const lastApproachRouteAnchorRef = useRef<{ tripId: number; driverLat: number; driverLon: number; pickupLat: number; pickupLon: number } | null>(null);
 
   const canShowAssignedDriverLive = useMemo(() => {
     if (!focusedTrip) return false;
@@ -5194,47 +5179,77 @@ export function App() {
     return null;
   }, [focusedTrip, canShowAssignedDriverLive, fleetPositions, userPins]);
 
-  // Compute live ETA & distance from assigned driver's position to user's pickup position
+  // Compute live street-level road route, ETA & distance from assigned driver's position to user's pickup position
   useEffect(() => {
-    if (!canShowAssignedDriverLive || !activeTripDriverCoords) {
+    if (!canShowAssignedDriverLive || !activeTripDriverCoords || focusedTrip?.status === 'IN_PROGRESS') {
+      lastApproachRouteAnchorRef.current = null;
       setDriverToPickupEta(null);
       return;
     }
-    const pickupPoint =
-      originCoords && Number.isFinite(originCoords.lat) && Number.isFinite(originCoords.lon)
-        ? originCoords
-        : myCoords && Number.isFinite(myCoords.lat) && Number.isFinite(myCoords.lon)
-        ? { lat: myCoords.lat, lon: myCoords.lon }
-        : { lat: -6.22728, lon: 106.80816 };
+
+    const canonicalPickup = focusedTrip?.origin ? resolveCanonicalCorporatePoiCoords(String(focusedTrip.origin)) : null;
+    const savedTripOrigLat = Number(focusedTrip?.origin_lat);
+    const savedTripOrigLon = Number(focusedTrip?.origin_lon);
+    const hasSavedTripOrig =
+      focusedTrip?.origin_lat != null &&
+      focusedTrip?.origin_lon != null &&
+      Number.isFinite(savedTripOrigLat) &&
+      Number.isFinite(savedTripOrigLon);
+
+    const pickupPoint = canonicalPickup
+      ? { lat: canonicalPickup.lat, lon: canonicalPickup.lon }
+      : hasSavedTripOrig
+      ? { lat: savedTripOrigLat, lon: savedTripOrigLon }
+      : originCoords && Number.isFinite(originCoords.lat) && Number.isFinite(originCoords.lon)
+      ? originCoords
+      : myCoords && Number.isFinite(myCoords.lat) && Number.isFinite(myCoords.lon)
+      ? { lat: myCoords.lat, lon: myCoords.lon }
+      : { lat: -6.22728, lon: 106.80816 };
+
+    // Avoid redundant OSRM calls when driver moved < 60m for the same trip & pickup point
+    const prevAnchor = lastApproachRouteAnchorRef.current;
+    const curTripId = Number(focusedTrip?.id || 0);
+    if (
+      prevAnchor &&
+      prevAnchor.tripId === curTripId &&
+      haversineMeters({ lat: prevAnchor.driverLat, lon: prevAnchor.driverLon }, activeTripDriverCoords) < 60 &&
+      haversineMeters({ lat: prevAnchor.pickupLat, lon: prevAnchor.pickupLon }, pickupPoint) < 30
+    ) {
+      return;
+    }
 
     const est = estimateRouteMetrics('Driver', 'Pickup', activeTripDriverCoords, pickupPoint);
     const estEta = new Date(Date.now() + est.durationMin * 60_000).toLocaleTimeString([], {
       hour: '2-digit',
       minute: '2-digit',
     });
-    setDriverToPickupEta({
-      distanceKm: est.distanceKm,
-      durationMin: est.durationMin,
-      etaText: estEta,
-    });
+    // Preserve any previously fetched street-level geometry while refreshing so the map path never flashes or jumps
+    setDriverToPickupEta((prev) => ({
+      distanceKm: prev?.distanceKm ?? est.distanceKm,
+      durationMin: prev?.durationMin ?? est.durationMin,
+      etaText: prev?.etaText ?? estEta,
+      geometry: prev?.geometry,
+      source: prev?.source,
+    }));
 
     let cancelled = false;
-    apiRequest(
-      `/api/route?originLat=${encodeURIComponent(activeTripDriverCoords.lat)}&originLon=${encodeURIComponent(
-        activeTripDriverCoords.lon
-      )}&destLat=${encodeURIComponent(pickupPoint.lat)}&destLon=${encodeURIComponent(pickupPoint.lon)}`
-    )
+    fetchBestRoadRoute(activeTripDriverCoords, pickupPoint, apiRequest)
       .then((res) => {
-        if (!cancelled && res && Number(res.distanceKm) > 0 && Number(res.durationMin) > 0) {
-          const dMin = Math.max(1, Math.round(Number(res.durationMin)));
-          const etaText = new Date(Date.now() + dMin * 60_000).toLocaleTimeString([], {
-            hour: '2-digit',
-            minute: '2-digit',
-          });
+        if (cancelled) return;
+        if (res && res.distanceKm > 0 && Array.isArray(res.geometry) && res.geometry.length >= 2) {
+          lastApproachRouteAnchorRef.current = {
+            tripId: curTripId,
+            driverLat: activeTripDriverCoords.lat,
+            driverLon: activeTripDriverCoords.lon,
+            pickupLat: pickupPoint.lat,
+            pickupLon: pickupPoint.lon,
+          };
           setDriverToPickupEta({
-            distanceKm: Number(Number(res.distanceKm).toFixed(1)),
-            durationMin: dMin,
-            etaText,
+            distanceKm: res.distanceKm,
+            durationMin: res.durationMin,
+            etaText: res.etaText,
+            geometry: res.geometry,
+            source: res.source,
           });
         }
       })
@@ -5245,6 +5260,11 @@ export function App() {
     };
   }, [
     canShowAssignedDriverLive,
+    focusedTrip?.id,
+    focusedTrip?.status,
+    focusedTrip?.origin,
+    focusedTrip?.origin_lat,
+    focusedTrip?.origin_lon,
     activeTripDriverCoords?.lat,
     activeTripDriverCoords?.lon,
     originCoords?.lat,
@@ -26034,6 +26054,7 @@ export function App() {
                   driverOnline={isDriverOnline}
                   driverAvatarUrl={user?.photo_url || getDriverAvatarDataUri(user?.nickname || 'Driver')}
                   driverTripInProgress={isDriverDispatchMap && driverTripInProgress}
+                  driverRoutePhase={isDriverDispatchMap && driverActiveLeg ? driverActiveLeg.phase : 'TRIP'}
                   followDriver={isDriverDispatchMap && (driverTripInProgress || isDriverOnline)}
                   onOpenNavigationApps={
                     isDriverDispatchMap && activeDriverDispatch && !driverDispatchDrawerOpen
@@ -26050,7 +26071,7 @@ export function App() {
                               activeDriverDispatch.dest_lat != null && activeDriverDispatch.dest_lon != null
                                 ? { lat: Number(activeDriverDispatch.dest_lat), lon: Number(activeDriverDispatch.dest_lon) }
                                 : driverDestCoords,
-                            targetMode: 'DESTINATION',
+                            targetMode: driverActiveLeg?.targetMode || (driverTripInProgress ? 'DESTINATION' : 'PICKUP'),
                           })
                       : undefined
                   }
@@ -26064,10 +26085,28 @@ export function App() {
                     const myVeh = myProf ? vehicles.find((v) => v.default_driver_id === myProf.id) : null;
                     return myVeh?.energy_type || focusedTrip?.energy_type || 'Gasoline';
                   })()}
-                  origin={isDriverDispatchMap && activeDriverDispatch ? activeDriverDispatch.origin || '' : mapOrigin}
-                  destination={isDriverDispatchMap && activeDriverDispatch ? activeDriverDispatch.destination || '' : mapDest}
-                  originCoords={isDriverDispatchMap && activeDriverDispatch ? driverOriginCoords : originCoords}
-                  destCoords={isDriverDispatchMap && activeDriverDispatch ? driverDestCoords : destCoords}
+                  origin={
+                    isDriverDispatchMap && activeDriverDispatch
+                      ? driverActiveLeg?.phase === 'PICKUP'
+                        ? 'Driver Location'
+                        : activeDriverDispatch.origin || ''
+                      : mapOrigin
+                  }
+                  destination={
+                    isDriverDispatchMap && activeDriverDispatch
+                      ? driverActiveLeg?.targetLabel || activeDriverDispatch.destination || activeDriverDispatch.origin || ''
+                      : mapDest
+                  }
+                  originCoords={
+                    isDriverDispatchMap && activeDriverDispatch
+                      ? driverActiveLeg?.from || driverOriginCoords
+                      : originCoords
+                  }
+                  destCoords={
+                    isDriverDispatchMap && activeDriverDispatch
+                      ? driverActiveLeg?.to || driverDestCoords
+                      : destCoords
+                  }
                   myCoords={myCoords}
                   locateTrigger={mapLocateTrigger}
                   userPins={[]}
@@ -26075,7 +26114,11 @@ export function App() {
                   currentUserId={user.id}
                   onLocateMe={() => detectAndReportUserLocation(false, undefined, true)}
                   locatingUser={locatingUser}
-                  showRoute={isDriverDispatchMap ? Boolean(activeDriverDispatch?.destination && driverDestCoords) : showRouteOnMap}
+                  showRoute={
+                    isDriverDispatchMap
+                      ? Boolean(activeDriverDispatch && (driverActiveLeg?.to || driverDestCoords || driverOriginCoords))
+                      : showRouteOnMap
+                  }
                   routeGeometry={isDriverDispatchMap && activeDriverDispatch ? driverRoute?.geometry || null : calculatedRoute?.geometry || null}
                   routeMetrics={isDriverDispatchMap && activeDriverDispatch ? driverRoute : calculatedRoute}
                   pinMode={navSection === 'HOME' && bookingStep === 'ROUTE' && routeTab === 'PIN'}
@@ -26093,6 +26136,12 @@ export function App() {
                   driverName={focusedTrip?.assigned_driver_name}
                   driverCoords={canShowAssignedDriverLive ? activeTripDriverCoords : null}
                   driverToPickupEta={canShowAssignedDriverLive ? driverToPickupEta : null}
+                  driverToPickupGeometry={
+                    canShowAssignedDriverLive && focusedTrip?.status !== 'IN_PROGRESS'
+                      ? driverToPickupEta?.geometry || null
+                      : null
+                  }
+                  passengerTripInProgress={focusedTrip?.status === 'IN_PROGRESS'}
                   activeVehicleModel={focusedTrip?.model || 'Stargazer'}
                   showBackButton={inActiveBookingFlow && !isDriverOnly}
                   onBack={handleMapBack}

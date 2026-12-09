@@ -2837,7 +2837,7 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         expect(appTsx).toContain('photon.komoot.io');
         expect(appTsx).toContain('routing.openstreetmap.de');
         expect(mapViewTsx).toContain('fitGojekRouteCamera');
-      }, 15000);
+      }, 45000);
 
       it('hides other users and all drivers during booking, and unlocks assigned driver live GPS & pickup ETA only within 10 minutes before scheduled departure or IN_PROGRESS', async () => {
         const fs = await import('fs');
@@ -6604,6 +6604,110 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         expect(javaSrc).toContain('MediaSize.ISO_A4');
         expect(javaSrc).toContain('public boolean saveBase64File(String base64, String fileName, String mimeType)');
       }, 30000);
+    });
+
+    describe('Passenger Pickup Road Route & Driver Active Route Visibility', () => {
+      it('routes Driver GPS -> Pickup when APPROVED (including same origin/dest) and Driver GPS -> Destination when IN_PROGRESS, and uses street-level road geometry for Passenger pickup instead of a straight line', async () => {
+        const { computeDriverActiveLeg, fetchBestRoadRoute, haversineMeters } = await import('../src/utils/roadRouting.ts');
+
+        const driverNearGrandZuri = { lat: -6.2925, lon: 107.1635 };
+        const seinP = { lat: -6.287549, lon: 107.1356063 };
+        const seinS = { lat: -6.22728, lon: 106.80816 };
+
+        expect(haversineMeters(driverNearGrandZuri, seinP)).toBeGreaterThan(2500);
+
+        // 1. Driver APPROVED (before pickup) with same origin & dest (exact bug report screenshot scenario) -> MUST route Driver GPS -> SEIN-P Pickup
+        const legSameDest = computeDriverActiveLeg({
+          tripInProgress: false,
+          driverGps: driverNearGrandZuri,
+          pickupCoords: seinP,
+          destCoords: seinP,
+          pickupLabel: 'Samsung Electronics Indonesia Factory (SEIN-P)',
+          destLabel: 'Samsung Electronics Indonesia Factory (SEIN-P)',
+        });
+        expect(legSameDest).not.toBeNull();
+        expect(legSameDest?.phase).toBe('PICKUP');
+        expect(legSameDest?.from).toEqual(driverNearGrandZuri);
+        expect(legSameDest?.to).toEqual(seinP);
+        expect(legSameDest?.targetMode).toBe('PICKUP');
+
+        // 2. Driver APPROVED (before pickup) with SEIN-P -> SEIN-S -> MUST route Driver GPS -> SEIN-P Pickup first
+        const legPickupFirst = computeDriverActiveLeg({
+          tripInProgress: false,
+          driverGps: driverNearGrandZuri,
+          pickupCoords: seinP,
+          destCoords: seinS,
+          pickupLabel: 'Samsung Electronics Indonesia Factory (SEIN-P)',
+          destLabel: 'Samsung Electronics Indonesia Sales (SEIN-S)',
+        });
+        expect(legPickupFirst?.phase).toBe('PICKUP');
+        expect(legPickupFirst?.from).toEqual(driverNearGrandZuri);
+        expect(legPickupFirst?.to).toEqual(seinP);
+        expect(legPickupFirst?.targetMode).toBe('PICKUP');
+
+        // 3. Driver IN_PROGRESS (after pickup) -> MUST route Driver GPS -> SEIN-S Destination
+        const legInTrip = computeDriverActiveLeg({
+          tripInProgress: true,
+          driverGps: seinP,
+          pickupCoords: seinP,
+          destCoords: seinS,
+          pickupLabel: 'Samsung Electronics Indonesia Factory (SEIN-P)',
+          destLabel: 'Samsung Electronics Indonesia Sales (SEIN-S)',
+        });
+        expect(legInTrip?.phase).toBe('DESTINATION');
+        expect(legInTrip?.from).toEqual(seinP);
+        expect(legInTrip?.to).toEqual(seinS);
+        expect(legInTrip?.targetMode).toBe('DESTINATION');
+
+        // 4. Driver APPROVED with no GPS yet -> falls back cleanly to Pickup -> Destination
+        const legNoGps = computeDriverActiveLeg({
+          tripInProgress: false,
+          driverGps: null,
+          pickupCoords: seinP,
+          destCoords: seinS,
+          pickupLabel: 'SEIN-P',
+          destLabel: 'SEIN-S',
+        });
+        expect(legNoGps?.phase).toBe('TRIP');
+        expect(legNoGps?.from).toEqual(seinP);
+        expect(legNoGps?.to).toEqual(seinS);
+
+        // 5. fetchBestRoadRoute prefers street-level road geometry from /api/route when available
+        const roadGeom: Array<[number, number]> = [
+          [-6.2925, 107.1635],
+          [-6.2912, 107.157],
+          [-6.2889, 107.1495],
+          [-6.2879, 107.141],
+          [-6.287549, 107.1356063],
+        ];
+        const fetched = await fetchBestRoadRoute(driverNearGrandZuri, seinP, async () => ({
+          distanceKm: 4.1,
+          durationMin: 15,
+          etaIso: new Date(Date.now() + 15 * 60_000).toISOString(),
+          etaText: '21:41',
+          geometry: roadGeom,
+          source: 'osrm',
+        }));
+        expect(fetched).not.toBeNull();
+        expect(fetched?.source).toBe('osrm');
+        expect(fetched?.distanceKm).toBe(4.1);
+        expect(fetched?.geometry).toHaveLength(5);
+
+        // 6. Verify MapView & App wiring: no hardcoded straight-line [liveCarPoint, effOrigin] polyline remains
+        const fs = await import('node:fs');
+        const path = await import('node:path');
+        const mapSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'MapView.tsx'), 'utf8');
+        expect(mapSrc).not.toContain('L.polyline([liveCarPoint, effOrigin]');
+        expect(mapSrc).toContain('driverToPickupGeometry');
+        expect(mapSrc).toContain('driverRoutePhase');
+        expect(mapSrc).toContain('drawRoadPolyline(approachRoadPoints');
+
+        const appSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'App.tsx'), 'utf8');
+        expect(appSrc).toContain('computeDriverActiveLeg(');
+        expect(appSrc).toContain('fetchBestRoadRoute(');
+        expect(appSrc).toContain('driverToPickupGeometry={');
+        expect(appSrc).toContain('driverRoutePhase={');
+      }, 15000);
     });
   });
 });

@@ -244,6 +244,8 @@ interface MapViewProps {
   driverName?: string;
   driverCoords?: { lat: number; lon: number } | null;
   driverToPickupEta?: { distanceKm: number; durationMin: number; etaText: string } | null;
+  driverToPickupGeometry?: Array<[number, number]> | null;
+  passengerTripInProgress?: boolean;
   activeVehicleModel?: string;
   showBackButton?: boolean;
   onBack?: () => void;
@@ -257,6 +259,7 @@ interface MapViewProps {
   driverVehicleEnergyType?: string;
   driverAvatarUrl?: string | null;
   driverTripInProgress?: boolean;
+  driverRoutePhase?: 'PICKUP' | 'DESTINATION' | 'TRIP';
   followDriver?: boolean;
   onOpenNavigationApps?: () => void;
   isExpanded?: boolean;
@@ -286,6 +289,8 @@ export const MapView: React.FC<MapViewProps> = ({
   driverName,
   driverCoords,
   driverToPickupEta = null,
+  driverToPickupGeometry = null,
+  passengerTripInProgress = false,
   activeVehicleModel,
   showBackButton = false,
   onBack,
@@ -299,6 +304,7 @@ export const MapView: React.FC<MapViewProps> = ({
   driverVehicleEnergyType,
   driverAvatarUrl = null,
   driverTripInProgress = false,
+  driverRoutePhase = 'TRIP',
   followDriver = false,
   onOpenNavigationApps,
   isExpanded = false,
@@ -625,7 +631,7 @@ export const MapView: React.FC<MapViewProps> = ({
 
     if (!myCoords || !Number.isFinite(myCoords.lat) || !Number.isFinite(myCoords.lon)) return;
     const isFleetOverview = Boolean(fleetPositions && fleetPositions.length > 0 && !driverMapMode && !showRoute);
-    if (!hasCenteredOnMyCoordsRef.current && !isFleetOverview) {
+    if (!hasCenteredOnMyCoordsRef.current && !isFleetOverview && !(driverMapMode && showRoute)) {
       hasCenteredOnMyCoordsRef.current = true;
       map.setView([myCoords.lat, myCoords.lon], driverMapMode ? 15 : 15, { animate: true });
       return;
@@ -1153,7 +1159,49 @@ export const MapView: React.FC<MapViewProps> = ({
 
     group.clearLayers();
 
-    if (showRoute || (!driverMapMode && Boolean(origin && origin.trim()))) {
+    // Helper to draw a crisp Gojek / Samsung Blue road-following polyline (white halo + solid blue + directional flow accent)
+    const drawRoadPolyline = (points: L.LatLngExpression[], weightMain = 5.5) => {
+      if (points.length < 2) return;
+      L.polyline(points, {
+        color: '#ffffff',
+        weight: weightMain + 4.5,
+        opacity: 0.96,
+        lineCap: 'round',
+        lineJoin: 'round',
+        pane: 'overlayPane',
+      }).addTo(group);
+
+      L.polyline(points, {
+        color: '#0072de',
+        weight: weightMain,
+        opacity: 1,
+        lineCap: 'round',
+        lineJoin: 'round',
+        pane: 'overlayPane',
+      }).addTo(group);
+
+      L.polyline(points, {
+        color: '#93c5fd',
+        weight: Math.max(2, weightMain * 0.44),
+        opacity: 0.9,
+        dashArray: '8, 12',
+        lineCap: 'round',
+        lineJoin: 'round',
+        pane: 'overlayPane',
+      }).addTo(group);
+    };
+
+    const sanitizePoints = (pts: Array<[number, number]> | null | undefined): Array<[number, number]> =>
+      Array.isArray(pts)
+        ? pts.filter((p) => Array.isArray(p) && p.length >= 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]))
+        : [];
+
+    const approachRoadPoints = !passengerTripInProgress ? sanitizePoints(driverToPickupGeometry) : [];
+
+    // In Driver live PICKUP / DESTINATION mode, effOrigin is the driver's own live car marker,
+    // so avoid stacking an extra "Pickup" pin on top of the driver's own vehicle.
+    const driverStartsAtOwnCar = driverMapMode && (driverRoutePhase === 'PICKUP' || driverRoutePhase === 'DESTINATION');
+    if (!driverStartsAtOwnCar && (showRoute || (!driverMapMode && Boolean(origin && origin.trim())))) {
       const shortOrig = (origin || 'Pickup').split(',')[0].slice(0, 22);
       const pickupIcon = L.divIcon({
         className: 'gf-leaflet-marker',
@@ -1174,185 +1222,18 @@ export const MapView: React.FC<MapViewProps> = ({
       L.marker(effOrigin, { icon: pickupIcon, zIndexOffset: 500 }).addTo(group);
     }
 
-    if (showRoute && effDest && !pinMode) {
-      const shortDest = (destination || 'Destination').split(',')[0].slice(0, 24);
-      const destIcon = L.divIcon({
-        className: 'gf-leaflet-marker',
-        html: `
-          <div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-50%);">
-            <div style="background:#0a0a0a;color:#ffffff;padding:5px 12px;border-radius:9999px;font-size:11px;font-weight:800;white-space:nowrap;box-shadow:0 4px 14px rgba(0,0,0,0.34);margin-bottom:5px;border:1.5px solid #ffffff;display:flex;align-items:center;gap:5px;">
-              <span>${escapeHtml(shortDest)}</span>
-              ${metrics.etaText ? `<span style="color:#93c5fd;">• ${metrics.durationMin} min (${metrics.distanceKm} km)</span>` : ''}
-            </div>
-            <div style="position:relative;width:24px;height:24px;display:flex;align-items:center;justify-content:center;">
-              <div style="position:absolute;inset:-7px;border-radius:9999px;background:rgba(0,114,222,0.25);"></div>
-              <div style="width:22px;height:22px;border-radius:9999px;background:#0a0a0a;outline:3px solid #ffffff;box-shadow:0 3px 10px rgba(0,0,0,0.38);display:flex;align-items:center;justify-content:center;position:relative;z-index:2;">
-                <span style="width:7px;height:7px;border-radius:9999px;background:#ffffff;display:block;"></span>
-              </div>
-            </div>
-          </div>
-        `,
-        iconSize: [0, 0],
-        iconAnchor: [0, 0],
-      });
-      L.marker(effDest, { icon: destIcon, zIndexOffset: 600 }).addTo(group);
-
-      const hasFullGeometry = Array.isArray(routeGeometry) && routeGeometry.length >= 2;
-      const ctrlLat = (effOrigin[0] + effDest[0]) / 2 + (effDest[1] - effOrigin[1]) * 0.1;
-      const ctrlLon = (effOrigin[1] + effDest[1]) / 2 - (effDest[0] - effOrigin[0]) * 0.1;
-      const fallbackCurve: Array<[number, number]> = [];
-      if (!hasFullGeometry) {
-        for (let i = 0; i <= 20; i++) {
-          const t = i / 20;
-          const omt = 1 - t;
-          fallbackCurve.push([
-            omt * omt * effOrigin[0] + 2 * omt * t * ctrlLat + t * t * effDest[0],
-            omt * omt * effOrigin[1] + 2 * omt * t * ctrlLon + t * t * effDest[1],
-          ]);
-        }
-      }
-      const rawPoints: Array<[number, number]> = hasFullGeometry
-        ? (routeGeometry as Array<[number, number]>)
-        : fallbackCurve;
-
-      const latlngs: L.LatLngExpression[] = rawPoints.filter(
-        (p) => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1])
-      ) as L.LatLngExpression[];
-
-      if (latlngs.length >= 2) {
-        // Gojek-style Route Outer White Glow Halo (high contrast on all tile providers)
-        L.polyline(latlngs, {
-          color: '#ffffff',
-          weight: 10,
-          opacity: 0.96,
-          lineCap: 'round',
-          lineJoin: 'round',
-          pane: 'overlayPane',
-        }).addTo(group);
-
-        // Signature Samsung Blue Route Line
-        L.polyline(latlngs, {
-          color: '#0072de',
-          weight: 5.5,
-          opacity: 1,
-          lineCap: 'round',
-          lineJoin: 'round',
-          pane: 'overlayPane',
-        }).addTo(group);
-
-        // Directional flow dashed accent overlay
-        L.polyline(latlngs, {
-          color: '#93c5fd',
-          weight: 2.5,
-          opacity: 0.9,
-          dashArray: '8, 12',
-          lineCap: 'round',
-          lineJoin: 'round',
-          pane: 'overlayPane',
-        }).addTo(group);
-      }
-
-      const hasRealDriverCoords = Boolean(
-        driverActive && driverCoords && Number.isFinite(driverCoords.lat) && Number.isFinite(driverCoords.lon)
-      );
-      const liveCarPoint: [number, number] | null = hasRealDriverCoords
-        ? [driverCoords!.lat, driverCoords!.lon]
-        : null;
-
-      if (liveCarPoint) {
-        // Subtle dashed approach line from assigned driver's live location to passenger pickup
-        L.polyline([liveCarPoint, effOrigin], {
-          color: '#258cfb',
-          weight: 3.5,
-          opacity: 0.85,
-          dashArray: '6, 8',
-          lineCap: 'round',
-          pane: 'overlayPane',
-        }).addTo(group);
-
-        const activeHeading = computeLiveHeading(
-          'assigned-driver-route',
-          liveCarPoint[0],
-          liveCarPoint[1],
-          routeGeometry && routeGeometry.length >= 2 ? routeGeometry : [effOrigin, effDest],
-          effOrigin
-        );
-        const activeTopDownHtml = getTopDownMapCarSvg(activeVehicleModel, undefined, activeHeading);
-        const etaSuffix = driverToPickupEta
-          ? `~${driverToPickupEta.durationMin} min (${driverToPickupEta.distanceKm} km) to pickup`
-          : 'On the way';
-        const drvIcon = L.divIcon({
-          className: 'gf-leaflet-marker',
-          html: `
-            <div class="gf-assigned-driver-marker" style="position:relative;display:flex;align-items:center;justify-content:center;transform:translate(-50%,-50%);cursor:pointer;">
-              <div style="position:absolute;bottom:100%;left:50%;transform:translateX(-50%);margin-bottom:5px;background:#0f172a;color:#ffffff;padding:2.5px 9px;border-radius:9999px;font-size:10px;font-weight:800;white-space:nowrap;box-shadow:0 3px 10px rgba(0,0,0,0.34);display:flex;align-items:center;gap:5px;border:1.5px solid #258cfb;">
-                <span style="display:inline-block;width:6px;height:6px;border-radius:50%;background:#258cfb;animation:pulse 1.5s infinite;"></span>
-                <span>${escapeHtml(driverName || 'Driver')}</span>
-                <span style="color:#93c5fd;">• ${escapeHtml(etaSuffix)}</span>
-              </div>
-              ${activeTopDownHtml}
-            </div>
-          `,
-          iconSize: [0, 0],
-          iconAnchor: [0, 0],
-        });
-        L.marker(liveCarPoint, { icon: drvIcon, zIndexOffset: 700 }).addTo(group);
-      }
-
-      const fitGojekRouteCamera = (animate: boolean) => {
-        if (!mapInstanceRef.current || !mapContainerRef.current) return;
-        const m = mapInstanceRef.current;
-        m.invalidateSize({ pan: false });
-        const boundPoints: L.LatLngExpression[] = [effOrigin, effDest, ...latlngs];
-        if (liveCarPoint) boundPoints.push(liveCarPoint);
-        const bounds = L.latLngBounds(boundPoints);
-        if (!bounds.isValid()) return;
-        const containerW = mapContainerRef.current.clientWidth || window.innerWidth || 390;
-        if (containerW < 768) {
-          // On mobile, frame route cleanly inside the visible map area (leaving room for Driver topbar, right FABs, and bottom route card)
-          m.fitBounds(bounds, {
-            paddingTopLeft: driverMapMode ? [32, 84] : [28, 52],
-            paddingBottomRight: driverMapMode ? [74, 140] : [28, 34],
-            maxZoom: 16,
-            animate,
-            duration: 0.55,
-          });
-        } else {
-          m.fitBounds(bounds, {
-            padding: [72, 72],
-            maxZoom: 16,
-            animate,
-            duration: 0.65,
-          });
-        }
-      };
-
-      const routeFitKey = `${effOrigin[0].toFixed(3)},${effOrigin[1].toFixed(3)}|${effDest[0].toFixed(3)},${effDest[1].toFixed(3)}`;
-      if (routeFitKey !== lastFittedRouteKeyRef.current) {
-        lastFittedRouteKeyRef.current = routeFitKey;
-        fitGojekRouteCamera(true);
-      }
-      return;
-    } else if (driverActive && driverCoords && Number.isFinite(driverCoords.lat) && Number.isFinite(driverCoords.lon) && !pinMode) {
-      const liveCarPoint: [number, number] = [driverCoords.lat, driverCoords.lon];
-      L.polyline([liveCarPoint, effOrigin], {
-        color: '#258cfb',
-        weight: 3.5,
-        opacity: 0.85,
-        dashArray: '6, 8',
-        lineCap: 'round',
-        pane: 'overlayPane',
-      }).addTo(group);
-
-      const approachHeading = computeLiveHeading(
-        'assigned-driver-approach',
+    const renderAssignedDriverMarker = (liveCarPoint: [number, number], headingGeom: Array<[number, number]> | null, fallbackTarget: [number, number]) => {
+      const activeHeading = computeLiveHeading(
+        'assigned-driver-route',
         liveCarPoint[0],
         liveCarPoint[1],
-        null,
-        effOrigin
+        headingGeom && headingGeom.length >= 2 ? headingGeom : null,
+        fallbackTarget
       );
-      const activeTopDownHtml = getTopDownMapCarSvg(activeVehicleModel, undefined, approachHeading);
-      const etaSuffix = driverToPickupEta
+      const activeTopDownHtml = getTopDownMapCarSvg(activeVehicleModel, undefined, activeHeading);
+      const etaSuffix = passengerTripInProgress
+        ? 'In Trip'
+        : driverToPickupEta
         ? `~${driverToPickupEta.durationMin} min (${driverToPickupEta.distanceKm} km) to pickup`
         : 'On the way';
       const drvIcon = L.divIcon({
@@ -1371,11 +1252,146 @@ export const MapView: React.FC<MapViewProps> = ({
         iconAnchor: [0, 0],
       });
       L.marker(liveCarPoint, { icon: drvIcon, zIndexOffset: 700 }).addTo(group);
+    };
 
-      const approachKey = `approach|${effOrigin[0].toFixed(4)},${effOrigin[1].toFixed(4)}`;
+    if (showRoute && effDest && !pinMode) {
+      const isDriverPickupTarget = driverMapMode && driverRoutePhase === 'PICKUP';
+      const shortDest = (destination || (isDriverPickupTarget ? 'Pickup' : 'Destination')).split(',')[0].slice(0, 24);
+      const destIcon = L.divIcon({
+        className: 'gf-leaflet-marker',
+        html: isDriverPickupTarget
+          ? `
+          <div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-50%);">
+            <div style="background:#0072de;color:#ffffff;padding:5px 12px;border-radius:9999px;font-size:11px;font-weight:800;white-space:nowrap;box-shadow:0 4px 14px rgba(0,114,222,0.42);margin-bottom:5px;border:1.5px solid #ffffff;display:flex;align-items:center;gap:5px;">
+              <span>Pickup • ${escapeHtml(shortDest)}</span>
+              ${metrics.etaText ? `<span style="color:#dbeafe;">• ${metrics.durationMin} min (${metrics.distanceKm} km)</span>` : ''}
+            </div>
+            <div style="position:relative;width:24px;height:24px;display:flex;align-items:center;justify-content:center;">
+              <div style="position:absolute;inset:-7px;border-radius:9999px;background:rgba(0,114,222,0.28);"></div>
+              <div style="width:24px;height:24px;border-radius:9999px;background:#0072de;color:#ffffff;outline:3px solid #ffffff;box-shadow:0 3px 10px rgba(0,114,222,0.45);display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:900;line-height:1;position:relative;z-index:2;">
+                ↑
+              </div>
+            </div>
+          </div>
+        `
+          : `
+          <div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-50%);">
+            <div style="background:#0a0a0a;color:#ffffff;padding:5px 12px;border-radius:9999px;font-size:11px;font-weight:800;white-space:nowrap;box-shadow:0 4px 14px rgba(0,0,0,0.34);margin-bottom:5px;border:1.5px solid #ffffff;display:flex;align-items:center;gap:5px;">
+              <span>${escapeHtml(shortDest)}</span>
+              ${metrics.etaText ? `<span style="color:#93c5fd;">• ${metrics.durationMin} min (${metrics.distanceKm} km)</span>` : ''}
+            </div>
+            <div style="position:relative;width:24px;height:24px;display:flex;align-items:center;justify-content:center;">
+              <div style="position:absolute;inset:-7px;border-radius:9999px;background:rgba(0,114,222,0.25);"></div>
+              <div style="width:22px;height:22px;border-radius:9999px;background:#0a0a0a;outline:3px solid #ffffff;box-shadow:0 3px 10px rgba(0,0,0,0.38);display:flex;align-items:center;justify-content:center;position:relative;z-index:2;">
+                <span style="width:7px;height:7px;border-radius:9999px;background:#ffffff;display:block;"></span>
+              </div>
+            </div>
+          </div>
+        `,
+        iconSize: [0, 0],
+        iconAnchor: [0, 0],
+      });
+      L.marker(effDest, { icon: destIcon, zIndexOffset: 600 }).addTo(group);
+
+      const cleanRoutePoints = sanitizePoints(routeGeometry);
+      const hasFullGeometry = cleanRoutePoints.length >= 2;
+      const ctrlLat = (effOrigin[0] + effDest[0]) / 2 + (effDest[1] - effOrigin[1]) * 0.1;
+      const ctrlLon = (effOrigin[1] + effDest[1]) / 2 - (effDest[0] - effOrigin[0]) * 0.1;
+      const fallbackCurve: Array<[number, number]> = [];
+      if (!hasFullGeometry) {
+        for (let i = 0; i <= 20; i++) {
+          const t = i / 20;
+          const omt = 1 - t;
+          fallbackCurve.push([
+            omt * omt * effOrigin[0] + 2 * omt * t * ctrlLat + t * t * effDest[0],
+            omt * omt * effOrigin[1] + 2 * omt * t * ctrlLon + t * t * effDest[1],
+          ]);
+        }
+      }
+      const rawPoints: Array<[number, number]> = hasFullGeometry ? cleanRoutePoints : fallbackCurve;
+      const latlngs: L.LatLngExpression[] = rawPoints as L.LatLngExpression[];
+
+      drawRoadPolyline(latlngs, 5.5);
+
+      const hasRealDriverCoords = Boolean(
+        driverActive && driverCoords && Number.isFinite(driverCoords.lat) && Number.isFinite(driverCoords.lon)
+      );
+      const liveCarPoint: [number, number] | null = hasRealDriverCoords
+        ? [driverCoords!.lat, driverCoords!.lon]
+        : null;
+
+      if (liveCarPoint) {
+        // Draw street-level road path from assigned driver's live location to passenger pickup (no straight-line jumps!)
+        if (!passengerTripInProgress && approachRoadPoints.length >= 2) {
+          drawRoadPolyline(approachRoadPoints as L.LatLngExpression[], 5);
+        }
+
+        renderAssignedDriverMarker(
+          liveCarPoint,
+          !passengerTripInProgress && approachRoadPoints.length >= 2
+            ? approachRoadPoints
+            : hasFullGeometry
+            ? cleanRoutePoints
+            : [effOrigin, effDest],
+          passengerTripInProgress ? effDest : effOrigin
+        );
+      }
+
+      const fitGojekRouteCamera = (animate: boolean) => {
+        if (!mapInstanceRef.current || !mapContainerRef.current) return;
+        const m = mapInstanceRef.current;
+        m.invalidateSize({ pan: false });
+        const boundPoints: L.LatLngExpression[] = [effOrigin, effDest, ...latlngs];
+        if (liveCarPoint) boundPoints.push(liveCarPoint);
+        if (approachRoadPoints.length >= 2) {
+          boundPoints.push(...(approachRoadPoints as L.LatLngExpression[]));
+        }
+        const bounds = L.latLngBounds(boundPoints);
+        if (!bounds.isValid()) return;
+        const containerW = mapContainerRef.current.clientWidth || window.innerWidth || 390;
+        if (containerW < 768) {
+          // On mobile, frame route cleanly inside the visible map area (leaving room for Driver topbar, right FABs, and bottom route card)
+          m.fitBounds(bounds, {
+            paddingTopLeft: driverMapMode ? [32, 84] : [28, 52],
+            paddingBottomRight: driverMapMode ? [74, 148] : [28, 34],
+            maxZoom: 16,
+            animate,
+            duration: 0.55,
+          });
+        } else {
+          m.fitBounds(bounds, {
+            padding: [72, 72],
+            maxZoom: 16,
+            animate,
+            duration: 0.65,
+          });
+        }
+      };
+
+      const routeFitKey = `${driverRoutePhase}|${effOrigin[0].toFixed(3)},${effOrigin[1].toFixed(3)}|${effDest[0].toFixed(3)},${effDest[1].toFixed(3)}|g:${hasFullGeometry ? 1 : 0}|a:${approachRoadPoints.length >= 2 ? 1 : 0}`;
+      if (routeFitKey !== lastFittedRouteKeyRef.current) {
+        lastFittedRouteKeyRef.current = routeFitKey;
+        fitGojekRouteCamera(true);
+      }
+      return;
+    } else if (driverActive && driverCoords && Number.isFinite(driverCoords.lat) && Number.isFinite(driverCoords.lon) && !pinMode) {
+      const liveCarPoint: [number, number] = [driverCoords.lat, driverCoords.lon];
+      if (!passengerTripInProgress && approachRoadPoints.length >= 2) {
+        drawRoadPolyline(approachRoadPoints as L.LatLngExpression[], 5);
+      }
+
+      renderAssignedDriverMarker(
+        liveCarPoint,
+        approachRoadPoints.length >= 2 ? approachRoadPoints : null,
+        effOrigin
+      );
+
+      const approachKey = `approach|${effOrigin[0].toFixed(4)},${effOrigin[1].toFixed(4)}|a:${approachRoadPoints.length >= 2 ? 1 : 0}`;
       if (lastFittedRouteKeyRef.current !== approachKey) {
         lastFittedRouteKeyRef.current = approachKey;
-        const bounds = L.latLngBounds([effOrigin, liveCarPoint]);
+        const boundPts: L.LatLngExpression[] =
+          approachRoadPoints.length >= 2 ? [effOrigin, liveCarPoint, ...(approachRoadPoints as L.LatLngExpression[])] : [effOrigin, liveCarPoint];
+        const bounds = L.latLngBounds(boundPts);
         if (bounds.isValid()) {
           map.fitBounds(bounds, { padding: [72, 72], maxZoom: 16, animate: true });
         }
@@ -1386,7 +1402,7 @@ export const MapView: React.FC<MapViewProps> = ({
         map.setView(effOrigin, 15, { animate: false });
       }
     }
-  }, [effOrigin, effDest, routeGeometry, metrics.etaText, metrics.durationMin, metrics.distanceKm, showRoute, pinMode, driverActive, origin, destination, driverCoords, driverName, driverToPickupEta, activeVehicleModel, driverMapMode]);
+  }, [effOrigin, effDest, routeGeometry, metrics.etaText, metrics.durationMin, metrics.distanceKm, showRoute, pinMode, driverActive, origin, destination, driverCoords, driverName, driverToPickupEta, driverToPickupGeometry, passengerTripInProgress, activeVehicleModel, driverMapMode, driverRoutePhase]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (!pinMode || !mapInstanceRef.current) return;
@@ -1417,7 +1433,7 @@ export const MapView: React.FC<MapViewProps> = ({
       <div ref={mapContainerRef} id="map-container" style={{ width: '100%', height: '100%', zIndex: 1 }} />
 
       {/* Driver Active Trip Route & External Navigation Bar (full-map mode only; drawer already has Navigate button) */}
-      {driverMapMode && destination && onOpenNavigationApps && (
+      {driverMapMode && (destination || origin) && onOpenNavigationApps && (
         <div
           id="driver-map-route-bar"
           style={{
@@ -1439,10 +1455,14 @@ export const MapView: React.FC<MapViewProps> = ({
         >
           <div style={{ minWidth: 0, flex: 1 }}>
             <div style={{ fontSize: '11px', fontWeight: 800, color: 'var(--color-samsung-blue-text)', textTransform: 'uppercase', letterSpacing: '0.03em' }}>
-              {driverTripInProgress ? t('Live Trip Route') : t('Assigned Trip Route')}
+              {driverTripInProgress
+                ? t('Live Trip Route')
+                : driverRoutePhase === 'PICKUP'
+                ? `${t('Pickup')} • ${t('Assigned Trip Route')}`
+                : t('Assigned Trip Route')}
             </div>
             <div style={{ fontSize: '13px', fontWeight: 800, color: 'var(--color-text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-              {destination}
+              {destination || origin}
             </div>
             <div style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--color-text-secondary)' }}>
               {`${metrics.distanceKm} km • ~${metrics.durationMin} ${t('min')}${metrics.etaText ? ` • ETA ${metrics.etaText}` : ''}`}
