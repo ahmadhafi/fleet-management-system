@@ -4,6 +4,8 @@ import {
   Bus,
   CheckCircle2,
   Clock,
+  LocateFixed,
+  Lock,
   MapPin,
   Navigation,
   Printer,
@@ -62,12 +64,11 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
   const [checkResult, setCheckResult] = useState<any | null>(null);
   const [checkingRoute, setCheckingRoute] = useState<boolean>(false);
 
-  // Tab 2: Main-Road Shuttle Seat Order Form
+  // Tab 2: Main-Road Shuttle Seat Order Form (strictly 1 seat per account)
   const [orderDirection, setOrderDirection] = useState<ShuttleDirection>('OUTBOUND');
   const [selectedWaveId, setSelectedWaveId] = useState<number | null>(null);
   const [pickupStopId, setPickupStopId] = useState<string>('');
   const [dropoffStopId, setDropoffStopId] = useState<string>('');
-  const [passengerCount, setPassengerCount] = useState<number>(1);
   const [orderNotes, setOrderNotes] = useState<string>('');
   const [submittingOrder, setSubmittingOrder] = useState<boolean>(false);
   const [previewGeometry, setPreviewGeometry] = useState<Array<[number, number]> | null>(null);
@@ -183,7 +184,6 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
     if (!existingOrderForWave) return;
     setPickupStopId(String(existingOrderForWave.pickup_stop_id));
     setDropoffStopId(String(existingOrderForWave.dropoff_stop_id));
-    setPassengerCount(Math.max(1, Number(existingOrderForWave.passenger_count || 1)));
     setOrderNotes(existingOrderForWave.notes || '');
   }, [existingOrderForWave?.id]);
 
@@ -212,14 +212,19 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
     };
   }, [activeTab, hubStop, orderDirection, pickupStopId, dropoffStopId]);
 
-  const runCheckDestination = async (overrideStopId?: string, overrideQuery?: string) => {
+  const runCheckDestination = async (
+    overrideStopId?: string,
+    overrideQuery?: string,
+    overrideCoords?: { lat: number; lon: number } | null
+  ) => {
     const sid = overrideStopId !== undefined ? overrideStopId : checkStopId;
     const q = (overrideQuery !== undefined ? overrideQuery : checkQuery).trim();
-    if (!sid && !q) {
-      setBanner({ type: 'info', text: t('Enter a destination or pick an approved main-road stop first.') });
+    if (!sid && !q && !overrideCoords) {
+      setBanner({ type: 'info', text: t('Ketik nama daerah rumah / tujuan Anda atau pilih titik jalan utama terlebih dahulu.') });
       return;
     }
     setCheckingRoute(true);
+    setBanner(null);
     try {
       const qs = new URLSearchParams({
         service_date: serviceDate,
@@ -227,6 +232,10 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
       });
       if (sid) qs.set('stop_id', sid);
       if (q) qs.set('q', q);
+      if (overrideCoords && Number.isFinite(overrideCoords.lat) && Number.isFinite(overrideCoords.lon)) {
+        qs.set('lat', String(overrideCoords.lat));
+        qs.set('lon', String(overrideCoords.lon));
+      }
       const res = await apiRequest(`/api/shuttle/check-destination?${qs.toString()}`);
       setCheckResult(res);
     } catch (err: any) {
@@ -234,6 +243,17 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
     } finally {
       setCheckingRoute(false);
     }
+  };
+
+  const applyStopToOrder = (stopIdValue: number, dir: ShuttleDirection) => {
+    const stStr = String(stopIdValue);
+    setOrderDirection(dir);
+    if (dir === 'OUTBOUND') {
+      setDropoffStopId(stStr);
+    } else {
+      setPickupStopId(stStr);
+    }
+    setActiveTab('ORDER');
   };
 
   const handleSubmitOrder = async (e: React.FormEvent) => {
@@ -251,7 +271,7 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
           direction: orderDirection,
           pickup_stop_id: Number(pickupStopId),
           dropoff_stop_id: Number(dropoffStopId),
-          passenger_count: Math.max(1, Math.min(5, Number(passengerCount || 1))),
+          passenger_count: 1,
           notes: orderNotes.trim() || undefined,
           replace_existing: Boolean(existingOrderForWave),
         }),
@@ -332,7 +352,10 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
       }));
 
     if (activeTab === 'CHECK_ROUTE' && checkResult) {
-      const highlightIds = new Set<number>((checkResult.matchedStops || []).map((s: any) => Number(s.id)));
+      const primaryRecStop = checkResult.recommendedBus?.stop || checkResult.matchedStops?.[0] || null;
+      const highlightIds = new Set<number>(
+        primaryRecStop ? [Number(primaryRecStop.id)] : (checkResult.matchedStops || []).map((s: any) => Number(s.id))
+      );
       const previewStops: any[] = checkResult.previewStops || [];
       const stopPins: ShuttleStopMapPin[] = [
         ...(hubStop
@@ -361,11 +384,29 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
           sequenceOrder: idx + 1,
         })),
       ];
+      const resolved = checkResult.resolvedDestination;
+      const showTargetPin =
+        resolved &&
+        resolved.source !== 'DIRECT_STOP' &&
+        Number.isFinite(Number(resolved.lat)) &&
+        Number.isFinite(Number(resolved.lon));
+
       return {
         stops: stopPins,
         buses: busPins,
         routeGeometry: checkResult.previewGeometry || null,
-        fitKey: `check-${checkDirection}-${Array.from(highlightIds).join(',')}-${previewStops.length}`,
+        targetPin: showTargetPin
+          ? {
+              name: resolved.name,
+              address: resolved.address,
+              lat: Number(resolved.lat),
+              lon: Number(resolved.lon),
+              connectTo: primaryRecStop
+                ? { lat: Number(primaryRecStop.latitude), lon: Number(primaryRecStop.longitude) }
+                : null,
+            }
+          : null,
+        fitKey: `check-${checkDirection}-${Array.from(highlightIds).join(',')}-${resolved?.name || ''}-${previewStops.length}`,
       };
     }
 
@@ -633,196 +674,368 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
           {t('Loading Shuttle Bus corridors and schedules...')}
         </div>
       ) : activeTab === 'CHECK_ROUTE' ? (
-        <div className="gf-card-flat" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          <div>
-            <h2 className="type-title" style={{ fontSize: '15px', margin: 0 }}>{t('Does the Shuttle Bus pass my destination?')}</h2>
-            <p className="type-caption" style={{ margin: '3px 0 0' }}>
-              {t('Search a toll exit or main arterial stop to verify passing shuttle routes and ETAs.')}
-            </p>
-          </div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+          <div className="gf-card-flat" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <div>
+              <h2 className="type-title" style={{ fontSize: '15px', margin: 0 }}>{t('Cek Daerah Rumah / Tujuan & Saran Jurusan Bus')}</h2>
+              <p className="type-caption" style={{ margin: '3px 0 0' }}>
+                {t('Ketik perumahan, kelurahan, atau landmark tujuan Anda. Aplikasi otomatis mengecek apakah jalur bus melewatinya dan menyarankan bus jurusan terdekat.')}
+              </p>
+            </div>
 
-          <div style={{ display: 'flex', gap: '6px' }}>
-            {(['OUTBOUND', 'INBOUND'] as ShuttleDirection[]).map((dir) => (
-              <button
-                key={dir}
-                type="button"
-                className={`gf-chip pressable ${checkDirection === dir ? 'is-active' : ''}`}
-                onClick={() => setCheckDirection(dir)}
-              >
-                {dir === 'OUTBOUND' ? 'SEIN-P -> Main Road' : 'Main Road -> SEIN-P'}
-              </button>
-            ))}
-          </div>
-
-          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-            <input
-              id="shuttle-check-query-input"
-              type="text"
-              className="gf-input"
-              style={{ flex: '1 1 180px' }}
-              placeholder={t('Search e.g. Grand Wisata, Depsos, MM2100, Pasar Rebo...')}
-              value={checkQuery}
-              onChange={(e) => {
-                setCheckQuery(e.target.value);
-                if (checkStopId) setCheckStopId('');
-              }}
-            />
-            <button
-              id="shuttle-check-submit-btn"
-              type="button"
-              className="gf-btn gf-btn-primary gf-btn-sm pressable"
-              disabled={checkingRoute}
-              onClick={() => runCheckDestination()}
-            >
-              <Search size={14} /> {checkingRoute ? t('Checking...') : t('Check Route')}
-            </button>
-          </div>
-
-          <div>
-            <label className="type-caption" style={{ display: 'block', fontWeight: 700, marginBottom: '4px' }}>
-              {t('Or select an approved Main-Road / Toll Stop')}
-            </label>
-            <select
-              id="shuttle-check-stop-select"
-              className="gf-select"
-              value={checkStopId}
-              onChange={(e) => {
-                const val = e.target.value;
-                setCheckStopId(val);
-                if (val) runCheckDestination(val, '');
-              }}
-            >
-              <option value="">-- {t('Select approved main-road stop')} --</option>
-              {stopsByCorridor.map((g) => (
-                <optgroup key={g.code} label={g.name}>
-                  {g.stops.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name} — {s.road_name} ({s.road_type === 'TOLL_EXIT' ? 'Toll Exit' : 'Main Road'})
-                    </option>
-                  ))}
-                </optgroup>
+            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+              {(['OUTBOUND', 'INBOUND'] as ShuttleDirection[]).map((dir) => (
+                <button
+                  key={dir}
+                  type="button"
+                  className={`gf-chip pressable ${checkDirection === dir ? 'is-active' : ''}`}
+                  onClick={() => setCheckDirection(dir)}
+                >
+                  {dir === 'OUTBOUND' ? t('SEIN-P -> Pulang') : t('Berangkat -> SEIN-P')}
+                </button>
               ))}
-            </select>
-          </div>
+            </div>
 
-          {checkResult && (
-            <div
-              id="shuttle-check-result-card"
-              style={{
-                borderRadius: '12px',
-                padding: '12px',
-                background: checkResult.passes ? '#ebf5ff' : '#fef3c7',
-                border: `1px solid ${checkResult.passes ? '#93c5fd' : '#fcd34d'}`,
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '10px',
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 800, fontSize: '14px', color: checkResult.passes ? '#005bb5' : '#92400e' }}>
-                  {checkResult.passes ? <CheckCircle2 size={17} /> : <XCircle size={17} />}
-                  <span>{checkResult.passes ? t('Yes, Shuttle Bus passes this point!') : t('Not directly served on narrow/unlisted roads')}</span>
-                </div>
-                {checkResult.matchedStops?.[0] && (
-                  <button
-                    type="button"
-                    id="shuttle-check-order-this-btn"
-                    className="gf-btn gf-btn-primary gf-btn-sm pressable"
-                    onClick={() => {
-                      const stId = String(checkResult.matchedStops[0].id);
-                      setOrderDirection(checkDirection);
-                      if (checkDirection === 'OUTBOUND') {
-                        setDropoffStopId(stId);
-                      } else {
-                        setPickupStopId(stId);
-                      }
-                      setActiveTab('ORDER');
-                    }}
-                  >
-                    {t('Order This Stop')}
-                  </button>
-                )}
-              </div>
-
-              {checkResult.matchedStops?.length > 0 && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                  {checkResult.matchedStops.map((ms: any) => (
-                    <div key={ms.id} style={{ background: '#ffffff', padding: '8px 10px', borderRadius: '8px', fontSize: '12.5px', border: '1px solid #dbeafe' }}>
-                      <div style={{ fontWeight: 800, color: '#0f172a' }}>{ms.name}</div>
-                      <div style={{ color: '#475569', fontSize: '11.5px' }}>
-                        {ms.road_name} • {ms.road_type} • ~{ms.est_minutes_from_hub} {t('min from SEIN-P')}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {checkResult.passesThroughActiveRuns?.length > 0 && (
-                <div>
-                  <div style={{ fontSize: '11.5px', fontWeight: 800, color: '#005bb5', marginBottom: '4px' }}>
-                    {t('Active Drafted / Published Runs Serving This Stop')}
-                  </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                    {checkResult.passesThroughActiveRuns.map((run: any) => (
-                      <div key={run.id} style={{ background: '#ffffff', padding: '8px 10px', borderRadius: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', border: '1px solid #bfdbfe' }}>
-                        <div>
-                          <span style={{ background: '#0072de', color: '#fff', fontWeight: 800, fontSize: '11px', padding: '2px 7px', borderRadius: '5px', marginRight: '6px' }}>
-                            {run.bus_code}
-                          </span>
-                          <span style={{ fontWeight: 700, fontSize: '12.5px' }}>{run.route_label}</span>
-                        </div>
-                        <StatusBadge label={`${run.passenger_count || 0}/${run.seat_capacity || 45} Pax`} tone="blue" />
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {checkResult.passesThroughStandardBuses?.length > 0 && (
-                <div>
-                  <div style={{ fontSize: '11.5px', fontWeight: 800, color: '#0f172a', marginBottom: '4px' }}>
-                    {t('Standard Corridor Charter Buses')}
-                  </div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-                    {checkResult.passesThroughStandardBuses.map((item: any, idx: number) => (
-                      <span
-                        key={`${item.bus.id}-${idx}`}
-                        style={{ background: '#ffffff', border: '1px solid #cbd5e1', borderRadius: '7px', padding: '4px 8px', fontSize: '11.5px', fontWeight: 700 }}
-                      >
-                        <strong style={{ color: '#0072de' }}>{item.bus.bus_code}</strong> • {item.bus.default_route_label} (~{item.estimatedMinutes}m)
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {checkResult.previewStops?.length > 0 && (
-                <div>
-                  <div style={{ fontSize: '11.5px', fontWeight: 800, color: '#475569', marginBottom: '4px' }}>
-                    {t('Main-Road Stop Sequence')}
-                  </div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', alignItems: 'center' }}>
-                    {checkResult.previewStops.map((st: any, idx: number) => (
-                      <React.Fragment key={st.id}>
-                        <span style={{ fontSize: '11px', fontWeight: 700, padding: '2px 7px', borderRadius: '6px', background: '#ffffff', border: '1px solid #cbd5e1' }}>
-                          {st.short_label || st.name}
-                        </span>
-                        {idx < checkResult.previewStops.length - 1 && <span style={{ color: '#64748b', fontSize: '11px' }}>-&gt;</span>}
-                      </React.Fragment>
-                    ))}
-                  </div>
-                </div>
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              <input
+                id="shuttle-check-query-input"
+                type="text"
+                className="gf-input"
+                style={{ flex: '1 1 190px' }}
+                placeholder={t('Ketik tujuan, cth: Grand Wisata, Summarecon Bekasi, Galaxy, Depsos...')}
+                value={checkQuery}
+                onChange={(e) => {
+                  setCheckQuery(e.target.value);
+                  if (checkStopId) setCheckStopId('');
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    runCheckDestination();
+                  }
+                }}
+              />
+              <button
+                id="shuttle-check-submit-btn"
+                type="button"
+                className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                disabled={checkingRoute}
+                onClick={() => runCheckDestination()}
+              >
+                <Search size={14} /> {checkingRoute ? t('Checking...') : t('Cek Jurusan')}
+              </button>
+              {myCoords && (
+                <button
+                  id="shuttle-check-gps-btn"
+                  type="button"
+                  className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                  disabled={checkingRoute}
+                  onClick={() => {
+                    setCheckStopId('');
+                    setCheckQuery('Lokasi Saya');
+                    runCheckDestination('', 'Lokasi Saya', { lat: myCoords.lat, lon: myCoords.lon });
+                  }}
+                >
+                  <LocateFixed size={14} /> {t('Lokasi Saya')}
+                </button>
               )}
             </div>
-          )}
+
+            <div>
+              <label className="type-caption" style={{ display: 'block', fontWeight: 700, marginBottom: '4px' }}>
+                {t('Atau pilih langsung titik jemput / drop-off jalan utama untuk cek rute')}
+              </label>
+              <select
+                id="shuttle-check-stop-select"
+                className="gf-select"
+                value={checkStopId}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setCheckStopId(val);
+                  if (val) runCheckDestination(val, '');
+                }}
+              >
+                <option value="">-- {t('Select approved main-road stop')} --</option>
+                {stopsByCorridor.map((g) => (
+                  <optgroup key={g.code} label={g.name}>
+                    {g.stops.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name} — {s.road_name} ({s.road_type === 'TOLL_EXIT' ? 'Toll Exit' : 'Jalan Utama'})
+                      </option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
+            </div>
+
+            {checkResult && (
+              <div
+                id="shuttle-check-result-card"
+                style={{
+                  borderRadius: '12px',
+                  padding: '12px',
+                  background: checkResult.passes ? '#ebf5ff' : '#fef3c7',
+                  border: `1.5px solid ${checkResult.passes ? '#93c5fd' : '#fcd34d'}`,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '10px',
+                }}
+              >
+                {/* Coverage Verdict Header */}
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 800, fontSize: '14px', color: checkResult.passes ? '#005bb5' : '#92400e' }}>
+                    {checkResult.passes ? <CheckCircle2 size={17} /> : <XCircle size={17} />}
+                    <span>
+                      {checkResult.coverageStatus === 'DIRECT_STOP'
+                        ? t('Dilalui Langsung oleh Bus Shuttle!')
+                        : checkResult.coverageStatus === 'PASSED_NEARBY'
+                        ? t('Daerah Anda Dekat Jalur Bus Shuttle!')
+                        : checkResult.coverageStatus === 'NEAREST_MAIN_ROAD'
+                        ? t('Bus Tidak Masuk Jalan Kecil — Disarankan Titik Jalan Utama Terdekat')
+                        : checkResult.coverageStatus === 'OUT_OF_RANGE'
+                        ? t('Di Luar Jangkauan Langsung Jalur Bus (>15 km)')
+                        : t('Lokasi belum ditemukan — coba ketik nama kecamatan/perumahan di Bekasi, Cikarang, Karawang, atau Jakarta.')}
+                    </span>
+                  </div>
+                </div>
+
+                {checkResult.resolvedDestination && checkResult.resolvedDestination.source !== 'DIRECT_STOP' && (
+                  <div style={{ fontSize: '12px', color: '#334155', background: '#ffffff', padding: '7px 10px', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
+                    <strong>{t('Lokasi Terdeteksi')}:</strong> {checkResult.resolvedDestination.name}
+                    {checkResult.resolvedDestination.address ? ` — ${checkResult.resolvedDestination.address}` : ''}
+                  </div>
+                )}
+
+                {/* Primary Automatic Bus Recommendation Card */}
+                {checkResult.recommendedBus && (
+                  <div
+                    id="shuttle-recommended-bus-card"
+                    style={{
+                      background: '#ffffff',
+                      borderRadius: '10px',
+                      padding: '11px 12px',
+                      border: '2px solid #0072de',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '8px',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      <div>
+                        <div style={{ fontSize: '11px', fontWeight: 800, color: '#0072de', textTransform: 'uppercase' }}>
+                          {checkResult.passes ? t('Saran Bus untuk Anda Pesan') : t('Titik Shuttle Terdekat (Alternatif)')}
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '3px', flexWrap: 'wrap' }}>
+                          <span style={{ background: '#0072de', color: '#ffffff', fontWeight: 900, fontSize: '12px', padding: '2px 8px', borderRadius: '6px' }}>
+                            {checkResult.recommendedBus.busCode}
+                          </span>
+                          <span style={{ fontWeight: 900, fontSize: '14px', color: '#0f172a' }}>
+                            {checkResult.recommendedBus.routeLabel}
+                          </span>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        id="shuttle-check-order-this-btn"
+                        className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                        onClick={() => applyStopToOrder(Number(checkResult.recommendedBus.stop.id), checkDirection)}
+                      >
+                        {t('Pesan 1 Kursi Bus Ini')}
+                      </button>
+                    </div>
+
+                    <div style={{ fontSize: '12.5px', color: '#0f172a' }}>
+                      <strong>
+                        {checkDirection === 'OUTBOUND' ? t('Titik Turun Disarankan') : t('Titik Jemput Disarankan')}:
+                      </strong>{' '}
+                      {checkResult.recommendedBus.stop.name}
+                    </div>
+                    <div style={{ fontSize: '11.5px', color: '#475569' }}>
+                      {checkResult.recommendedBus.stop.road_name} •{' '}
+                      {checkResult.recommendedBus.distanceKm > 0
+                        ? `~${checkResult.recommendedBus.distanceKm} km dari tujuan Anda`
+                        : t('Tepat di titik jalan utama')}{' '}
+                      • ~{checkResult.recommendedBus.estimatedMinutes} {t('min from SEIN-P')}
+                    </div>
+
+                    {/* Full ordered stop sequence passed by this bus */}
+                    {Array.isArray(checkResult.recommendedBus.corridorStops) && checkResult.recommendedBus.corridorStops.length > 0 && (
+                      <div style={{ paddingTop: '6px', borderTop: '1px solid #e2e8f0' }}>
+                        <div style={{ fontSize: '11px', fontWeight: 800, color: '#475569', marginBottom: '4px' }}>
+                          {t('Titik Jemput / Turun yang Dilalui Jurusan Ini')}:
+                        </div>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', alignItems: 'center' }}>
+                          {checkResult.recommendedBus.corridorStops.map((st: any, idx: number) => {
+                            const isTarget = Number(st.id) === Number(checkResult.recommendedBus.stop.id);
+                            return (
+                              <React.Fragment key={st.id}>
+                                <span
+                                  style={{
+                                    fontSize: '11px',
+                                    fontWeight: isTarget ? 900 : 700,
+                                    padding: '2px 7px',
+                                    borderRadius: '6px',
+                                    background: isTarget ? '#0072de' : '#f1f5f9',
+                                    color: isTarget ? '#ffffff' : '#0f172a',
+                                    border: `1px solid ${isTarget ? '#005bb5' : '#cbd5e1'}`,
+                                  }}
+                                >
+                                  {st.short_label || st.name}
+                                </span>
+                                {idx < checkResult.recommendedBus.corridorStops.length - 1 && (
+                                  <span style={{ color: '#64748b', fontSize: '11px' }}>-&gt;</span>
+                                )}
+                              </React.Fragment>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Active Drafted / Published Runs Serving Recommended Stops */}
+                {checkResult.passesThroughActiveRuns?.length > 0 && (
+                  <div>
+                    <div style={{ fontSize: '11.5px', fontWeight: 800, color: '#005bb5', marginBottom: '4px' }}>
+                      {t('Jadwal Bus Aktif Hari Ini yang Melewati Titik Ini')}
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                      {checkResult.passesThroughActiveRuns.map((run: any) => (
+                        <div key={run.id} style={{ background: '#ffffff', padding: '8px 10px', borderRadius: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', border: '1px solid #bfdbfe' }}>
+                          <div>
+                            <span style={{ background: '#0072de', color: '#fff', fontWeight: 800, fontSize: '11px', padding: '2px 7px', borderRadius: '5px', marginRight: '6px' }}>
+                              {run.bus_code}
+                            </span>
+                            <span style={{ fontWeight: 700, fontSize: '12.5px' }}>{run.route_label}</span>
+                          </div>
+                          <StatusBadge label={`${run.passenger_count || 0}/${run.seat_capacity || 45} Pax`} tone="blue" />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Alternative Nearby Stops & Bus Routes */}
+                {Array.isArray(checkResult.recommendations) && checkResult.recommendations.length > 1 && (
+                  <div>
+                    <div style={{ fontSize: '11.5px', fontWeight: 800, color: '#0f172a', marginBottom: '4px' }}>
+                      {t('Alternatif Bus / Titik Jalan Utama Lainnya')}
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                      {checkResult.recommendations.slice(1).map((alt: any) => (
+                        <div
+                          key={alt.stop.id}
+                          style={{
+                            background: '#ffffff',
+                            border: '1px solid #cbd5e1',
+                            borderRadius: '8px',
+                            padding: '8px 10px',
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: '8px',
+                            flexWrap: 'wrap',
+                          }}
+                        >
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ fontSize: '12px', fontWeight: 800, color: '#0f172a' }}>
+                              <span style={{ color: '#0072de' }}>{alt.busCode}</span> • {alt.routeLabel}
+                            </div>
+                            <div style={{ fontSize: '11.5px', color: '#475569' }}>
+                              {alt.stop.name} ({alt.distanceKm > 0 ? `~${alt.distanceKm} km` : 'Titik Langsung'})
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                            onClick={() => applyStopToOrder(Number(alt.stop.id), checkDirection)}
+                          >
+                            {t('Pilih Titik Ini')}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Per-Corridor & Per-Stop Interactive Explorer */}
+          <div className="gf-card-flat" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            <div>
+              <h3 className="type-title" style={{ fontSize: '14.5px', margin: 0 }}>{t('Daftar Semua Titik Jemput / Drop-Off per Koridor')}</h3>
+              <p className="type-caption" style={{ margin: '2px 0 0' }}>
+                {t('Ketuk salah satu titik di bawah untuk melihat jalur bus di peta dan jurusan yang melaluinya.')}
+              </p>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              {stopsByCorridor.map((g) => (
+                <div
+                  key={g.code}
+                  style={{
+                    padding: '9px 10px',
+                    borderRadius: '10px',
+                    border: '1px solid var(--color-border)',
+                    background: 'var(--color-bg-subtle)',
+                  }}
+                >
+                  <div style={{ fontSize: '12px', fontWeight: 800, color: '#005bb5', marginBottom: '6px' }}>{g.name}</div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px' }}>
+                    {g.stops.map((st) => {
+                      const isChecked = Number(checkResult?.recommendedBus?.stop?.id) === Number(st.id);
+                      return (
+                        <button
+                          key={st.id}
+                          type="button"
+                          className="pressable"
+                          onClick={() => {
+                            setCheckStopId(String(st.id));
+                            setCheckQuery('');
+                            runCheckDestination(String(st.id), '');
+                          }}
+                          style={{
+                            border: `1px solid ${isChecked ? '#0072de' : '#cbd5e1'}`,
+                            background: isChecked ? '#0072de' : '#ffffff',
+                            color: isChecked ? '#ffffff' : '#0f172a',
+                            borderRadius: '8px',
+                            padding: '4px 8px',
+                            fontSize: '11.5px',
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {st.short_label || st.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
         </div>
       ) : activeTab === 'ORDER' ? (
         <form onSubmit={handleSubmitOrder} className="gf-card-flat" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          <div>
-            <h2 className="type-title" style={{ fontSize: '15px', margin: 0 }}>{t('Order Shuttle Bus Seat')}</h2>
-            <p className="type-caption" style={{ margin: '2px 0 0' }}>
-              {t('Pick-up & drop-off are restricted to approved main roads and toll exits so buses never enter narrow streets.')}
-            </p>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px', flexWrap: 'wrap' }}>
+            <div>
+              <h2 className="type-title" style={{ fontSize: '15px', margin: 0 }}>{t('Order Shuttle Bus Seat')}</h2>
+              <p className="type-caption" style={{ margin: '2px 0 0' }}>
+                {t('Titik jemput & turun hanya di jalan utama / pintu tol. Maksimal 1 bangku per akun.')}
+              </p>
+            </div>
+            <button
+              type="button"
+              className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+              style={{ fontSize: '11.5px' }}
+              onClick={() => {
+                setCheckDirection(orderDirection);
+                setActiveTab('CHECK_ROUTE');
+              }}
+            >
+              <Search size={13} /> {t('Cari Bus dari Alamat')}
+            </button>
           </div>
 
           {/* Direction */}
@@ -831,19 +1044,19 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
               type="button"
               id="shuttle-dir-outbound-btn"
               className={`gf-btn pressable ${orderDirection === 'OUTBOUND' ? 'gf-btn-primary' : 'gf-btn-secondary'}`}
-              style={{ minHeight: '40px', fontSize: '12px' }}
+              style={{ minHeight: '40px', fontSize: '12.5px' }}
               onClick={() => setOrderDirection('OUTBOUND')}
             >
-              SEIN-P -&gt; Main Road
+              {t('SEIN-P -> Pulang')}
             </button>
             <button
               type="button"
               id="shuttle-dir-inbound-btn"
               className={`gf-btn pressable ${orderDirection === 'INBOUND' ? 'gf-btn-primary' : 'gf-btn-secondary'}`}
-              style={{ minHeight: '40px', fontSize: '12px' }}
+              style={{ minHeight: '40px', fontSize: '12.5px' }}
               onClick={() => setOrderDirection('INBOUND')}
             >
-              Main Road -&gt; SEIN-P
+              {t('Berangkat -> SEIN-P')}
             </button>
           </div>
 
@@ -910,7 +1123,7 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                   <optgroup key={g.code} label={g.name}>
                     {g.stops.map((s) => (
                       <option key={s.id} value={s.id}>
-                        {s.name} — {s.road_name} [{s.road_type === 'TOLL_EXIT' ? 'Toll Exit' : 'Main Road'}]
+                        {s.name} — {s.road_name} [{s.road_type === 'TOLL_EXIT' ? 'Toll Exit' : 'Jalan Utama'}]
                       </option>
                     ))}
                   </optgroup>
@@ -940,7 +1153,7 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                   <optgroup key={g.code} label={g.name}>
                     {g.stops.map((s) => (
                       <option key={s.id} value={s.id}>
-                        {s.name} — {s.road_name} [{s.road_type === 'TOLL_EXIT' ? 'Toll Exit' : 'Main Road'}]
+                        {s.name} — {s.road_name} [{s.road_type === 'TOLL_EXIT' ? 'Toll Exit' : 'Jalan Utama'}]
                       </option>
                     ))}
                   </optgroup>
@@ -949,20 +1162,32 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
             </select>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '110px 1fr', gap: '8px' }}>
+          {/* Locked 1 Seat Per Account + Optional Notes */}
+          <div style={{ display: 'grid', gridTemplateColumns: '155px 1fr', gap: '8px' }}>
             <div>
               <label className="type-caption" style={{ display: 'block', fontWeight: 700, marginBottom: '4px' }}>
                 {t('Seats')}
               </label>
-              <input
-                id="shuttle-order-seats-input"
-                type="number"
-                min={1}
-                max={5}
-                className="gf-input"
-                value={passengerCount}
-                onChange={(e) => setPassengerCount(Math.max(1, Math.min(5, Number(e.target.value || 1))))}
-              />
+              <div
+                id="shuttle-order-seats-locked"
+                style={{
+                  height: '40px',
+                  borderRadius: '10px',
+                  border: '1px solid #bfdbfe',
+                  background: '#ebf5ff',
+                  color: '#005bb5',
+                  padding: '0 10px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  fontSize: '12px',
+                  fontWeight: 800,
+                }}
+                title={t('Maksimal 1 kursi per akun')}
+              >
+                <Lock size={13} />
+                <span>{t('1 Kursi / Akun')}</span>
+              </div>
             </div>
             <div>
               <label className="type-caption" style={{ display: 'block', fontWeight: 700, marginBottom: '4px' }}>

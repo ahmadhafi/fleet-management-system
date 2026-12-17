@@ -99,20 +99,56 @@ describe('SEIN-P Shuttle Bus System & Separate Bus Driver GPS Tracking', () => {
     expect(toggleRes.body.stop.is_active).toBe(0);
   });
 
-  it('checks whether a shuttle route passes through employee destination with main-road geometry', async () => {
-    const res = await request(app)
+  it('checks whether a shuttle route passes through employee destination and recommends nearest bus route automatically', async () => {
+    // 1. Direct approved main-road stop match (Depsos)
+    const directRes = await request(app)
       .get('/api/shuttle/check-destination')
       .query({ q: 'Depsos', service_date: serviceDate, direction: 'OUTBOUND' })
       .set('Authorization', `Bearer ${empToken}`);
-    expect(res.status).toBe(200);
-    expect(res.body.passes).toBe(true);
-    expect(res.body.matchedStops.length).toBeGreaterThanOrEqual(1);
-    expect(res.body.passesThroughStandardBuses.length).toBeGreaterThanOrEqual(1);
-    expect(Array.isArray(res.body.previewGeometry)).toBe(true);
-    expect(res.body.previewGeometry.length).toBeGreaterThanOrEqual(2);
+    expect(directRes.status).toBe(200);
+    expect(directRes.body.passes).toBe(true);
+    expect(directRes.body.coverageStatus).toBe('DIRECT_STOP');
+    expect(directRes.body.recommendedBus?.busCode).toBeTruthy();
+    expect(directRes.body.matchedStops.length).toBeGreaterThanOrEqual(1);
+    expect(directRes.body.passesThroughStandardBuses.length).toBeGreaterThanOrEqual(1);
+    expect(Array.isArray(directRes.body.previewGeometry)).toBe(true);
+    expect(directRes.body.previewGeometry.length).toBeGreaterThanOrEqual(2);
+
+    // 2. Typed residential home area NOT literally named as a stop (Grand Wisata -> automatically recommends nearest main-road bus!)
+    const gwRes = await request(app)
+      .get('/api/shuttle/check-destination')
+      .query({ q: 'Grand Wisata', service_date: serviceDate, direction: 'OUTBOUND' })
+      .set('Authorization', `Bearer ${empToken}`);
+    expect(gwRes.status).toBe(200);
+    expect(gwRes.body.passes).toBe(true);
+    expect(['PASSED_NEARBY', 'NEAREST_MAIN_ROAD']).toContain(gwRes.body.coverageStatus);
+    expect(gwRes.body.resolvedDestination?.name).toContain('Grand Wisata');
+    expect(gwRes.body.recommendedBus?.busCode).toBeTruthy();
+    expect(gwRes.body.recommendedBus?.stop?.name).toBeTruthy();
+    expect(gwRes.body.recommendations.length).toBeGreaterThanOrEqual(2);
+    expect(gwRes.body.previewGeometry.length).toBeGreaterThanOrEqual(2);
+
+    // 3. Explicit user GPS coordinates automatically recommend nearest main-road stop & bus
+    const gpsCheck = await request(app)
+      .get('/api/shuttle/check-destination')
+      .query({ lat: '-6.2261', lon: '107.0011', q: 'Summarecon Bekasi', service_date: serviceDate, direction: 'INBOUND' })
+      .set('Authorization', `Bearer ${empToken}`);
+    expect(gpsCheck.status).toBe(200);
+    expect(gpsCheck.body.passes).toBe(true);
+    expect(gpsCheck.body.resolvedDestination?.source).toBe('USER_GPS');
+    expect(gpsCheck.body.recommendedBus?.routeLabel).toBeTruthy();
+
+    // 4. Out-of-range distant city (>15 km from all corridors) returns OUT_OF_RANGE with passes=false
+    const farRes = await request(app)
+      .get('/api/shuttle/check-destination')
+      .query({ lat: '-6.9175', lon: '107.6191', q: 'Bandung', service_date: serviceDate, direction: 'OUTBOUND' })
+      .set('Authorization', `Bearer ${empToken}`);
+    expect(farRes.status).toBe(200);
+    expect(farRes.body.passes).toBe(false);
+    expect(farRes.body.coverageStatus).toBe('OUT_OF_RANGE');
   });
 
-  it('supports OUTBOUND & INBOUND shuttle orders, duplicate conflict guard, replacement & cancel', async () => {
+  it('supports OUTBOUND & INBOUND shuttle orders, strictly enforces 1 seat per account, duplicate guard, replacement & cancel', async () => {
     const wavesRes = await request(app)
       .get('/api/shuttle/waves')
       .query({ service_date: serviceDate })
@@ -125,6 +161,7 @@ describe('SEIN-P Shuttle Bus System & Separate Bus Driver GPS Tracking', () => {
 
     const hub = catalogStops.find((s) => Number(s.is_hub) === 1);
     const nonHub = catalogStops.find((s) => Number(s.is_hub) !== 1 && s.corridor_code === 'CIKARANG_TAMBUN');
+    const altNonHub = catalogStops.find((s) => Number(s.is_hub) !== 1 && s.id !== nonHub.id && s.corridor_code === 'CIKARANG_TAMBUN') || nonHub;
     const inboundWave = waves.find((w) => w.departure_time === '06:00' && w.direction === 'INBOUND');
     const outboundWave = waves.find((w) => w.departure_time === '16:35' && w.direction === 'OUTBOUND');
 
@@ -139,7 +176,20 @@ describe('SEIN-P Shuttle Bus System & Separate Bus Driver GPS Tracking', () => {
       });
     expect(badOutbound.status).toBe(400);
 
-    // Valid INBOUND morning order (main-road -> SEIN-P)
+    // Ordering more than 1 seat per account MUST be rejected with 400
+    const overLimitRes = await request(app)
+      .post('/api/shuttle/orders')
+      .set('Authorization', `Bearer ${empToken}`)
+      .send({
+        wave_id: inboundWave.id,
+        pickup_stop_id: nonHub.id,
+        dropoff_stop_id: hub.id,
+        passenger_count: 2,
+      });
+    expect(overLimitRes.status).toBe(400);
+    expect(overLimitRes.body.error).toContain('1');
+
+    // Valid INBOUND morning order (Berangkat -> SEIN-P, 1 seat)
     const inboundOrd = await request(app)
       .post('/api/shuttle/orders')
       .set('Authorization', `Bearer ${empToken}`)
@@ -150,6 +200,7 @@ describe('SEIN-P Shuttle Bus System & Separate Bus Driver GPS Tracking', () => {
         passenger_count: 1,
       });
     expect(inboundOrd.status).toBe(201);
+    expect(inboundOrd.body.order.passenger_count).toBe(1);
 
     // Duplicate without replace_existing returns 409
     const dupRes = await request(app)
@@ -157,25 +208,26 @@ describe('SEIN-P Shuttle Bus System & Separate Bus Driver GPS Tracking', () => {
       .set('Authorization', `Bearer ${empToken}`)
       .send({
         wave_id: inboundWave.id,
-        pickup_stop_id: nonHub.id,
+        pickup_stop_id: altNonHub.id,
         dropoff_stop_id: hub.id,
-        passenger_count: 2,
+        passenger_count: 1,
       });
     expect(dupRes.status).toBe(409);
 
-    // Updating with replace_existing: true succeeds with 200
+    // Updating with replace_existing: true succeeds with 200 and stays locked at 1 seat
     const updRes = await request(app)
       .post('/api/shuttle/orders')
       .set('Authorization', `Bearer ${empToken}`)
       .send({
         wave_id: inboundWave.id,
-        pickup_stop_id: nonHub.id,
+        pickup_stop_id: altNonHub.id,
         dropoff_stop_id: hub.id,
-        passenger_count: 2,
+        passenger_count: 1,
         replace_existing: true,
       });
     expect(updRes.status).toBe(200);
-    expect(updRes.body.order.passenger_count).toBe(2);
+    expect(updRes.body.order.passenger_count).toBe(1);
+    expect(updRes.body.order.pickup_stop_id).toBe(altNonHub.id);
 
     // Delete order works
     const delRes = await request(app)
@@ -191,31 +243,33 @@ describe('SEIN-P Shuttle Bus System & Separate Bus Driver GPS Tracking', () => {
     const bksTimur = catalogStops.find((s) => /bekasi timur/i.test(s.name)) || depsos;
     const cibitung = catalogStops.find((s) => /cibitung/i.test(s.name)) || catalogStops.find((s) => s.corridor_code === 'CIKARANG_TAMBUN');
 
-    // Order 1 (alex -> Bekasi Timur, 2 pax)
-    await request(app)
+    // Order 1 (alex -> Bekasi Timur, 1 seat per account)
+    const ord1 = await request(app)
       .post('/api/shuttle/orders')
       .set('Authorization', `Bearer ${empToken}`)
       .send({
         wave_id: overtimeWave.id,
         pickup_stop_id: hub.id,
         dropoff_stop_id: bksTimur.id,
-        passenger_count: 2,
+        passenger_count: 1,
         replace_existing: true,
       });
+    expect(ord1.status).toBe(201);
 
-    // Order 2 (sara -> Depsos, 3 pax on same TOL_BARAT corridor -> should merge onto 1 bus!)
-    await request(app)
+    // Order 2 (sara -> Depsos, 1 seat per account on same BEKASI_TIMUR corridor -> should merge onto 1 bus!)
+    const ord2 = await request(app)
       .post('/api/shuttle/orders')
       .set('Authorization', `Bearer ${empSaraToken}`)
       .send({
         wave_id: overtimeWave.id,
         pickup_stop_id: hub.id,
         dropoff_stop_id: depsos.id,
-        passenger_count: 3,
+        passenger_count: 1,
         replace_existing: true,
       });
+    expect(ord2.status).toBe(201);
 
-    // Admin adds large group orders at Cibitung exceeding 45-seat bus to verify capacity splitting
+    // Seed high-volume demand at Cibitung exceeding 45-seat bus capacity to verify auto capacity splitting
     const db = getDb();
     db.prepare(
       `INSERT INTO shuttle_orders (wave_id, service_date, departure_time, direction, user_id, passenger_count, pickup_stop_id, dropoff_stop_id, status)
@@ -233,14 +287,14 @@ describe('SEIN-P Shuttle Bus System & Separate Bus Driver GPS Tracking', () => {
 
     expect(draftRes.status).toBe(200);
     const draftedRuns: any[] = draftRes.body.runs;
-    // Expect 1 consolidated TOL_BARAT bus (5 pax across 2 stops) + 2 split CIKARANG_TAMBUN buses (30 + 25 = 55 > 45 capacity)
+    // Expect 1 consolidated BEKASI_TIMUR bus (2 pax across 2 stops) + 2 split CIKARANG_TAMBUN buses (30 + 25 = 55 > 45 capacity)
     const tolBaratRuns = draftedRuns.filter((r) => r.corridor_code === bksTimur.corridor_code);
     const cibitungRuns = draftedRuns.filter((r) => r.corridor_code === cibitung.corridor_code);
     expect(tolBaratRuns.length).toBe(1);
-    expect(tolBaratRuns[0].passenger_count).toBe(5);
+    expect(tolBaratRuns[0].passenger_count).toBe(2);
     expect(cibitungRuns.length).toBeGreaterThanOrEqual(2);
 
-    // Zero-demand corridors (e.g., KARAWANG or BOGOR) must NOT appear
+    // Zero-demand corridors (e.g., KARAWANG or CIBARUSAH) must NOT appear
     expect(draftedRuns.every((r) => (r.passenger_count || 0) > 0)).toBe(true);
 
     // Create a dedicated separate Bus Driver account and assign to the consolidated TOL_BARAT bus

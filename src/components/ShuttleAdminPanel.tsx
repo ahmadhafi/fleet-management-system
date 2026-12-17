@@ -732,8 +732,8 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
                   value={newWaveForm.direction}
                   onChange={(e) => setNewWaveForm((p) => ({ ...p, direction: e.target.value as ShuttleDirection }))}
                 >
-                  <option value="OUTBOUND">OUTBOUND (SEIN-P -&gt; Main Road)</option>
-                  <option value="INBOUND">INBOUND (Main Road -&gt; SEIN-P)</option>
+                  <option value="OUTBOUND">OUTBOUND (SEIN-P -&gt; Pulang)</option>
+                  <option value="INBOUND">INBOUND (Berangkat -&gt; SEIN-P)</option>
                 </select>
                 <input
                   type="text"

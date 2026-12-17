@@ -3,7 +3,7 @@
  * Zero DOM or Leaflet imports so both frontend UI and Vitest unit/API tests can import directly.
  */
 
-import type { ShuttleDirection } from './shuttleCatalog';
+import { SHUTTLE_AREA_DIRECTORY, type ShuttleDirection } from './shuttleCatalog';
 
 export interface ShuttleCorridorRecord {
   id: number;
@@ -452,8 +452,42 @@ export function buildPiecewiseArterialGeometry(waypoints: Array<[number, number]
   return pts;
 }
 
+export function shuttleHaversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
+}
+
+export interface ResolvedDestinationPlace {
+  name: string;
+  address: string;
+  lat: number;
+  lon: number;
+  source: 'DIRECT_STOP' | 'AREA_DIRECTORY' | 'POI_INDEX' | 'GEOCODER' | 'USER_GPS';
+}
+
+export interface ShuttleBusRecommendation {
+  stop: ShuttleStopRecord;
+  distanceKm: number;
+  estimatedMinutes: number;
+  corridorStops: ShuttleStopRecord[];
+  activeRuns: ShuttleRunView[];
+  primaryBus: ShuttleBusRecord | null;
+  busCode: string;
+  routeLabel: string;
+  isActiveRun: boolean;
+}
+
+export type ShuttleCoverageStatus = 'DIRECT_STOP' | 'PASSED_NEARBY' | 'NEAREST_MAIN_ROAD' | 'OUT_OF_RANGE' | 'NOT_FOUND';
+
 export interface DestinationCheckResult {
   query: string;
+  coverageStatus: ShuttleCoverageStatus;
+  resolvedDestination: ResolvedDestinationPlace | null;
   matchedStops: ShuttleStopRecord[];
   passesThroughActiveRuns: ShuttleRunView[];
   passesThroughStandardBuses: Array<{
@@ -461,66 +495,195 @@ export interface DestinationCheckResult {
     corridorStops: ShuttleStopRecord[];
     matchedStop: ShuttleStopRecord;
     estimatedMinutes: number;
+    distanceKm?: number;
   }>;
+  recommendedBus: ShuttleBusRecommendation | null;
+  recommendations: ShuttleBusRecommendation[];
   passes: boolean;
 }
 
-/** Check whether any active wave run or standard SEIN-P main-road bus corridor passes through a user's destination/stop. */
+export function findShuttleAreaDirectoryMatch(query: string): ResolvedDestinationPlace | null {
+  const qNorm = String(query || '').trim().toLowerCase().replace(/[^\p{L}\p{N}\s.-]/gu, ' ').replace(/\s+/g, ' ');
+  if (!qNorm || qNorm.length < 2) return null;
+  const qTokens = qNorm.split(' ').filter((t) => t.length >= 2);
+
+  let best: { score: number; area: (typeof SHUTTLE_AREA_DIRECTORY)[number] } | null = null;
+  for (const area of SHUTTLE_AREA_DIRECTORY) {
+    const nameL = area.name.toLowerCase();
+    const addrL = area.address.toLowerCase();
+    const kws = area.keywords.map((k) => k.toLowerCase());
+    const hay = `${nameL} ${addrL} ${kws.join(' ')}`;
+
+    let score = 0;
+    if (kws.some((k) => k === qNorm) || nameL === qNorm) score += 200;
+    else if (kws.some((k) => qNorm.includes(k) || k.includes(qNorm))) score += 130;
+    else if (nameL.includes(qNorm) || addrL.includes(qNorm)) score += 110;
+
+    if (qTokens.length > 0) {
+      let matched = 0;
+      for (const tok of qTokens) {
+        if (hay.includes(tok)) matched += 1;
+      }
+      if (matched === qTokens.length) score += 80;
+      else if (matched > 0 && qTokens.length > 1) score += matched * 22;
+    }
+
+    if (score >= 70 && (!best || score > best.score)) {
+      best = { score, area };
+    }
+  }
+
+  if (!best) return null;
+  return {
+    name: best.area.name,
+    address: best.area.address,
+    lat: best.area.lat,
+    lon: best.area.lon,
+    source: 'AREA_DIRECTORY',
+  };
+}
+
+/**
+ * Check whether any active wave run or standard SEIN-P main-road bus corridor passes through
+ * or near a passenger's home/destination, and automatically recommend which bus & main-road stop to book.
+ */
 export function checkDestinationRouteMatch(params: {
   query?: string;
   stopId?: number | null;
+  resolvedLocation?: ResolvedDestinationPlace | null;
   stops: ShuttleStopRecord[];
   buses: ShuttleBusRecord[];
   activeRuns: ShuttleRunView[];
   direction?: ShuttleDirection;
 }): DestinationCheckResult {
-  const { query = '', stopId, stops, buses, activeRuns, direction = 'OUTBOUND' } = params;
+  const { query = '', stopId, resolvedLocation = null, stops, buses, activeRuns, direction = 'OUTBOUND' } = params;
   const activeStops = stops.filter((s) => Number(s.is_active ?? 1) === 1 && !s.is_hub);
   const hubStop = stops.find((s) => Number(s.is_hub) === 1 || s.code === 'SEIN_P');
+  const activeBuses = buses.filter((b) => Number(b.is_active ?? 1) === 1);
   const qNorm = String(query || '').trim().toLowerCase();
 
-  let matchedStops: ShuttleStopRecord[] = [];
+  const buildRecommendationForStop = (mStop: ShuttleStopRecord, distanceKm: number): ShuttleBusRecommendation => {
+    const corridorNonHub = activeStops.filter((s) => s.corridor_code === mStop.corridor_code);
+    const orderedCorridorStops = sortCorridorStopsForDirection(corridorNonHub, hubStop, direction);
+    const matchingRuns = activeRuns.filter((run) => Array.isArray(run.stop_ids) && run.stop_ids.some((sid) => Number(sid) === Number(mStop.id)));
+    const subBuses = activeBuses.filter((b) => b.default_sub_route_code === mStop.sub_route_code);
+    const corrBuses = subBuses.length > 0 ? subBuses : activeBuses.filter((b) => b.default_corridor_code === mStop.corridor_code);
+    const primaryBus = corrBuses[0] || null;
+    const primaryRun = matchingRuns[0] || null;
+
+    return {
+      stop: mStop,
+      distanceKm: Number(distanceKm.toFixed(1)),
+      estimatedMinutes: Math.max(5, Number(mStop.est_minutes_from_hub || 20)),
+      corridorStops: orderedCorridorStops,
+      activeRuns: matchingRuns,
+      primaryBus,
+      busCode: primaryRun?.bus_code || primaryBus?.bus_code || 'SHUTTLE',
+      routeLabel: primaryRun?.route_label || primaryBus?.default_route_label || mStop.sub_route_label || mStop.short_label,
+      isActiveRun: Boolean(primaryRun),
+    };
+  };
+
+  let directMatchedStops: ShuttleStopRecord[] = [];
   if (stopId && Number.isFinite(Number(stopId))) {
     const exact = activeStops.find((s) => s.id === Number(stopId));
-    if (exact) matchedStops = [exact];
+    if (exact) directMatchedStops = [exact];
   } else if (qNorm) {
-    matchedStops = activeStops.filter((s) => {
+    directMatchedStops = activeStops.filter((s) => {
       const haystack = `${s.name} ${s.short_label} ${s.road_name} ${s.sub_route_label || ''} ${s.code}`.toLowerCase();
       return haystack.includes(qNorm) || qNorm.split(/\s+/).every((tok) => tok.length >= 2 && haystack.includes(tok));
     });
   }
 
+  let effectiveResolved: ResolvedDestinationPlace | null = resolvedLocation;
+  let coverageStatus: ShuttleCoverageStatus = 'NOT_FOUND';
+  let recommendations: ShuttleBusRecommendation[] = [];
+
+  if (directMatchedStops.length > 0) {
+    coverageStatus = 'DIRECT_STOP';
+    const first = directMatchedStops[0];
+    effectiveResolved = effectiveResolved || {
+      name: first.name,
+      address: first.road_name,
+      lat: Number(first.latitude),
+      lon: Number(first.longitude),
+      source: 'DIRECT_STOP',
+    };
+    recommendations = directMatchedStops.slice(0, 3).map((st) => buildRecommendationForStop(st, 0));
+  } else {
+    // Try curated Bekasi/Cikarang/Karawang/Jakarta residential area directory if caller didn't supply geocoded location
+    if (!effectiveResolved && qNorm) {
+      effectiveResolved = findShuttleAreaDirectoryMatch(qNorm);
+    }
+
+    if (effectiveResolved && Number.isFinite(effectiveResolved.lat) && Number.isFinite(effectiveResolved.lon)) {
+      const ranked = activeStops
+        .map((st) => ({
+          stop: st,
+          distKm: shuttleHaversineKm(effectiveResolved!.lat, effectiveResolved!.lon, Number(st.latitude), Number(st.longitude)),
+        }))
+        .sort((a, b) => a.distKm - b.distKm);
+
+      if (ranked.length > 0) {
+        const nearestDist = ranked[0].distKm;
+        if (nearestDist <= 4.5) {
+          coverageStatus = 'PASSED_NEARBY';
+        } else if (nearestDist <= 15) {
+          coverageStatus = 'NEAREST_MAIN_ROAD';
+        } else {
+          coverageStatus = 'OUT_OF_RANGE';
+        }
+        recommendations = ranked.slice(0, 3).map((r) => buildRecommendationForStop(r.stop, r.distKm));
+      }
+    }
+  }
+
+  const matchedStops =
+    coverageStatus === 'OUT_OF_RANGE' || coverageStatus === 'NOT_FOUND'
+      ? []
+      : recommendations.map((r) => r.stop);
+
   const matchedIds = new Set(matchedStops.map((s) => s.id));
-  const passesThroughActiveRuns = activeRuns.filter((run) =>
-    Array.isArray(run.stop_ids) && run.stop_ids.some((sid) => matchedIds.has(Number(sid)))
+  const passesThroughActiveRuns = activeRuns.filter(
+    (run) => Array.isArray(run.stop_ids) && run.stop_ids.some((sid) => matchedIds.has(Number(sid)))
   );
 
   const passesThroughStandardBuses: DestinationCheckResult['passesThroughStandardBuses'] = [];
-  const activeBuses = buses.filter((b) => Number(b.is_active ?? 1) === 1);
-
-  for (const mStop of matchedStops) {
-    const corridorNonHub = activeStops.filter((s) => s.corridor_code === mStop.corridor_code);
-    const orderedCorridorStops = sortCorridorStopsForDirection(corridorNonHub, hubStop, direction);
-    // Find buses primarily serving this sub-route or corridor
-    const subBuses = activeBuses.filter((b) => b.default_sub_route_code === mStop.sub_route_code);
+  const seenBusStop = new Set<string>();
+  for (const rec of recommendations) {
+    if (coverageStatus === 'OUT_OF_RANGE') break;
+    const subBuses = activeBuses.filter((b) => b.default_sub_route_code === rec.stop.sub_route_code);
     const corrBuses =
-      subBuses.length > 0 ? subBuses : activeBuses.filter((b) => b.default_corridor_code === mStop.corridor_code);
-
+      subBuses.length > 0 ? subBuses : activeBuses.filter((b) => b.default_corridor_code === rec.stop.corridor_code);
     for (const bus of corrBuses) {
+      const key = `${bus.id}:${rec.stop.id}`;
+      if (seenBusStop.has(key)) continue;
+      seenBusStop.add(key);
       passesThroughStandardBuses.push({
         bus,
-        corridorStops: orderedCorridorStops,
-        matchedStop: mStop,
-        estimatedMinutes: Math.max(5, Number(mStop.est_minutes_from_hub || 20)),
+        corridorStops: rec.corridorStops,
+        matchedStop: rec.stop,
+        estimatedMinutes: rec.estimatedMinutes,
+        distanceKm: rec.distanceKm,
       });
     }
   }
 
+  const recommendedBus = recommendations[0] || null;
+  const passes =
+    coverageStatus === 'DIRECT_STOP' ||
+    coverageStatus === 'PASSED_NEARBY' ||
+    coverageStatus === 'NEAREST_MAIN_ROAD';
+
   return {
     query,
+    coverageStatus,
+    resolvedDestination: effectiveResolved,
     matchedStops,
     passesThroughActiveRuns,
     passesThroughStandardBuses,
-    passes: matchedStops.length > 0 && (passesThroughActiveRuns.length > 0 || passesThroughStandardBuses.length > 0),
+    recommendedBus,
+    recommendations,
+    passes,
   };
 }

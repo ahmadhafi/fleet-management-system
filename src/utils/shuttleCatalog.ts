@@ -690,16 +690,62 @@ export const DEFAULT_SHUTTLE_WAVES: ShuttleDefaultWaveDef[] = [
   {
     departureTime: '06:00',
     direction: 'INBOUND',
-    title: 'Morning Shift Inbound (Main Road → SEIN-P)',
+    title: 'Shift Pagi (Berangkat -> SEIN-P)',
   },
   {
     departureTime: '16:35',
     direction: 'OUTBOUND',
-    title: 'Regular Shift Departure (SEIN-P → Main Road)',
+    title: 'Pulang Reguler (SEIN-P -> Pulang)',
   },
   {
     departureTime: '19:00',
     direction: 'OUTBOUND',
-    title: 'Overtime Shift Departure (SEIN-P → Main Road)',
+    title: 'Pulang Lembur (SEIN-P -> Pulang)',
   },
+];
+
+export interface ShuttleAreaDef {
+  name: string;
+  address: string;
+  lat: number;
+  lon: number;
+  keywords: string[];
+}
+
+/**
+ * Curated residential areas, housing complexes & landmarks across Cikarang, Bekasi, Karawang, and Jakarta
+ * so employees can type their home area (even narrow residential streets/perumahan) and get an instant
+ * nearest main-road stop + bus route recommendation.
+ */
+export const SHUTTLE_AREA_DIRECTORY: ShuttleAreaDef[] = [
+  { name: 'Grand Wisata Bekasi', address: 'Lambangsari, Tambun Selatan, Bekasi', lat: -6.2785, lon: 107.0432, keywords: ['grand wisata', 'grandwisata', 'lambangsari', 'mustika jaya'] },
+  { name: 'Metland Tambun', address: 'Jl. Sultan Hasanudin, Tambun Selatan, Bekasi', lat: -6.2562, lon: 107.0585, keywords: ['metland tambun', 'tambun selatan', 'mangunjaya', 'mekarsari'] },
+  { name: 'Metland Cibitung', address: 'Wanajaya, Cibitung, Bekasi', lat: -6.2535, lon: 107.0878, keywords: ['metland cibitung', 'wanajaya', 'wancimekar', 'telaga murni'] },
+  { name: 'Kawasan Industri MM2100', address: 'Cikarang Barat, Bekasi', lat: -6.298, lon: 107.0925, keywords: ['mm2100', 'mm 2100', 'gandamekar', 'cikarang barat'] },
+  { name: 'EJIP / Hyundai / Delta Silicon', address: 'Cikarang Selatan, Bekasi', lat: -6.3315, lon: 107.129, keywords: ['ejip', 'hyundai', 'delta silicon', 'cikarang selatan', 'sukaresmi'] },
+  { name: 'Meikarta / Orange County', address: 'Cibatu, Cikarang Selatan, Bekasi', lat: -6.342, lon: 107.152, keywords: ['meikarta', 'orange county', 'cibatu', 'central park meikarta'] },
+  { name: 'Kota Deltamas / Cikarang Pusat', address: 'Sukamahi, Cikarang Pusat, Bekasi', lat: -6.368, lon: 107.1765, keywords: ['deltamas', 'kota deltamas', 'cikarang pusat', 'pemda bekasi', 'aeon deltamas'] },
+  { name: 'Jababeka Residence / President University', address: 'Mekarmukti, Cikarang Utara, Bekasi', lat: -6.2848, lon: 107.1705, keywords: ['jababeka', 'president university', 'presuniv', 'mekarmukti', 'living plaza jababeka'] },
+  { name: 'Summarecon Bekasi', address: 'Marga Mulya, Bekasi Utara', lat: -6.2261, lon: 107.0011, keywords: ['summarecon', 'summarecon bekasi', 'smb', 'marga mulya', 'bekasi utara'] },
+  { name: 'Harapan Indah Bekasi', address: 'Medan Satria, Bekasi', lat: -6.1886, lon: 106.9746, keywords: ['harapan indah', 'kota harapan indah', 'khi', 'medan satria', 'pejuang'] },
+  { name: 'Grand Galaxy City / Pekayon', address: 'Jaka Setia, Bekasi Selatan', lat: -6.2698, lon: 106.9748, keywords: ['galaxy', 'grand galaxy', 'pekayon', 'jaka setia', 'bekasi selatan'] },
+  { name: 'Kemang Pratama Bekasi', address: 'Bojong Rawalumbu, Rawalumbu, Bekasi', lat: -6.2775, lon: 106.9922, keywords: ['kemang pratama', 'rawalumbu', 'bojong rawalumbu', 'narogong', 'bantargebang'] },
+  { name: 'Perumnas 3 Bekasi Timur', address: 'Aren Jaya, Bekasi Timur', lat: -6.247, lon: 107.0245, keywords: ['perumnas 3', 'aren jaya', 'duren jaya', 'bekasi jaya', 'bekasi timur'] },
+  { name: 'Mustika Jaya / Dukuh Zamrud', address: 'Mustika Jaya, Bekasi', lat: -6.296, lon: 107.0295, keywords: ['mustika jaya', 'dukuh zamrud', 'mutiara gading', 'vida bekasi', 'padurenan'] },
+  { name: 'Jatiasih / Komsen Bekasi', address: 'Jatiasih, Kota Bekasi', lat: -6.2945, lon: 106.9602, keywords: ['jatiasih', 'jati asih', 'komsen', 'jatikramat', 'jatimekar', 'wibawa mukti'] },
+  { name: 'Pondok Gede / Jatiwaringin', address: 'Pondok Gede, Bekasi', lat: -6.2835, lon: 106.9125, keywords: ['pondok gede', 'jatiwaringin', 'jati waringin', 'jatimakmur', 'jaticempaka'] },
+  { name: 'Kalimalang / Pondok Kelapa / Duren Sawit', address: 'Duren Sawit, Jakarta Timur', lat: -6.2455, lon: 106.9255, keywords: ['kalimalang', 'pondok kelapa', 'duren sawit', 'pondok bambu', 'buaran', 'klender'] },
+  { name: 'Bintara / Kranji Bekasi Barat', address: 'Bekasi Barat, Kota Bekasi', lat: -6.2295, lon: 106.9585, keywords: ['bintara', 'kranji', 'jakasampurna', 'kota baru', 'bekasi barat'] },
+  { name: 'Perumnas 1 & 2 / Kayuringin Bekasi', address: 'Kayuringin Jaya, Bekasi Selatan', lat: -6.243, lon: 106.985, keywords: ['perumnas 1', 'perumnas 2', 'kayuringin', 'stadion patriot', 'mega bekasi', 'metropolitan mall'] },
+  { name: 'Telukjambe / Galuh Mas Karawang', address: 'Telukjambe Timur, Karawang', lat: -6.3185, lon: 107.291, keywords: ['telukjambe', 'teluk jambe', 'galuh mas', 'resinda', 'karawang barat', 'karawang'] },
+  { name: 'Klari / Kosambi / Karawang Timur', address: 'Klari, Karawang', lat: -6.3515, lon: 107.362, keywords: ['klari', 'kosambi', 'karawang timur', 'johar', 'tuparev'] },
+  { name: 'Cikarang Utara / Karangasih / Waluya', address: 'Cikarang Utara, Bekasi', lat: -6.2565, lon: 107.163, keywords: ['cikarang utara', 'karangasih', 'waluya', 'pilar', 'sgc', 'sukaraya'] },
+  { name: 'Setu / Serang Baru / Cibarusah', address: 'Serang Baru, Bekasi', lat: -6.3575, lon: 107.072, keywords: ['setu', 'serang baru', 'cibarusah', 'sukaragam', 'mega regency', 'telajung'] },
+  { name: 'Tambun Utara / Babelan / Sriamur', address: 'Tambun Utara, Bekasi', lat: -6.212, lon: 107.058, keywords: ['tambun utara', 'babelan', 'sriamur', 'jejalen', 'satria jaya', 'vila gading harapan'] },
+  { name: 'Cibubur / Ciracas / Cijantung', address: 'Ciracas, Jakarta Timur', lat: -6.336, lon: 106.878, keywords: ['cibubur', 'ciracas', 'cijantung', 'kalisari', 'susukan', 'kampung rambutan'] },
+  { name: 'Kramat Jati / Cililitan / Halim', address: 'Kramat Jati, Jakarta Timur', lat: -6.265, lon: 106.8665, keywords: ['kramat jati', 'cililitan', 'pgc', 'halim', 'cawang', 'condet', 'tmii'] },
+  { name: 'Rawamangun / Pulogadung / Kelapa Gading', address: 'Pulogadung, Jakarta Timur', lat: -6.1975, lon: 106.8905, keywords: ['rawamangun', 'pulogadung', 'pulo gadung', 'kelapa gading', 'sunter', 'penggilingan', 'pulogebang'] },
+  { name: 'Kampung Melayu / Matraman / Tebet', address: 'Jatinegara, Jakarta Timur', lat: -6.224, lon: 106.866, keywords: ['kampung melayu', 'matraman', 'tebet', 'bidara cina', 'cipinang', 'manggarai'] },
+  { name: 'Pancoran / Kalibata / Pasar Minggu', address: 'Pancoran, Jakarta Selatan', lat: -6.256, lon: 106.844, keywords: ['pancoran', 'kalibata', 'pasar minggu', 'pejaten', 'duren tiga', 'mampang'] },
+  { name: 'Kuningan / Sudirman / Senayan / Kemang', address: 'Kebayoran Baru, Jakarta Selatan', lat: -6.238, lon: 106.814, keywords: ['kuningan', 'sudirman', 'senayan', 'kemang', 'kebayoran', 'pondok indah', 'fatmawati', 'cilandak', 'tb simatupang'] },
 ];

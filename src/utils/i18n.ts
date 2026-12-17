@@ -1735,6 +1735,15 @@ export const TRANSLATION_ITEMS: TranslationItem[] = [
   { en: 'GPS Online', id: 'GPS Aktif', ko: 'GPS 온라인' },
   { en: 'GPS Standby', id: 'GPS Siaga', ko: 'GPS 대기' },
   { en: 'My Assigned Shuttle Runs', id: 'Jadwal Tugas Bus Saya', ko: '내 배정 셔틀 노선' },
+  { en: 'SEIN-P -> Pulang', id: 'SEIN-P -> Pulang', ko: 'SEIN-P -> 퇴근' },
+  { en: 'Berangkat -> SEIN-P', id: 'Berangkat -> SEIN-P', ko: '출근 -> SEIN-P' },
+  { en: '1 Kursi / Akun', id: '1 Kursi / Akun', ko: '계정당 1석' },
+  { en: 'Cek Jurusan', id: 'Cek Jurusan', ko: '노선 추천' },
+  { en: 'Lokasi Saya', id: 'Lokasi Saya', ko: '내 위치' },
+  { en: 'Pesan 1 Kursi Bus Ini', id: 'Pesan 1 Kursi Bus Ini', ko: '이 버스 1석 예약' },
+  { en: 'Saran Bus untuk Anda Pesan', id: 'Saran Bus untuk Anda Pesan', ko: '추천 셔틀버스 노선' },
+  { en: 'Cari Bus dari Alamat', id: 'Cari Bus dari Alamat', ko: '주소로 버스 찾기' },
+  { en: 'Pilih Titik Ini', id: 'Pilih Titik Ini', ko: '이 정류장 선택' },
 ];
 
 /**

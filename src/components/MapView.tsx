@@ -254,6 +254,7 @@ export interface ShuttleMapOverlay {
   stops?: ShuttleStopMapPin[];
   buses?: ShuttleBusMapPin[];
   routeGeometry?: Array<[number, number]> | null;
+  targetPin?: { name: string; address?: string; lat: number; lon: number; connectTo?: { lat: number; lon: number } | null } | null;
   fitKey?: string;
 }
 
@@ -1593,6 +1594,44 @@ export const MapView: React.FC<MapViewProps> = ({
           }${b.lastGpsAt ? `<br/>GPS: ${escapeHtml(new Date(b.lastGpsAt).toLocaleTimeString())}` : ''}</div>`
         );
       });
+    }
+
+    if (shuttleOverlay.targetPin && Number.isFinite(shuttleOverlay.targetPin.lat) && Number.isFinite(shuttleOverlay.targetPin.lon)) {
+      const tp = shuttleOverlay.targetPin;
+      boundPts.push([tp.lat, tp.lon]);
+      if (tp.connectTo && Number.isFinite(tp.connectTo.lat) && Number.isFinite(tp.connectTo.lon)) {
+        L.polyline(
+          [
+            [tp.connectTo.lat, tp.connectTo.lon],
+            [tp.lat, tp.lon],
+          ],
+          {
+            color: '#d97706',
+            weight: 3,
+            opacity: 0.9,
+            dashArray: '6, 8',
+          }
+        ).addTo(shuttleLayer);
+      }
+      const targetIcon = L.divIcon({
+        className: 'gf-leaflet-marker',
+        html: `
+          <div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-50%);">
+            <div style="background:#0f172a;color:#fef3c7;padding:3px 9px;border-radius:8px;font-size:10.5px;font-weight:800;white-space:nowrap;border:1.5px solid #d97706;margin-bottom:4px;box-shadow:0 2px 8px rgba(0,0,0,0.3);">
+              Tujuan: ${escapeHtml(tp.name.slice(0, 26))}
+            </div>
+            <div style="width:22px;height:22px;border-radius:9999px;background:#d97706;color:#ffffff;border:2.5px solid #ffffff;box-shadow:0 3px 10px rgba(217,119,6,0.45);display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:900;">
+              T
+            </div>
+          </div>
+        `,
+        iconSize: [0, 0],
+        iconAnchor: [0, 0],
+      });
+      const m = L.marker([tp.lat, tp.lon], { icon: targetIcon, zIndexOffset: 720 }).addTo(shuttleLayer);
+      m.bindPopup(
+        `<div style="font-size:12px;"><strong>${escapeHtml(tp.name)}</strong>${tp.address ? `<br/>${escapeHtml(tp.address)}` : ''}</div>`
+      );
     }
 
     if (shuttleOverlay.fitKey && shuttleOverlay.fitKey !== lastShuttleFitKeyRef.current && boundPts.length > 0) {

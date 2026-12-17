@@ -5,13 +5,16 @@ import { recordAudit } from './audit.ts';
 import { sendUserNotification } from './push.ts';
 import { liveEvents } from './events.ts';
 import { buildSimplePdf, REPORT_PAGE_TOOLBAR_SCRIPT, type PdfLine } from './simple-pdf.ts';
+import { searchIndonesianPois } from './indonesian-pois.ts';
 import { DEFAULT_SHUTTLE_WAVES, type ShuttleDirection } from '../utils/shuttleCatalog.ts';
 import {
   autoDraftShuttleWaveRuns,
   buildMainRoadControlWaypoints,
   buildPiecewiseArterialGeometry,
   checkDestinationRouteMatch,
+  findShuttleAreaDirectoryMatch,
   sortCorridorStopsForDirection,
+  type ResolvedDestinationPlace,
   type ShuttleBusRecord,
   type ShuttleCorridorRecord,
   type ShuttleOrderRecord,
@@ -736,11 +739,13 @@ export function registerShuttleRoutes(app: Express): void {
     });
   });
 
-  // 6. Destination / Route Checker ("Does the Shuttle Bus pass through my destination?")
+  // 6. Destination / Route Checker ("Does the Shuttle Bus pass through my home/destination?")
   app.get('/api/shuttle/check-destination', requireAuth, async (req: Request, res: Response) => {
     const db = getDb();
     const query = String(req.query.q || '').trim();
     const stopId = req.query.stop_id ? Number(req.query.stop_id) : null;
+    const rawLat = req.query.lat !== undefined && req.query.lat !== '' ? Number(req.query.lat) : NaN;
+    const rawLon = req.query.lon !== undefined && req.query.lon !== '' ? Number(req.query.lon) : NaN;
     const serviceDate = String(req.query.service_date || getTodayWibDateStr()).trim();
     const departureTime = String(req.query.departure_time || '').trim();
     const direction = String(req.query.direction || 'OUTBOUND').toUpperCase() === 'INBOUND' ? 'INBOUND' : 'OUTBOUND';
@@ -764,16 +769,85 @@ export function registerShuttleRoutes(app: Express): void {
       }
     }
 
+    // Resolve destination coordinates if user passed lat/lon or typed a home neighborhood/address not literally named in shuttle_stops
+    let resolvedLocation: ResolvedDestinationPlace | null = null;
+    if (Number.isFinite(rawLat) && Number.isFinite(rawLon) && rawLat >= -11.5 && rawLat <= 6.5 && rawLon >= 94.5 && rawLon <= 141.5) {
+      resolvedLocation = {
+        name: query || 'Lokasi Anda Saat Ini',
+        address: `Koordinat (${rawLat.toFixed(5)}, ${rawLon.toFixed(5)})`,
+        lat: rawLat,
+        lon: rawLon,
+        source: 'USER_GPS',
+      };
+    } else if (!stopId && query.length >= 2) {
+      const qLower = query.toLowerCase();
+      const hasDirectStop = stops.some((s) => {
+        if (s.is_hub || Number(s.is_active) !== 1) return false;
+        const hay = `${s.name} ${s.short_label} ${s.road_name} ${s.sub_route_label || ''} ${s.code}`.toLowerCase();
+        return hay.includes(qLower) || qLower.split(/\s+/).every((tok) => tok.length >= 2 && hay.includes(tok));
+      });
+      if (!hasDirectStop) {
+        // 1. Curated Greater Bekasi / Cikarang / Karawang / Jakarta Residential Areas
+        resolvedLocation = findShuttleAreaDirectoryMatch(query);
+
+        // 2. Nationwide Indonesian POI Directory
+        if (!resolvedLocation) {
+          const poiMatches = searchIndonesianPois(query, 5);
+          if (poiMatches.length > 0) {
+            const top = poiMatches[0];
+            resolvedLocation = {
+              name: top.name,
+              address: top.address,
+              lat: Number(top.lat),
+              lon: Number(top.lon),
+              source: 'POI_INDEX',
+            };
+          }
+        }
+
+        // 3. Live Geocoder Fallback (ArcGIS World Geocoder biased near SEIN-P Jababeka)
+        if (!resolvedLocation) {
+          try {
+            const url = `https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?SingleLine=${encodeURIComponent(
+              query
+            )}&countryCode=IDN&location=107.1356,-6.2875&maxLocations=3&outFields=PlaceName,Place_addr,Match_addr&f=pjson`;
+            const resp = await fetch(url, {
+              headers: { Accept: 'application/json' },
+              signal: AbortSignal.timeout(2500),
+            });
+            if (resp.ok) {
+              const data = (await resp.json()) as { candidates?: Array<any> };
+              const cand = Array.isArray(data.candidates) ? data.candidates[0] : null;
+              const lat = Number(cand?.location?.y);
+              const lon = Number(cand?.location?.x);
+              if (Number.isFinite(lat) && Number.isFinite(lon) && lat >= -11.5 && lat <= 6.5 && lon >= 94.5 && lon <= 141.5) {
+                resolvedLocation = {
+                  name: String(cand.attributes?.PlaceName || cand.address?.split(',')[0] || query).trim(),
+                  address: String(cand.attributes?.Place_addr || cand.attributes?.Match_addr || cand.address || query).trim(),
+                  lat,
+                  lon,
+                  source: 'GEOCODER',
+                };
+              }
+            }
+          } catch {
+            // offline / timeout gracefully ignored
+          }
+        }
+      }
+    }
+
     const result = checkDestinationRouteMatch({
       query,
       stopId,
+      resolvedLocation,
       stops,
       buses,
       activeRuns,
       direction,
     });
 
-    // Attach main-road geometry preview for the primary matched stop/corridor
+    // Attach main-road geometry preview for the primary recommended stop/corridor
     let previewGeometry: Array<[number, number]> = [];
     let previewCorridorStops: ShuttleStopRecord[] = [];
     if (result.passesThroughActiveRuns.length > 0 && Array.isArray(result.passesThroughActiveRuns[0].geometry)) {
@@ -785,6 +859,13 @@ export function registerShuttleRoutes(app: Express): void {
         hub,
         direction
       );
+    } else if (result.recommendedBus && result.recommendedBus.corridorStops.length > 0) {
+      previewCorridorStops = result.recommendedBus.corridorStops;
+      const firstNonHub = previewCorridorStops.find((s) => !s.is_hub);
+      const corr = corridors.find((c) => c.code === firstNonHub?.corridor_code);
+      const anchorWaypoints = corr ? parseJsonArray<[number, number]>(corr.anchor_waypoints_json, []) : [];
+      const wps = buildMainRoadControlWaypoints({ orderedStops: previewCorridorStops, anchorWaypoints });
+      previewGeometry = buildPiecewiseArterialGeometry(wps);
     } else if (result.passesThroughStandardBuses.length > 0) {
       previewCorridorStops = result.passesThroughStandardBuses[0].corridorStops;
       const firstNonHub = previewCorridorStops.find((s) => !s.is_hub);
@@ -903,7 +984,7 @@ export function registerShuttleRoutes(app: Express): void {
 
     const defaultTitle =
       String(title || '').trim() ||
-      `${dir === 'INBOUND' ? 'Inbound Pickup' : 'Shift Departure'} (${depTime} WIB)`;
+      `${dir === 'INBOUND' ? 'Berangkat -> SEIN-P' : 'SEIN-P -> Pulang'} (${depTime} WIB)`;
     const ins = db
       .prepare(
         `INSERT INTO shuttle_waves (service_date, departure_time, direction, title, status)
@@ -916,7 +997,7 @@ export function registerShuttleRoutes(app: Express): void {
     res.status(201).json({ wave });
   });
 
-  // 8. Employee Order Seat (Strictly Main-Road Approved Stops Only)
+  // 8. Employee Order Seat (Strictly Main-Road Approved Stops Only, Strictly 1 Seat Per Account)
   app.post('/api/shuttle/orders', requireAuth, (req: Request, res: Response) => {
     const db = getDb();
     const user = req.user!;
@@ -925,7 +1006,11 @@ export function registerShuttleRoutes(app: Express): void {
 
     const pickId = Number(pickup_stop_id);
     const dropId = Number(dropoff_stop_id);
-    const paxCount = Math.max(1, Math.min(10, Math.round(Number(passenger_count || 1))));
+    if (passenger_count !== undefined && passenger_count !== null && Number(passenger_count) !== 1) {
+      res.status(400).json({ error: 'Maksimal 1 kursi per akun untuk setiap keberangkatan Shuttle Bus (1 seat per account limit).' });
+      return;
+    }
+    const paxCount = 1;
 
     if (!Number.isInteger(pickId) || !Number.isInteger(dropId) || pickId <= 0 || dropId <= 0) {
       res.status(400).json({ error: 'Approved main-road pick-up and drop-off stops are required' });
