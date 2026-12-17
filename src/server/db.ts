@@ -3,6 +3,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createDatabaseEngine, type SqliteDatabaseEngine } from './sqlite-compat.ts';
+import {
+  DEFAULT_SHUTTLE_BUSES,
+  DEFAULT_SHUTTLE_CORRIDORS,
+  DEFAULT_SHUTTLE_STOPS,
+} from '../utils/shuttleCatalog.ts';
 
 export type AppDatabase = SqliteDatabaseEngine;
 
@@ -1204,6 +1209,203 @@ function initializeSchema(db: AppDatabase) {
       CREATE INDEX IF NOT EXISTS idx_trip_ratings_driver ON trip_ratings (driver_profile_id, id DESC);
     `);
   } catch {}
+
+  // Shuttle Bus driver distinction on users + Shuttle Bus schema tables
+  try {
+    db.exec("ALTER TABLE users ADD COLUMN driver_kind TEXT NOT NULL DEFAULT 'COMPANY_CAR';");
+  } catch {}
+  try {
+    db.exec('ALTER TABLE users ADD COLUMN shuttle_bus_id INTEGER;');
+  } catch {}
+
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS shuttle_corridors (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        code TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        super_region TEXT,
+        anchor_waypoints_json TEXT NOT NULL DEFAULT '[]',
+        is_active INTEGER NOT NULL DEFAULT 1,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS shuttle_stops (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        code TEXT NOT NULL UNIQUE,
+        corridor_id INTEGER NOT NULL REFERENCES shuttle_corridors(id),
+        name TEXT NOT NULL,
+        short_label TEXT NOT NULL,
+        sub_route_code TEXT,
+        sub_route_label TEXT,
+        road_name TEXT NOT NULL,
+        road_type TEXT NOT NULL DEFAULT 'PRIMARY_ARTERIAL' CHECK (road_type IN ('FACTORY_HUB', 'TOLL_EXIT', 'PRIMARY_ARTERIAL')),
+        latitude REAL NOT NULL CHECK (latitude >= -90 AND latitude <= 90),
+        longitude REAL NOT NULL CHECK (longitude >= -180 AND longitude <= 180),
+        sequence_order INTEGER NOT NULL DEFAULT 10,
+        est_minutes_from_hub INTEGER NOT NULL DEFAULT 15,
+        is_hub INTEGER NOT NULL DEFAULT 0,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS shuttle_buses (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        bus_code TEXT NOT NULL UNIQUE,
+        vendor_name TEXT NOT NULL DEFAULT 'Charter Bus',
+        bus_category TEXT NOT NULL DEFAULT 'BIG_BUS' CHECK (bus_category IN ('BIG_BUS', 'MEDIUM_BUS')),
+        seat_capacity INTEGER NOT NULL DEFAULT 45,
+        registration_plate TEXT,
+        default_route_label TEXT,
+        default_corridor_code TEXT,
+        default_sub_route_code TEXT,
+        driver_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        is_online INTEGER NOT NULL DEFAULT 0,
+        last_lat REAL,
+        last_lon REAL,
+        last_accuracy_meters REAL,
+        last_gps_at TEXT,
+        last_phone_state TEXT,
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS shuttle_waves (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        service_date TEXT NOT NULL,
+        departure_time TEXT NOT NULL,
+        direction TEXT NOT NULL DEFAULT 'OUTBOUND' CHECK (direction IN ('INBOUND', 'OUTBOUND')),
+        title TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'DRAFTED', 'PUBLISHED', 'COMPLETED')),
+        notes TEXT,
+        published_at TEXT,
+        published_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        UNIQUE(service_date, departure_time, direction)
+      );
+
+      CREATE TABLE IF NOT EXISTS shuttle_schedule_runs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        wave_id INTEGER NOT NULL REFERENCES shuttle_waves(id) ON DELETE CASCADE,
+        bus_id INTEGER REFERENCES shuttle_buses(id) ON DELETE SET NULL,
+        bus_code TEXT NOT NULL,
+        route_label TEXT NOT NULL,
+        corridor_code TEXT,
+        direction TEXT NOT NULL DEFAULT 'OUTBOUND' CHECK (direction IN ('INBOUND', 'OUTBOUND')),
+        seat_capacity INTEGER NOT NULL DEFAULT 45,
+        stop_ids_json TEXT NOT NULL DEFAULT '[]',
+        geometry_json TEXT NOT NULL DEFAULT '[]',
+        distance_km REAL NOT NULL DEFAULT 0,
+        duration_min INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT', 'PUBLISHED')),
+        trip_status TEXT NOT NULL DEFAULT 'SCHEDULED' CHECK (trip_status IN ('SCHEDULED', 'IN_PROGRESS', 'COMPLETED')),
+        current_stop_index INTEGER NOT NULL DEFAULT 0,
+        reached_stop_ids_json TEXT NOT NULL DEFAULT '[]',
+        started_at TEXT,
+        completed_at TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS shuttle_orders (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        wave_id INTEGER NOT NULL REFERENCES shuttle_waves(id) ON DELETE CASCADE,
+        service_date TEXT NOT NULL,
+        departure_time TEXT NOT NULL,
+        direction TEXT NOT NULL DEFAULT 'OUTBOUND' CHECK (direction IN ('INBOUND', 'OUTBOUND')),
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        passenger_count INTEGER NOT NULL DEFAULT 1,
+        pickup_stop_id INTEGER NOT NULL REFERENCES shuttle_stops(id),
+        dropoff_stop_id INTEGER NOT NULL REFERENCES shuttle_stops(id),
+        notes TEXT,
+        status TEXT NOT NULL DEFAULT 'ORDERED' CHECK (status IN ('ORDERED', 'ASSIGNED', 'BOARDED', 'CANCELLED')),
+        assigned_run_id INTEGER REFERENCES shuttle_schedule_runs(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS shuttle_bus_location_reports (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        shuttle_bus_id INTEGER NOT NULL REFERENCES shuttle_buses(id) ON DELETE CASCADE,
+        driver_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        run_id INTEGER REFERENCES shuttle_schedule_runs(id) ON DELETE SET NULL,
+        latitude REAL,
+        longitude REAL,
+        accuracy_meters REAL,
+        capture_time TEXT NOT NULL,
+        server_receipt_time TEXT NOT NULL,
+        permission_state TEXT NOT NULL DEFAULT 'GRANTED' CHECK (permission_state IN ('GRANTED', 'DENIED', 'UNAVAILABLE')),
+        phone_state TEXT DEFAULT 'FOREGROUND'
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_shuttle_orders_wave_user ON shuttle_orders (wave_id, user_id, status);
+      CREATE INDEX IF NOT EXISTS idx_shuttle_runs_wave ON shuttle_schedule_runs (wave_id, status, bus_id);
+      CREATE INDEX IF NOT EXISTS idx_shuttle_gps_bus_id ON shuttle_bus_location_reports (shuttle_bus_id, id DESC);
+    `);
+  } catch {}
+}
+
+/**
+ * Idempotently seeds approved main-road corridors, main-road stops, and the 14 charter buses.
+ * Never seeds dummy users, vehicles, driver_profiles, or trips so clean production installs remain strict.
+ */
+export function seedShuttleCatalog(db: AppDatabase) {
+  const insCorridor = db.prepare(`
+    INSERT OR IGNORE INTO shuttle_corridors (code, name, super_region, anchor_waypoints_json, is_active, sort_order)
+    VALUES (?, ?, ?, ?, 1, ?)
+  `);
+  for (const c of DEFAULT_SHUTTLE_CORRIDORS) {
+    insCorridor.run(c.code, c.name, c.superRegion, JSON.stringify(c.anchorWaypoints), c.sortOrder);
+  }
+
+  const corridorRows = db.prepare('SELECT id, code FROM shuttle_corridors').all() as Array<{ id: number; code: string }>;
+  const corrIdByCode = new Map<string, number>(corridorRows.map((r) => [r.code, r.id]));
+
+  const insStop = db.prepare(`
+    INSERT OR IGNORE INTO shuttle_stops (
+      code, corridor_id, name, short_label, sub_route_code, sub_route_label,
+      road_name, road_type, latitude, longitude, sequence_order, est_minutes_from_hub, is_hub, is_active
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+  `);
+  for (const s of DEFAULT_SHUTTLE_STOPS) {
+    const cid = corrIdByCode.get(s.corridorCode);
+    if (!cid) continue;
+    insStop.run(
+      s.code,
+      cid,
+      s.name,
+      s.shortLabel,
+      s.subRouteCode,
+      s.subRouteLabel,
+      s.roadName,
+      s.roadType,
+      s.lat,
+      s.lon,
+      s.sequenceOrder,
+      s.estMinutesFromHub,
+      s.isHub ? 1 : 0
+    );
+  }
+
+  const insBus = db.prepare(`
+    INSERT OR IGNORE INTO shuttle_buses (
+      bus_code, vendor_name, bus_category, seat_capacity, registration_plate,
+      default_route_label, default_corridor_code, default_sub_route_code, is_active
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+  `);
+  for (const b of DEFAULT_SHUTTLE_BUSES) {
+    insBus.run(
+      b.busCode,
+      b.vendorName,
+      b.busCategory,
+      b.seatCapacity,
+      b.registrationPlate,
+      b.defaultRouteLabel,
+      b.defaultCorridorCode,
+      b.defaultSubRouteCode
+    );
+  }
 }
 
 export const COMPANY_GROUPS: ReadonlyArray<readonly [string, string]> = [
@@ -1277,6 +1479,9 @@ function seedDatabaseIfEmpty(db: AppDatabase) {
     // Idempotent upgrade for existing production databases created with the original 12 groups (or deactivated Driver G)
     ensureDriverGroup(db);
   }
+
+  // Always ensure approved Shuttle Bus corridors, main-road stops & 14 charter buses exist
+  seedShuttleCatalog(db);
 
   const insertSetting = db.prepare('INSERT OR IGNORE INTO system_settings (key, value) VALUES (?, ?)');
   insertSetting.run('gps_stale_threshold_minutes', '25');
@@ -1395,6 +1600,22 @@ export function seedDemoFixtures(db: AppDatabase, options?: { force?: boolean })
     assignDefaultDrv.run(drvAndiProfId, veh6Id);
     assignDefaultDrv.run(drvCitraProfId, veh7Id);
     assignDefaultDrv.run(drvDeniProfId, veh8Id);
+
+    // Separate Demo Bus Driver Accounts (inserted after #10 emp_sara so IDs #1..#10 stay unchanged, and isolated from driver_profiles)
+    const bus36 = db.prepare("SELECT id FROM shuttle_buses WHERE bus_code = '36 XO' LIMIT 1").get() as { id: number } | undefined;
+    const busL50 = db.prepare("SELECT id FROM shuttle_buses WHERE bus_code = 'L 50' LIMIT 1").get() as { id: number } | undefined;
+    const insBusDriver = db.prepare(`
+      INSERT INTO users (nickname, group_username, password_hash, role, driver_kind, shuttle_bus_id, is_department_admin, department_id, approval_status, approved_at, is_active, contact_number)
+      VALUES (?, ?, ?, 'DRV', 'SHUTTLE_BUS', ?, 0, ?, 'APPROVED', datetime('now'), 1, ?)
+    `);
+    if (bus36) {
+      const busDrv1Id = Number(insBusDriver.run('Slamet (Bus 36 XO)', 'bus_36xo', hashPassword('Bus@123'), bus36.id, driverDeptId, '+6281211003600').lastInsertRowid);
+      db.prepare('UPDATE shuttle_buses SET driver_user_id = ? WHERE id = ?').run(busDrv1Id, bus36.id);
+    }
+    if (busL50) {
+      const busDrv2Id = Number(insBusDriver.run('Yusuf (Bus L 50)', 'bus_l50', hashPassword('Bus@123'), busL50.id, driverDeptId, '+6281211005000').lastInsertRowid);
+      db.prepare('UPDATE shuttle_buses SET driver_user_id = ? WHERE id = ?').run(busDrv2Id, busL50.id);
+    }
 
     const now = new Date();
     const fmt = (d: Date) => d.toISOString();

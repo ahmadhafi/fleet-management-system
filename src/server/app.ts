@@ -12,6 +12,7 @@ import { createRateLimiter } from './rate-limit.ts';
 import { liveEvents, type LiveEvent } from './events.ts';
 import { searchIndonesianPois, reverseGeocodeIndonesianPoi } from './indonesian-pois.ts';
 import { buildSimplePdf, REPORT_PAGE_TOOLBAR_SCRIPT, type PdfLine } from './simple-pdf.ts';
+import { registerShuttleRoutes } from './shuttle-routes.ts';
 import { evaluateGanjilGenap, normalizeGanjilGenapMode } from '../utils/ganjilGenap.ts';
 
 function computeDriverTodayDutyHours(
@@ -695,11 +696,15 @@ export function createApp() {
     const user = db
       .prepare(
         `SELECT u.*, d.name as department_name, dp.id as driver_profile_id,
+                COALESCE(u.driver_kind, 'COMPANY_CAR') as driver_kind,
+                COALESCE(u.shuttle_bus_id, sb.id) as shuttle_bus_id,
+                sb.bus_code as shuttle_bus_code,
                 COALESCE(u.contact_number, dp.contact_number, '') as contact_number,
                 COALESCE(u.photo_url, dp.photo_url) as photo_url
          FROM users u
          LEFT JOIN departments d ON d.id = u.department_id
          LEFT JOIN driver_profiles dp ON dp.user_id = u.id
+         LEFT JOIN shuttle_buses sb ON sb.id = COALESCE(u.shuttle_bus_id, (SELECT id FROM shuttle_buses WHERE driver_user_id = u.id LIMIT 1))
          WHERE u.group_username = ?`
       )
       .get(loginName) as
@@ -715,6 +720,9 @@ export function createApp() {
           approval_status: string;
           is_active: number;
           driver_profile_id: number | null;
+          driver_kind?: 'COMPANY_CAR' | 'SHUTTLE_BUS';
+          shuttle_bus_id?: number | null;
+          shuttle_bus_code?: string | null;
           contact_number?: string;
           photo_url?: string | null;
         }
@@ -793,6 +801,9 @@ export function createApp() {
         nickname: user.nickname,
         group_username: user.group_username,
         role: user.role,
+        driver_kind: user.driver_kind || 'COMPANY_CAR',
+        shuttle_bus_id: user.shuttle_bus_id || null,
+        shuttle_bus_code: user.shuttle_bus_code || null,
         is_department_admin: user.is_department_admin,
         department_id: user.department_id,
         department_name: user.department_name,
@@ -1696,6 +1707,9 @@ export function createApp() {
     const users = db
       .prepare(
         `SELECT u.id, u.nickname, u.group_username, u.role, u.is_department_admin,
+                COALESCE(u.driver_kind, 'COMPANY_CAR') as driver_kind,
+                COALESCE(u.shuttle_bus_id, sb.id) as shuttle_bus_id,
+                sb.bus_code as shuttle_bus_code,
                 u.department_id, d.name as department_name, u.approval_status,
                 u.approved_by, u.approved_at, u.rejection_reason, u.is_active, u.created_at,
                 COALESCE(NULLIF(TRIM(u.contact_number), ''), dp.contact_number, '') as contact_number,
@@ -1703,6 +1717,7 @@ export function createApp() {
          FROM users u
          LEFT JOIN departments d ON d.id = u.department_id
          LEFT JOIN driver_profiles dp ON dp.user_id = u.id
+         LEFT JOIN shuttle_buses sb ON sb.id = COALESCE(u.shuttle_bus_id, (SELECT id FROM shuttle_buses WHERE driver_user_id = u.id LIMIT 1))
          ORDER BY CASE WHEN u.approval_status = 'PENDING_APPROVAL' THEN 0 ELSE 1 END, u.id ASC`
       )
       .all();
@@ -7106,6 +7121,10 @@ export function createApp() {
   app.get('/api/driver/dispatches', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), (req: Request, res: Response) => {
     const db = getDb();
     const user = req.user!;
+    if (user.role === 'DRV' && (user.driver_kind === 'SHUTTLE_BUS' || !user.driver_profile_id)) {
+      res.json({ dispatches: [] });
+      return;
+    }
     const filterDriverProfileId = user.role === 'DRV' ? user.driver_profile_id : req.query.driver_profile_id ? Number(req.query.driver_profile_id) : null;
 
     const query = `
@@ -10307,9 +10326,11 @@ export function createApp() {
   const handleDriverGpsReport = (req: Request, res: Response) => {
     const db = getDb();
     const user = req.user!;
-    const { latitude, longitude, accuracy_meters, capture_time, captured_at, permission_state, phone_state, driver_profile_id } = req.body ?? {};
+    const { latitude, longitude, accuracy_meters, capture_time, captured_at, permission_state, phone_state, driver_profile_id, shuttle_bus_id } = req.body ?? {};
 
     const targetDriverProfileId = user.driver_profile_id || (driver_profile_id ? Number(driver_profile_id) : 1);
+    const requestedShuttleBusId = shuttle_bus_id ? Number(shuttle_bus_id) : null;
+    const isShuttleDriver = user.driver_kind === 'SHUTTLE_BUS' || Boolean(user.shuttle_bus_id) || Boolean(requestedShuttleBusId);
     const permState = permission_state || 'GRANTED';
     if (!['GRANTED', 'DENIED', 'UNAVAILABLE'].includes(permState)) {
       res.status(400).json({ error: 'Invalid permission_state' });
@@ -10343,6 +10364,81 @@ export function createApp() {
 
     const isOldClock = Math.abs(receiptMs - captureMs) > 60 * 60 * 1000 ? 1 : 0;
     const flagReason = isOldClock ? 'Device capture_time differs from server_receipt_time by more than 60 minutes' : null;
+
+    if (isShuttleDriver) {
+      const resolvedBusId =
+        requestedShuttleBusId ||
+        user.shuttle_bus_id ||
+        (db.prepare('SELECT id FROM shuttle_buses WHERE driver_user_id = ? LIMIT 1').get(user.id) as { id: number } | undefined)?.id ||
+        null;
+
+      if (!resolvedBusId) {
+        res.status(400).json({ error: 'No shuttle bus assigned to this bus driver account' });
+        return;
+      }
+
+      const activeRun = db
+        .prepare(
+          `SELECT id FROM shuttle_schedule_runs
+           WHERE bus_id = ? AND status = 'PUBLISHED' AND trip_status IN ('IN_PROGRESS', 'SCHEDULED')
+           ORDER BY CASE WHEN trip_status = 'IN_PROGRESS' THEN 0 ELSE 1 END, id DESC LIMIT 1`
+        )
+        .get(resolvedBusId) as { id: number } | undefined;
+
+      const accVal = permState === 'GRANTED' && accuracy_meters !== undefined && accuracy_meters !== null ? Number(accuracy_meters) : null;
+      const latVal = permState === 'GRANTED' ? Number(latitude) : null;
+      const lonVal = permState === 'GRANTED' ? Number(longitude) : null;
+      const phoneStateVal = phone_state || 'FOREGROUND';
+
+      const busGpsRes = db
+        .prepare(
+          `INSERT INTO shuttle_bus_location_reports (
+            shuttle_bus_id, driver_user_id, run_id, latitude, longitude, accuracy_meters,
+            capture_time, server_receipt_time, permission_state, phone_state
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          resolvedBusId,
+          user.id,
+          activeRun?.id ?? null,
+          latVal,
+          lonVal,
+          accVal,
+          clientCaptureTime,
+          serverReceiptTime,
+          permState,
+          phoneStateVal
+        );
+
+      if (permState === 'GRANTED' && latVal !== null && lonVal !== null) {
+        db.prepare(
+          `UPDATE shuttle_buses
+           SET is_online = 1, last_lat = ?, last_lon = ?, last_accuracy_meters = ?,
+               last_gps_at = ?, last_phone_state = ?, updated_at = datetime('now')
+           WHERE id = ?`
+        ).run(latVal, lonVal, accVal, clientCaptureTime, phoneStateVal, resolvedBusId);
+
+        db.prepare(
+          `INSERT INTO user_locations (user_id, latitude, longitude, accuracy_meters, updated_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(user_id) DO UPDATE SET
+             latitude = excluded.latitude,
+             longitude = excluded.longitude,
+             accuracy_meters = excluded.accuracy_meters,
+             updated_at = excluded.updated_at`
+        ).run(user.id, latVal, lonVal, accVal, serverReceiptTime);
+      } else {
+        db.prepare("UPDATE shuttle_buses SET last_phone_state = ?, updated_at = datetime('now') WHERE id = ?").run(
+          phoneStateVal,
+          resolvedBusId
+        );
+      }
+
+      liveEvents.emit('update', { type: 'SHUTTLE_GPS_UPDATED', busId: resolvedBusId });
+      const report = db.prepare('SELECT * FROM shuttle_bus_location_reports WHERE id = ?').get(Number(busGpsRes.lastInsertRowid));
+      res.status(201).json({ report, shuttle_bus_id: resolvedBusId });
+      return;
+    }
 
     // GPS-18: Link to active assignment and vehicle at capture time (fallback to driver's dedicated car during Commute/Standby)
     const activeAsn = db
@@ -12161,6 +12257,13 @@ export function createApp() {
           db.prepare('DELETE FROM fuel_records').run();
           db.prepare('DELETE FROM ev_charging_records').run();
           db.prepare('DELETE FROM maintenance_records').run();
+          db.prepare('DELETE FROM shuttle_bus_location_reports').run();
+          db.prepare('DELETE FROM shuttle_orders').run();
+          db.prepare('DELETE FROM shuttle_schedule_runs').run();
+          db.prepare('DELETE FROM shuttle_waves').run();
+          db.prepare(
+            "UPDATE shuttle_buses SET is_online = 0, last_lat = NULL, last_lon = NULL, last_accuracy_meters = NULL, last_gps_at = NULL, last_phone_state = NULL, updated_at = datetime('now')"
+          ).run();
           db.prepare('DELETE FROM negotiation_requests').run();
           db.prepare('DELETE FROM password_reset_requests').run();
           db.prepare('DELETE FROM trip_requests').run();
@@ -12253,6 +12356,8 @@ export function createApp() {
           db.prepare('UPDATE vehicles SET default_driver_id = NULL').run();
           db.prepare('DELETE FROM vehicles').run();
           db.prepare('DELETE FROM driver_profiles').run();
+          db.prepare('UPDATE shuttle_buses SET driver_user_id = NULL').run();
+          db.prepare('UPDATE users SET shuttle_bus_id = NULL').run();
           db.prepare('DELETE FROM user_locations WHERE user_id != ?').run(req.user!.id);
           db.prepare('DELETE FROM push_subscriptions WHERE user_id != ?').run(req.user!.id);
           db.prepare('DELETE FROM sessions WHERE user_id != ?').run(req.user!.id);
@@ -14746,6 +14851,8 @@ ${REPORT_PAGE_TOOLBAR_SCRIPT}
       }
     });
   });
+
+  registerShuttleRoutes(app);
 
   // Catch-all for unknown /api routes (AUTH-01: unauthenticated requests get 401)
   app.use('/api', requireAuth, (_req: Request, res: Response) => {

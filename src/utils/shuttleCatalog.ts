@@ -1,0 +1,705 @@
+/**
+ * Official SEIN-P Shuttle Bus Catalog:
+ * - Main-road-only corridors & toll/arterial stops (zero narrow residential streets)
+ * - 14 charter/vendor buses matching SEIN-P departure boards (L-series Lancar Trans & XO/MB Starbus)
+ * - Default morning inbound & afternoon/overtime outbound waves
+ *
+ * Pure TypeScript (no DOM or Leaflet imports) so both UI and Node tests can import directly.
+ */
+
+export type ShuttleRoadType = 'FACTORY_HUB' | 'TOLL_EXIT' | 'PRIMARY_ARTERIAL';
+export type ShuttleDirection = 'INBOUND' | 'OUTBOUND';
+export type ShuttleBusCategory = 'BIG_BUS' | 'MEDIUM_BUS';
+
+export interface ShuttleCorridorDef {
+  code: string;
+  name: string;
+  superRegion: string;
+  /** Ordered highway/arterial control waypoints from SEIN-P toward corridor stops */
+  anchorWaypoints: Array<[number, number]>;
+  sortOrder: number;
+}
+
+export interface ShuttleStopDef {
+  code: string;
+  name: string;
+  shortLabel: string;
+  corridorCode: string;
+  subRouteCode: string;
+  subRouteLabel: string;
+  roadName: string;
+  roadType: ShuttleRoadType;
+  lat: number;
+  lon: number;
+  sequenceOrder: number;
+  estMinutesFromHub: number;
+  isHub?: boolean;
+}
+
+export interface ShuttleBusDef {
+  busCode: string;
+  vendorName: string;
+  busCategory: ShuttleBusCategory;
+  seatCapacity: number;
+  registrationPlate: string;
+  defaultRouteLabel: string;
+  defaultCorridorCode: string;
+  defaultSubRouteCode: string;
+}
+
+export interface ShuttleDefaultWaveDef {
+  departureTime: string;
+  direction: ShuttleDirection;
+  title: string;
+}
+
+export const SEIN_P_HUB_COORDS: [number, number] = [-6.287549, 107.1356063];
+
+export const DEFAULT_SHUTTLE_CORRIDORS: ShuttleCorridorDef[] = [
+  {
+    code: 'HUB',
+    name: 'Samsung Factory Hub (SEIN-P Jababeka)',
+    superRegion: 'Jababeka Hub',
+    anchorWaypoints: [SEIN_P_HUB_COORDS],
+    sortOrder: 0,
+  },
+  {
+    code: 'CIKARANG_TAMBUN',
+    name: 'Cikarang – Cibitung – Tambun (Pantura Barat)',
+    superRegion: 'Bekasi Timur / Cikarang Pantura',
+    anchorWaypoints: [
+      SEIN_P_HUB_COORDS,
+      [-6.2862, 107.1476], // Jl. Jababeka Raya / Cikarang Baru main intersection
+      [-6.2654, 107.1432], // Jl. RE Martadinata / Pantura Cikarang
+      [-6.2602, 107.0992], // Jl. Teuku Umar (Pantura Cibitung)
+      [-6.2564, 107.0642], // Jl. Sultan Hasanudin (Pantura Tambun)
+    ],
+    sortOrder: 1,
+  },
+  {
+    code: 'PANTURA_KARAWANG',
+    name: 'Pasir Gombong – Lemah Abang – Pilar – Karawang',
+    superRegion: 'Cikarang Timur & Karawang',
+    anchorWaypoints: [
+      SEIN_P_HUB_COORDS,
+      [-6.2825, 107.1525], // Jl. Raya Industri Pasir Gombong
+      [-6.2718, 107.1755], // Jl. Urip Sumoharjo / Pantura Lemah Abang
+      [-6.2625, 107.1592], // Jl. Gatot Subroto Pilar
+      [-6.2988, 107.2835], // Tol Karawang Barat / Pantura Karawang
+    ],
+    sortOrder: 2,
+  },
+  {
+    code: 'CIBARUSAH',
+    name: 'Cibarusah Main Arterial',
+    superRegion: 'Cikarang Selatan & Cibarusah',
+    anchorWaypoints: [
+      SEIN_P_HUB_COORDS,
+      [-6.3085, 107.1362], // Jl. MH Thamrin Lippo Cikarang main avenue
+      [-6.3365, 107.1292], // Jl. Raya Cikarang - Cibarusah (EJIP/Kandang Roda)
+      [-6.3945, 107.0985], // Jl. Raya Cibarusah Pasar Cibarusah
+    ],
+    sortOrder: 3,
+  },
+  {
+    code: 'BEKASI_TIMUR',
+    name: 'Tol Bekasi Timur – Depsos – Bulak – Goro',
+    superRegion: 'Bekasi Timur Corridor (Tol Cikampek)',
+    anchorWaypoints: [
+      SEIN_P_HUB_COORDS,
+      [-6.3065, 107.1435], // Gerbang Tol Cikarang Barat (Cikampek Toll Entrance)
+      [-6.2614, 107.0185], // Gerbang Tol Bekasi Timur (Exit KM 16)
+      [-6.2568, 107.0195], // Jl. HM Joyomartono (Depsos / Bulak)
+      [-6.2512, 107.0145], // Jl. Cut Mutia / Jl. Siliwangi (Bulak Kapal - Goro)
+    ],
+    sortOrder: 4,
+  },
+  {
+    code: 'BEKASI_BARAT_CAKUNG',
+    name: 'Tol Bekasi Barat – Kranji – Alexindo – Jatibening – Cakung',
+    superRegion: 'Bekasi Barat / Cakung Corridor (Tol Cikampek)',
+    anchorWaypoints: [
+      SEIN_P_HUB_COORDS,
+      [-6.3065, 107.1435], // Gerbang Tol Cikarang Barat
+      [-6.2514, 106.9896], // Gerbang Tol Bekasi Barat (Exit KM 12)
+      [-6.2556, 106.9562], // Gerbang Tol Jatibening (Exit KM 8)
+      [-6.2248, 106.9708], // Jl. Jend. Sudirman Kranji / Sultan Agung Alexindo
+      [-6.1912, 106.9518], // Jl. Raya Bekasi Cakung
+    ],
+    sortOrder: 5,
+  },
+  {
+    code: 'JAKARTA_MAIN',
+    name: 'UKI – Pasar Rebo – Jatinegara – Blok M',
+    superRegion: 'Jakarta Corridor (Tol Dalam Kota & JORR)',
+    anchorWaypoints: [
+      SEIN_P_HUB_COORDS,
+      [-6.3065, 107.1435], // Gerbang Tol Cikarang Barat
+      [-6.2512, 106.8732], // Tol Cikampek / Halim PK
+      [-6.2498, 106.8705], // Simpang Cawang UKI
+      [-6.3045, 106.8672], // Pasar Rebo (JORR TB Simatupang)
+      [-6.2156, 106.8701], // Jatinegara (Jl. Jatinegara Timur / By Pass)
+      [-6.2443, 106.7985], // Blok M Terminal / Jl. Sisingamangaraja
+    ],
+    sortOrder: 6,
+  },
+];
+
+export const DEFAULT_SHUTTLE_STOPS: ShuttleStopDef[] = [
+  // HUB
+  {
+    code: 'SEIN_P',
+    name: 'Samsung Electronics Indonesia Factory (SEIN-P Shelter)',
+    shortLabel: 'SEIN-P',
+    corridorCode: 'HUB',
+    subRouteCode: 'HUB',
+    subRouteLabel: 'SEIN-P Jababeka',
+    roadName: 'Jl. Jababeka Raya Blok F.29-31 (Factory Main Gate)',
+    roadType: 'FACTORY_HUB',
+    lat: SEIN_P_HUB_COORDS[0],
+    lon: SEIN_P_HUB_COORDS[1],
+    sequenceOrder: 0,
+    estMinutesFromHub: 0,
+    isHub: true,
+  },
+
+  // 1. CIKARANG_TAMBUN Corridor (covers 37 XO CIKARANG BARU, 13 XO TERMINAL CIKARANG - CIBITUNG, 34 XO TAMBUN)
+  {
+    code: 'CIKARANG_BARU',
+    name: 'Cikarang Baru (Bundaran & Plaza Jababeka)',
+    shortLabel: 'CIKARANG BARU',
+    corridorCode: 'CIKARANG_TAMBUN',
+    subRouteCode: 'CKR_BARU',
+    subRouteLabel: 'CIKARANG BARU',
+    roadName: 'Jl. Jababeka Raya – Bundaran Cikarang Baru (Main Arterial)',
+    roadType: 'PRIMARY_ARTERIAL',
+    lat: -6.2896,
+    lon: 107.1528,
+    sequenceOrder: 10,
+    estMinutesFromHub: 8,
+  },
+  {
+    code: 'SGC_CIKARANG',
+    name: 'Sentra Grosir Cikarang (SGC Pantura)',
+    shortLabel: 'SGC',
+    corridorCode: 'CIKARANG_TAMBUN',
+    subRouteCode: 'TERM_CKR_CBT',
+    subRouteLabel: 'TERMINAL CIKARANG - CIBITUNG',
+    roadName: 'Jl. RE Martadinata (Pantura Cikarang)',
+    roadType: 'PRIMARY_ARTERIAL',
+    lat: -6.2591,
+    lon: 107.1472,
+    sequenceOrder: 20,
+    estMinutesFromHub: 16,
+  },
+  {
+    code: 'TERMINAL_CIKARANG',
+    name: 'Terminal Cikarang (Halte Utama Pantura)',
+    shortLabel: 'CIKARANG',
+    corridorCode: 'CIKARANG_TAMBUN',
+    subRouteCode: 'TERM_CKR_CBT',
+    subRouteLabel: 'TERMINAL CIKARANG - CIBITUNG',
+    roadName: 'Jl. RE Martadinata – Terminal Bus Cikarang',
+    roadType: 'PRIMARY_ARTERIAL',
+    lat: -6.2572,
+    lon: 107.1362,
+    sequenceOrder: 30,
+    estMinutesFromHub: 20,
+  },
+  {
+    code: 'CIBITUNG',
+    name: 'Cibitung (Simpang Ramayana / Toll Cibitung Exit)',
+    shortLabel: 'CIBITUNG',
+    corridorCode: 'CIKARANG_TAMBUN',
+    subRouteCode: 'TERM_CKR_CBT',
+    subRouteLabel: 'TERMINAL CIKARANG - CIBITUNG',
+    roadName: 'Jl. Teuku Umar (Pantura Cibitung)',
+    roadType: 'PRIMARY_ARTERIAL',
+    lat: -6.2602,
+    lon: 107.0992,
+    sequenceOrder: 40,
+    estMinutesFromHub: 28,
+  },
+  {
+    code: 'TAMBUN',
+    name: 'Tambun (Halte Pasar Tambun / Naga Swalayan)',
+    shortLabel: 'TAMBUN',
+    corridorCode: 'CIKARANG_TAMBUN',
+    subRouteCode: 'TAMBUN',
+    subRouteLabel: 'TAMBUN',
+    roadName: 'Jl. Sultan Hasanudin (Pantura Tambun)',
+    roadType: 'PRIMARY_ARTERIAL',
+    lat: -6.2564,
+    lon: 107.0642,
+    sequenceOrder: 50,
+    estMinutesFromHub: 36,
+  },
+
+  // 2. PANTURA_KARAWANG Corridor (covers 32 XO P. GOMBONG - L. ABANG, 35 XO SGC - PILAR - KARAWANG)
+  {
+    code: 'PASIR_GOMBONG',
+    name: 'Pasir Gombong (Perempatan Jl. Industri)',
+    shortLabel: 'P. GOMBONG',
+    corridorCode: 'PANTURA_KARAWANG',
+    subRouteCode: 'PGOMBONG_LABANG',
+    subRouteLabel: 'P. GOMBONG – L. ABANG',
+    roadName: 'Jl. Raya Industri Pasir Gombong (Main Arterial)',
+    roadType: 'PRIMARY_ARTERIAL',
+    lat: -6.2784,
+    lon: 107.1526,
+    sequenceOrder: 10,
+    estMinutesFromHub: 12,
+  },
+  {
+    code: 'PILAR',
+    name: 'Pilar Cikarang (Simpang Pilar Pantura)',
+    shortLabel: 'PILAR',
+    corridorCode: 'PANTURA_KARAWANG',
+    subRouteCode: 'SGC_PILAR_KRW',
+    subRouteLabel: 'SGC – PILAR - KARAWANG',
+    roadName: 'Jl. Ki Hajar Dewantara – Pantura Pilar',
+    roadType: 'PRIMARY_ARTERIAL',
+    lat: -6.2584,
+    lon: 107.1636,
+    sequenceOrder: 20,
+    estMinutesFromHub: 20,
+  },
+  {
+    code: 'LEMAH_ABANG',
+    name: 'Lemah Abang (Pertigaan Simpang Pantura)',
+    shortLabel: 'L. ABANG',
+    corridorCode: 'PANTURA_KARAWANG',
+    subRouteCode: 'PGOMBONG_LABANG',
+    subRouteLabel: 'P. GOMBONG – L. ABANG',
+    roadName: 'Jl. Urip Sumoharjo (Pantura Lemah Abang)',
+    roadType: 'PRIMARY_ARTERIAL',
+    lat: -6.2718,
+    lon: 107.1755,
+    sequenceOrder: 30,
+    estMinutesFromHub: 25,
+  },
+  {
+    code: 'KARAWANG',
+    name: 'Karawang Barat (Resinda / Gerbang Tol Karawang Barat)',
+    shortLabel: 'KARAWANG',
+    corridorCode: 'PANTURA_KARAWANG',
+    subRouteCode: 'SGC_PILAR_KRW',
+    subRouteLabel: 'SGC – PILAR - KARAWANG',
+    roadName: 'Jl. Tarumanegara – Exit Tol Karawang Barat',
+    roadType: 'TOLL_EXIT',
+    lat: -6.3025,
+    lon: 107.2835,
+    sequenceOrder: 40,
+    estMinutesFromHub: 45,
+  },
+
+  // 3. CIBARUSAH Corridor (covers 05 XO CIBARUSAH)
+  {
+    code: 'LIPPO_THAMRIN',
+    name: 'Lippo Cikarang (Jl. MH Thamrin – Halte Citywalk)',
+    shortLabel: 'LIPPO THAMRIN',
+    corridorCode: 'CIBARUSAH',
+    subRouteCode: 'CIBARUSAH',
+    subRouteLabel: 'CIBARUSAH',
+    roadName: 'Jl. M.H. Thamrin (Main Lippo Avenue)',
+    roadType: 'PRIMARY_ARTERIAL',
+    lat: -6.3311,
+    lon: 107.1361,
+    sequenceOrder: 10,
+    estMinutesFromHub: 15,
+  },
+  {
+    code: 'KANDANG_RODA',
+    name: 'Kandang Roda / Serang Cibarusah (Jalan Utama)',
+    shortLabel: 'KANDANG RODA',
+    corridorCode: 'CIBARUSAH',
+    subRouteCode: 'CIBARUSAH',
+    subRouteLabel: 'CIBARUSAH',
+    roadName: 'Jl. Raya Cikarang – Cibarusah',
+    roadType: 'PRIMARY_ARTERIAL',
+    lat: -6.3578,
+    lon: 107.1145,
+    sequenceOrder: 20,
+    estMinutesFromHub: 24,
+  },
+  {
+    code: 'CIBARUSAH',
+    name: 'Cibarusah (Pertigaan Pasar / Terminal Cibarusah)',
+    shortLabel: 'CIBARUSAH',
+    corridorCode: 'CIBARUSAH',
+    subRouteCode: 'CIBARUSAH',
+    subRouteLabel: 'CIBARUSAH',
+    roadName: 'Jl. Raya Cibarusah (Primary Arterial)',
+    roadType: 'PRIMARY_ARTERIAL',
+    lat: -6.3958,
+    lon: 107.0942,
+    sequenceOrder: 30,
+    estMinutesFromHub: 35,
+  },
+
+  // 4. BEKASI_TIMUR Corridor (covers 36 XO TIMUR - BULAK & 9 MB TIMUR - GORO, merges cleanly into TOL BEKASI TIMUR - DEPSOS - BULAK - GORO)
+  {
+    code: 'TOL_BEKASI_TIMUR',
+    name: 'Tol Bekasi Timur (Halte Exit KM 16 / BTC)',
+    shortLabel: 'TOL BEKASI TIMUR',
+    corridorCode: 'BEKASI_TIMUR',
+    subRouteCode: 'TIMUR_BULAK',
+    subRouteLabel: 'TIMUR – BULAK',
+    roadName: 'Jl. HM Joyomartono (Exit Tol Bekasi Timur)',
+    roadType: 'TOLL_EXIT',
+    lat: -6.2614,
+    lon: 107.0185,
+    sequenceOrder: 10,
+    estMinutesFromHub: 24,
+  },
+  {
+    code: 'DEPSOS',
+    name: 'Depsos Bekasi Timur (Simpang Transmart / Juanda)',
+    shortLabel: 'DEPSOS',
+    corridorCode: 'BEKASI_TIMUR',
+    subRouteCode: 'TIMUR_BULAK',
+    subRouteLabel: 'TIMUR – BULAK',
+    roadName: 'Jl. HM Joyomartono – Jl. Ir. H. Juanda',
+    roadType: 'PRIMARY_ARTERIAL',
+    lat: -6.2568,
+    lon: 107.0195,
+    sequenceOrder: 20,
+    estMinutesFromHub: 28,
+  },
+  {
+    code: 'BULAK_KAPAL',
+    name: 'Bulak Kapal (Simpang Terminal / Jl. Cut Mutia)',
+    shortLabel: 'BULAK',
+    corridorCode: 'BEKASI_TIMUR',
+    subRouteCode: 'TIMUR_BULAK',
+    subRouteLabel: 'TIMUR – BULAK',
+    roadName: 'Jl. Ir. H. Juanda – Jl. Pahlawan (Bulak Kapal)',
+    roadType: 'PRIMARY_ARTERIAL',
+    lat: -6.2528,
+    lon: 107.0155,
+    sequenceOrder: 30,
+    estMinutesFromHub: 32,
+  },
+  {
+    code: 'GORO_RAWALUMBU',
+    name: 'Goro / Pekayon Rawalumbu (Jl. Raya Siliwangi)',
+    shortLabel: 'GORO',
+    corridorCode: 'BEKASI_TIMUR',
+    subRouteCode: 'TIMUR_GORO',
+    subRouteLabel: 'TIMUR - GORO',
+    roadName: 'Jl. Raya Siliwangi / Narogong KM 4 (Goro Bekasi)',
+    roadType: 'PRIMARY_ARTERIAL',
+    lat: -6.2675,
+    lon: 106.9942,
+    sequenceOrder: 40,
+    estMinutesFromHub: 40,
+  },
+
+  // 5. BEKASI_BARAT_CAKUNG Corridor (covers 31 XO BARAT - ALEXINDO, 14 XO JATI BENING - JATI WARINGIN, L 95 CAKUNG; merges into TOL BEKASI BARAT - KRANJI - CAKUNG)
+  {
+    code: 'JATI_BENING',
+    name: 'Jati Bening (Halte Gerbang Tol Jatibening)',
+    shortLabel: 'JATI BENING',
+    corridorCode: 'BEKASI_BARAT_CAKUNG',
+    subRouteCode: 'JATIBENING_WARINGIN',
+    subRouteLabel: 'JATI BENING – JATI WARINGIN',
+    roadName: 'Jl. Kapin / Gerbang Tol Jatibening KM 8',
+    roadType: 'TOLL_EXIT',
+    lat: -6.2556,
+    lon: 106.9562,
+    sequenceOrder: 10,
+    estMinutesFromHub: 26,
+  },
+  {
+    code: 'JATI_WARINGIN',
+    name: 'Jati Waringin (Simpang Tol / Kalimalang)',
+    shortLabel: 'JATI WARINGIN',
+    corridorCode: 'BEKASI_BARAT_CAKUNG',
+    subRouteCode: 'JATIBENING_WARINGIN',
+    subRouteLabel: 'JATI BENING – JATI WARINGIN',
+    roadName: 'Jl. Raya Jatiwaringin – Jl. Raya Kalimalang',
+    roadType: 'PRIMARY_ARTERIAL',
+    lat: -6.2535,
+    lon: 106.9125,
+    sequenceOrder: 20,
+    estMinutesFromHub: 34,
+  },
+  {
+    code: 'TOL_BEKASI_BARAT',
+    name: 'Tol Bekasi Barat (Halte Exit KM 12 / Mega Bekasi)',
+    shortLabel: 'TOL BEKASI BARAT',
+    corridorCode: 'BEKASI_BARAT_CAKUNG',
+    subRouteCode: 'BARAT_ALEXINDO',
+    subRouteLabel: 'BARAT - ALEXINDO',
+    roadName: 'Jl. Jend. Ahmad Yani (Exit Tol Bekasi Barat)',
+    roadType: 'TOLL_EXIT',
+    lat: -6.2514,
+    lon: 106.9896,
+    sequenceOrder: 30,
+    estMinutesFromHub: 30,
+  },
+  {
+    code: 'KRANJI',
+    name: 'Kranji (Halte Stasiun / Pasar Kranji)',
+    shortLabel: 'KRANJI',
+    corridorCode: 'BEKASI_BARAT_CAKUNG',
+    subRouteCode: 'BARAT_ALEXINDO',
+    subRouteLabel: 'BARAT - ALEXINDO',
+    roadName: 'Jl. Jend. Sudirman – Jl. Sultan Agung (Kranji)',
+    roadType: 'PRIMARY_ARTERIAL',
+    lat: -6.2248,
+    lon: 106.9708,
+    sequenceOrder: 40,
+    estMinutesFromHub: 38,
+  },
+  {
+    code: 'ALEXINDO',
+    name: 'Alexindo Bekasi (Jl. Raya Sultan Agung KM 28)',
+    shortLabel: 'ALEXINDO',
+    corridorCode: 'BEKASI_BARAT_CAKUNG',
+    subRouteCode: 'BARAT_ALEXINDO',
+    subRouteLabel: 'BARAT - ALEXINDO',
+    roadName: 'Jl. Raya Sultan Agung – Alexindo Bekasi',
+    roadType: 'PRIMARY_ARTERIAL',
+    lat: -6.2125,
+    lon: 106.9682,
+    sequenceOrder: 50,
+    estMinutesFromHub: 43,
+  },
+  {
+    code: 'CAKUNG',
+    name: 'Cakung (Halte Tip Top / Tol Cakung Barat)',
+    shortLabel: 'CAKUNG',
+    corridorCode: 'BEKASI_BARAT_CAKUNG',
+    subRouteCode: 'CAKUNG',
+    subRouteLabel: 'CAKUNG',
+    roadName: 'Jl. Raya Bekasi / Exit Tol Cakung',
+    roadType: 'TOLL_EXIT',
+    lat: -6.1856,
+    lon: 106.9425,
+    sequenceOrder: 60,
+    estMinutesFromHub: 48,
+  },
+
+  // 6. JAKARTA_MAIN Corridor (covers L 93 UKI - PASAR REBO, L36 JATINEGARA, L 50 BLOK M)
+  {
+    code: 'CAWANG_UKI',
+    name: 'Cawang UKI (Halte TransJakarta / Tol Dalam Kota)',
+    shortLabel: 'UKI',
+    corridorCode: 'JAKARTA_MAIN',
+    subRouteCode: 'UKI_PASAR_REBO',
+    subRouteLabel: 'UKI – PASAR REBO',
+    roadName: 'Jl. Mayjen Sutoyo – Simpang Cawang UKI',
+    roadType: 'PRIMARY_ARTERIAL',
+    lat: -6.2498,
+    lon: 106.8705,
+    sequenceOrder: 10,
+    estMinutesFromHub: 42,
+  },
+  {
+    code: 'PASAR_REBO',
+    name: 'Pasar Rebo (Simpang TB Simatupang / Flyover)',
+    shortLabel: 'PASAR REBO',
+    corridorCode: 'JAKARTA_MAIN',
+    subRouteCode: 'UKI_PASAR_REBO',
+    subRouteLabel: 'UKI – PASAR REBO',
+    roadName: 'Jl. TB Simatupang – Simpang Pasar Rebo',
+    roadType: 'TOLL_EXIT',
+    lat: -6.3045,
+    lon: 106.8672,
+    sequenceOrder: 20,
+    estMinutesFromHub: 52,
+  },
+  {
+    code: 'JATINEGARA',
+    name: 'Jatinegara (Halte Stasiun / Terminal Kampung Melayu)',
+    shortLabel: 'JATINEGARA',
+    corridorCode: 'JAKARTA_MAIN',
+    subRouteCode: 'JATINEGARA',
+    subRouteLabel: 'JATINEGARA',
+    roadName: 'Jl. Matraman Raya – Jl. Jatinegara Timur',
+    roadType: 'PRIMARY_ARTERIAL',
+    lat: -6.2156,
+    lon: 106.8701,
+    sequenceOrder: 30,
+    estMinutesFromHub: 55,
+  },
+  {
+    code: 'BLOK_M',
+    name: 'Blok M Jakarta (Terminal & Stasiun MRT Blok M)',
+    shortLabel: 'BLOK M',
+    corridorCode: 'JAKARTA_MAIN',
+    subRouteCode: 'BLOK_M',
+    subRouteLabel: 'BLOK M',
+    roadName: 'Jl. Panglima Polim – Terminal Bus Blok M',
+    roadType: 'PRIMARY_ARTERIAL',
+    lat: -6.24432,
+    lon: 106.79845,
+    sequenceOrder: 40,
+    estMinutesFromHub: 65,
+  },
+];
+
+export const DEFAULT_SHUTTLE_BUSES: ShuttleBusDef[] = [
+  // Left Column of 16:35 WIB Board
+  {
+    busCode: 'L36',
+    vendorName: 'Lancar Trans',
+    busCategory: 'BIG_BUS',
+    seatCapacity: 45,
+    registrationPlate: 'B 7036 LT',
+    defaultRouteLabel: 'JATINEGARA',
+    defaultCorridorCode: 'JAKARTA_MAIN',
+    defaultSubRouteCode: 'JATINEGARA',
+  },
+  {
+    busCode: 'L 50',
+    vendorName: 'Lancar Trans',
+    busCategory: 'BIG_BUS',
+    seatCapacity: 45,
+    registrationPlate: 'B 7050 LT',
+    defaultRouteLabel: 'BLOK M',
+    defaultCorridorCode: 'JAKARTA_MAIN',
+    defaultSubRouteCode: 'BLOK_M',
+  },
+  {
+    busCode: 'L 93',
+    vendorName: 'Lancar Trans',
+    busCategory: 'BIG_BUS',
+    seatCapacity: 45,
+    registrationPlate: 'B 7093 LT',
+    defaultRouteLabel: 'UKI – PASAR REBO',
+    defaultCorridorCode: 'JAKARTA_MAIN',
+    defaultSubRouteCode: 'UKI_PASAR_REBO',
+  },
+  {
+    busCode: 'L 95',
+    vendorName: 'Lancar Trans',
+    busCategory: 'BIG_BUS',
+    seatCapacity: 45,
+    registrationPlate: 'B 7095 LT',
+    defaultRouteLabel: 'CAKUNG',
+    defaultCorridorCode: 'BEKASI_BARAT_CAKUNG',
+    defaultSubRouteCode: 'CAKUNG',
+  },
+  {
+    busCode: '31 XO',
+    vendorName: 'Starbus',
+    busCategory: 'BIG_BUS',
+    seatCapacity: 45,
+    registrationPlate: 'B 7310 XO',
+    defaultRouteLabel: 'BARAT - ALEXINDO',
+    defaultCorridorCode: 'BEKASI_BARAT_CAKUNG',
+    defaultSubRouteCode: 'BARAT_ALEXINDO',
+  },
+  {
+    busCode: '36 XO',
+    vendorName: 'Starbus',
+    busCategory: 'BIG_BUS',
+    seatCapacity: 45,
+    registrationPlate: 'B 7360 XO',
+    defaultRouteLabel: 'TIMUR – BULAK',
+    defaultCorridorCode: 'BEKASI_TIMUR',
+    defaultSubRouteCode: 'TIMUR_BULAK',
+  },
+  {
+    busCode: '9 MB',
+    vendorName: 'Starbus',
+    busCategory: 'MEDIUM_BUS',
+    seatCapacity: 29,
+    registrationPlate: 'B 7009 MB',
+    defaultRouteLabel: 'TIMUR - GORO',
+    defaultCorridorCode: 'BEKASI_TIMUR',
+    defaultSubRouteCode: 'TIMUR_GORO',
+  },
+
+  // Right Column of 16:35 WIB Board
+  {
+    busCode: '37 XO',
+    vendorName: 'Starbus',
+    busCategory: 'BIG_BUS',
+    seatCapacity: 45,
+    registrationPlate: 'B 7370 XO',
+    defaultRouteLabel: 'CIKARANG BARU',
+    defaultCorridorCode: 'CIKARANG_TAMBUN',
+    defaultSubRouteCode: 'CKR_BARU',
+  },
+  {
+    busCode: '32 XO',
+    vendorName: 'Starbus',
+    busCategory: 'BIG_BUS',
+    seatCapacity: 45,
+    registrationPlate: 'B 7320 XO',
+    defaultRouteLabel: 'P. GOMBONG – L. ABANG',
+    defaultCorridorCode: 'PANTURA_KARAWANG',
+    defaultSubRouteCode: 'PGOMBONG_LABANG',
+  },
+  {
+    busCode: '35 XO',
+    vendorName: 'Starbus',
+    busCategory: 'BIG_BUS',
+    seatCapacity: 45,
+    registrationPlate: 'B 7350 XO',
+    defaultRouteLabel: 'SGC – PILAR - KARAWANG',
+    defaultCorridorCode: 'PANTURA_KARAWANG',
+    defaultSubRouteCode: 'SGC_PILAR_KRW',
+  },
+  {
+    busCode: '34 XO',
+    vendorName: 'Starbus',
+    busCategory: 'BIG_BUS',
+    seatCapacity: 45,
+    registrationPlate: 'B 7340 XO',
+    defaultRouteLabel: 'TAMBUN',
+    defaultCorridorCode: 'CIKARANG_TAMBUN',
+    defaultSubRouteCode: 'TAMBUN',
+  },
+  {
+    busCode: '05 XO',
+    vendorName: 'Starbus',
+    busCategory: 'BIG_BUS',
+    seatCapacity: 45,
+    registrationPlate: 'B 7050 XO',
+    defaultRouteLabel: 'CIBARUSAH',
+    defaultCorridorCode: 'CIBARUSAH',
+    defaultSubRouteCode: 'CIBARUSAH',
+  },
+  {
+    busCode: '14 XO',
+    vendorName: 'Starbus',
+    busCategory: 'BIG_BUS',
+    seatCapacity: 45,
+    registrationPlate: 'B 7140 XO',
+    defaultRouteLabel: 'JATI BENING – JATI WARINGIN',
+    defaultCorridorCode: 'BEKASI_BARAT_CAKUNG',
+    defaultSubRouteCode: 'JATIBENING_WARINGIN',
+  },
+  {
+    busCode: '13 XO',
+    vendorName: 'Starbus',
+    busCategory: 'BIG_BUS',
+    seatCapacity: 45,
+    registrationPlate: 'B 7130 XO',
+    defaultRouteLabel: 'TERMINAL CIKARANG - CIBITUNG',
+    defaultCorridorCode: 'CIKARANG_TAMBUN',
+    defaultSubRouteCode: 'TERM_CKR_CBT',
+  },
+];
+
+export const DEFAULT_SHUTTLE_WAVES: ShuttleDefaultWaveDef[] = [
+  {
+    departureTime: '06:00',
+    direction: 'INBOUND',
+    title: 'Morning Shift Inbound (Main Road → SEIN-P)',
+  },
+  {
+    departureTime: '16:35',
+    direction: 'OUTBOUND',
+    title: 'Regular Shift Departure (SEIN-P → Main Road)',
+  },
+  {
+    departureTime: '19:00',
+    direction: 'OUTBOUND',
+    title: 'Overtime Shift Departure (SEIN-P → Main Road)',
+  },
+];

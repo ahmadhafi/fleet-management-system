@@ -80,6 +80,9 @@ import { computeDriverActiveLeg, fetchBestRoadRoute, haversineMeters, type Drive
 import { SamsungBusLogo } from './components/SamsungBusLogo';
 import { CompanyCarIcon } from './components/CompanyCarIcon';
 import { RouteFields } from './components/RouteFields';
+import { ShuttleBusView } from './components/ShuttleBusView';
+import { ShuttleAdminPanel } from './components/ShuttleAdminPanel';
+import { ShuttleDriverView } from './components/ShuttleDriverView';
 import { getDriverAvatarDataUri, getVehiclePhotoIconUrl } from './components/CarAvatarArt';
 import { triggerSystemNotification } from './utils/notification';
 import { GojekWheelPicker, type DateOption } from './components/GojekWheelPicker';
@@ -941,7 +944,9 @@ export function App() {
   const [_pickerValidationError, setPickerValidationError] = useState<string | null>(null);
   const [focusedTripId, setFocusedTripId] = useState<number | null>(null);
   const [driverSectionTab, setDriverSectionTab] = useState<'DISPATCH' | 'SCHEDULE'>('DISPATCH');
-  const [customerHomeMode, setCustomerHomeMode] = useState<'SUPER_APP' | 'GOCAR_LANDING'>('SUPER_APP');
+  const [customerHomeMode, setCustomerHomeMode] = useState<'SUPER_APP' | 'GOCAR_LANDING' | 'SHUTTLE_BUS'>('SUPER_APP');
+  const [shuttleLiveBuses, setShuttleLiveBuses] = useState<any[]>([]);
+  const [shuttleDriverInTrip, setShuttleDriverInTrip] = useState<boolean>(false);
   const [driverTripLogTab, setDriverTripLogTab] = useState<'TRIPS' | 'EXPENSES'>('TRIPS');
   const [driverActivatingToast, setDriverActivatingToast] = useState<string | null>(null);
   const [driverStatusSheetOpen, setDriverStatusSheetOpen] = useState<boolean>(false);
@@ -1357,7 +1362,16 @@ export function App() {
   const [usagePeriod, setUsagePeriod] = useState<'day' | 'week' | 'month' | 'overall'>('month');
 
   const isPrivileged = user && ['ADM', 'FM', 'HWS'].includes(user.role);
+  const isShuttleBusDriver = Boolean(user && user.role === 'DRV' && user.driver_kind === 'SHUTTLE_BUS');
   const isDriverOnly = Boolean(user && user.role === 'DRV' && !isPrivileged);
+
+  // Separate Bus Driver accounts share DRV persistent session & auto-enable live GPS sharing
+  useEffect(() => {
+    if (isShuttleBusDriver) {
+      setGpsNoticeAccepted(true);
+      setGpsReportingActive(true);
+    }
+  }, [isShuttleBusDriver]);
 
   // Re-run DOM translation sweep whenever language or active screen/modal changes
   useEffect(() => {
@@ -1521,7 +1535,7 @@ export function App() {
           .catch(() => {});
       }
 
-      if (currentUser.role === 'DRV') {
+      if (currentUser.role === 'DRV' && currentUser.driver_kind !== 'SHUTTLE_BUS') {
         apiRequest('/api/driver/pretrip-check/today')
           .then((res) => setTodayPretripCheck(res?.check || null))
           .catch(() => {});
@@ -1530,7 +1544,7 @@ export function App() {
       if (['DRV', 'ADM', 'FM'].includes(currentUser.role)) {
         const [dspRes, commuteRes] = await Promise.all([
           apiRequest('/api/driver/dispatches'),
-          currentUser.role === 'DRV'
+          currentUser.role === 'DRV' && currentUser.driver_kind !== 'SHUTTLE_BUS'
             ? apiRequest('/api/driver/commute/today').catch(() => null)
             : Promise.resolve(null),
         ]);
@@ -1544,7 +1558,7 @@ export function App() {
             setGpsReportingActive(true);
           }
         }
-        if (currentUser.role === 'DRV' && loadedDispatches.length > 0 && loadedDispatches[0].vehicle_id) {
+        if (currentUser.role === 'DRV' && currentUser.driver_kind !== 'SHUTTLE_BUS' && loadedDispatches.length > 0 && loadedDispatches[0].vehicle_id) {
           setDriverExpenseForm((prev) => ({ ...prev, vehicle_id: prev.vehicle_id || loadedDispatches[0].vehicle_id }));
         }
       }
@@ -1575,7 +1589,7 @@ export function App() {
       setDocuments(docRes.documents || []);
 
       if (['ADM', 'FM', 'HWS'].includes(currentUser.role)) {
-        const [usrRes, gpsRes, anaRes, audRes, fleetRes, repAppRes, pwdResetRes] = await Promise.all([
+        const [usrRes, gpsRes, anaRes, audRes, fleetRes, repAppRes, pwdResetRes, shLiveRes] = await Promise.all([
           apiRequest('/api/users'),
           apiRequest('/api/gps/latest'),
           apiRequest('/api/analytics/usage'),
@@ -1585,12 +1599,14 @@ export function App() {
           currentUser.role === 'ADM'
             ? apiRequest('/api/admin/password-reset-requests').catch(() => ({ requests: [] }))
             : Promise.resolve({ requests: [] }),
+          apiRequest('/api/shuttle/live-positions').catch(() => ({ buses: [] })),
         ]);
         setUsersList(usrRes.users || []);
         setGpsLatest(gpsRes);
         setUsageAnalytics(anaRes);
         setAuditEvents(audRes.auditEvents || []);
         setFleetPositions(fleetRes.fleetPositions || []);
+        setShuttleLiveBuses(shLiveRes?.buses || []);
         setReportApprovals(repAppRes.approvals || []);
         setPasswordResetRequests(pwdResetRes.requests || []);
         if (
@@ -2281,12 +2297,12 @@ export function App() {
         String(user.role || 'EMP'),
         String(user.nickname || ''),
         Boolean(gpsReportingActive && gpsNoticeAccepted),
-        Boolean(driverTripInProgress)
+        Boolean(driverTripInProgress || shuttleDriverInTrip)
       );
     } catch {
       // ignore if outside native WebView
     }
-  }, [user, gpsReportingActive, gpsNoticeAccepted, driverTripInProgress]);
+  }, [user, gpsReportingActive, gpsNoticeAccepted, driverTripInProgress, shuttleDriverInTrip]);
 
   const getCurrentGpsCoordsQuick = useCallback((): Promise<{ lat: number; lon: number } | null> => {
     if (myCoords && Number.isFinite(myCoords.lat) && Number.isFinite(myCoords.lon)) {
@@ -2430,7 +2446,8 @@ export function App() {
   // Continuous live GPS watchPosition so the driver's in-app avatar smoothly follows where they go during a trip
   useEffect(() => {
     if (!user || user.role !== 'DRV') return;
-    if (!driverTripInProgress && !(gpsReportingActive && gpsNoticeAccepted)) return;
+    const isAnyTripActive = Boolean(driverTripInProgress || shuttleDriverInTrip);
+    if (!isAnyTripActive && !(gpsReportingActive && gpsNoticeAccepted)) return;
     if (typeof navigator === 'undefined' || !navigator.geolocation || typeof navigator.geolocation.watchPosition !== 'function') return;
 
     let lastServerPushMs = 0;
@@ -2442,7 +2459,7 @@ export function App() {
         if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
         setMyCoords({ lat, lon, accuracy: acc });
         const nowMs = Date.now();
-        const pushIntervalMs = driverTripInProgress ? 5000 : 30000;
+        const pushIntervalMs = isAnyTripActive ? 5000 : 30000;
         if (nowMs - lastServerPushMs >= pushIntervalMs) {
           lastServerPushMs = nowMs;
           apiRequest('/api/driver/location', {
@@ -2468,7 +2485,7 @@ export function App() {
         navigator.geolocation.clearWatch(watchId);
       } catch {}
     };
-  }, [user, driverTripInProgress, gpsReportingActive, gpsNoticeAccepted]);
+  }, [user, driverTripInProgress, shuttleDriverInTrip, gpsReportingActive, gpsNoticeAccepted]);
 
   // Keep a smooth 100m-quantized driver GPS anchor so live pickup/destination road routes refresh as the driver moves without spamming OSRM on GPS jitter
   useEffect(() => {
@@ -13169,6 +13186,31 @@ export function App() {
   );
 
   // ============================================================================
+  // SEPARATE SHUTTLE BUS DRIVER CONSOLE (Persistent Login & Background GPS)
+  // ============================================================================
+  if (isShuttleBusDriver) {
+    return (
+      <>
+        <ShuttleDriverView
+          user={user}
+          myCoords={myCoords}
+          locatingUser={locatingUser}
+          gpsOnline={Boolean(gpsNoticeAccepted && gpsReportingActive)}
+          onToggleGpsOnline={(online) => {
+            setGpsNoticeAccepted(online);
+            setGpsReportingActive(online);
+          }}
+          onLocateMe={() => detectAndReportUserLocation(false, undefined, true)}
+          onOpenProfile={handleOpenProfileModal}
+          onSignOut={handleLogout}
+          onActiveTripStateChange={setShuttleDriverInTrip}
+        />
+        {renderSharedModals()}
+      </>
+    );
+  }
+
+  // ============================================================================
   // ADMIN CONSOLE MODE (Left Sidebar + Clean Flat Tables)
   // ============================================================================
   if (navSection === 'ADMIN' && isPrivileged) {
@@ -14739,6 +14781,7 @@ export function App() {
             );
           })()}
           {adminModule === 'EXPENSE_APPROVALS' && renderExpenseApprovalCenter()}
+          {adminModule === 'SHUTTLE_BUS' && <ShuttleAdminPanel onStatusBanner={setStatusBanner} />}
           {showNotificationPromptBanner && (
             <div
               style={{
@@ -14992,6 +15035,21 @@ export function App() {
                     locatingUser={locatingUser}
                     locateTrigger={mapLocateTrigger}
                     fleetPositions={filteredFleetPositions}
+                    shuttleOverlay={{
+                      buses: shuttleLiveBuses
+                        .filter((b: any) => b.last_lat != null && b.last_lon != null)
+                        .map((b: any) => ({
+                          id: b.id,
+                          busCode: b.bus_code,
+                          routeLabel: b.active_route_label || b.default_route_label,
+                          driverName: b.driver_name,
+                          lat: Number(b.last_lat),
+                          lon: Number(b.last_lon),
+                          isOnline: Number(b.is_online) === 1,
+                          tripStatus: b.active_trip_status,
+                          lastGpsAt: b.last_gps_at,
+                        })),
+                    }}
                     userPins={userPins}
                     currentUserId={user.id}
                     focusedVehicleId={focusedVehicleId}
@@ -22661,17 +22719,16 @@ export function App() {
 
               {/* Card 2: Shuttle Bus (Antar-Jemput) */}
               <button
+                id="home-shuttle-bus-card"
                 type="button"
                 className="gf-gojek-hero-card pressable"
                 onClick={() => {
-                  setStatusBanner({
-                    type: 'info',
-                    text: t('Shuttle Bus service is currently under development.'),
-                  });
+                  setCustomerHomeMode('SHUTTLE_BUS');
+                  setSheetSnap('full');
                 }}
-                title={t('Under Development')}
+                title={t('Shuttle Bus')}
               >
-                <span className="gf-gojek-hero-tag" style={{ background: '#0a0a0a', color: '#ffffff' }}>Dev</span>
+                <span className="gf-gojek-hero-tag">{t('Main Road')}</span>
                 <div className="gf-gojek-hero-art">
                   <Bus size={34} color="#0072de" />
                 </div>
@@ -23044,6 +23101,27 @@ export function App() {
               )}
             </div>
           </div>
+        );
+      }
+
+      if (customerHomeMode === 'SHUTTLE_BUS') {
+        return (
+          <ShuttleBusView
+            user={user}
+            isPrivileged={Boolean(isPrivileged)}
+            myCoords={myCoords}
+            locatingUser={locatingUser}
+            onLocateMe={() => detectAndReportUserLocation(false, undefined, true)}
+            onBack={() => setCustomerHomeMode('SUPER_APP')}
+            onOpenAdminShuttle={
+              isPrivileged
+                ? () => {
+                    setAdminModule('SHUTTLE_BUS');
+                    setNavSection('ADMIN');
+                  }
+                : undefined
+            }
+          />
         );
       }
 

@@ -14,6 +14,9 @@ export interface AuthenticatedUser {
   approval_status: string;
   is_active: number;
   driver_profile_id?: number | null;
+  driver_kind?: 'COMPANY_CAR' | 'SHUTTLE_BUS';
+  shuttle_bus_id?: number | null;
+  shuttle_bus_code?: string | null;
   contact_number?: string;
   photo_url?: string | null;
 }
@@ -126,6 +129,9 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
 
   const user = db.prepare(`
     SELECT u.id, u.nickname, u.group_username, u.role, u.is_department_admin,
+           COALESCE(u.driver_kind, 'COMPANY_CAR') as driver_kind,
+           COALESCE(u.shuttle_bus_id, sb.id) as shuttle_bus_id,
+           sb.bus_code as shuttle_bus_code,
            u.department_id, d.name as department_name, u.approval_status, u.is_active,
            COALESCE(u.contact_number, dp.contact_number, '') as contact_number,
            COALESCE(u.photo_url, dp.photo_url) as photo_url,
@@ -133,6 +139,7 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
     FROM users u
     LEFT JOIN departments d ON d.id = u.department_id
     LEFT JOIN driver_profiles dp ON dp.user_id = u.id
+    LEFT JOIN shuttle_buses sb ON sb.id = COALESCE(u.shuttle_bus_id, (SELECT id FROM shuttle_buses WHERE driver_user_id = u.id LIMIT 1))
     WHERE u.id = ?
   `).get(userId) as AuthenticatedUser | undefined;
 

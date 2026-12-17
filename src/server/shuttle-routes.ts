@@ -1,0 +1,1993 @@
+import type { Express, Request, Response } from 'express';
+import { getDb, hashPassword, findDriverGroupId, runInTransaction, type AppDatabase } from './db.ts';
+import { isPrivilegedRole, requireAuth, requireRoles } from './auth.ts';
+import { recordAudit } from './audit.ts';
+import { sendUserNotification } from './push.ts';
+import { liveEvents } from './events.ts';
+import { buildSimplePdf, REPORT_PAGE_TOOLBAR_SCRIPT, type PdfLine } from './simple-pdf.ts';
+import { DEFAULT_SHUTTLE_WAVES, type ShuttleDirection } from '../utils/shuttleCatalog.ts';
+import {
+  autoDraftShuttleWaveRuns,
+  buildMainRoadControlWaypoints,
+  buildPiecewiseArterialGeometry,
+  checkDestinationRouteMatch,
+  sortCorridorStopsForDirection,
+  type ShuttleBusRecord,
+  type ShuttleCorridorRecord,
+  type ShuttleOrderRecord,
+  type ShuttleRunView,
+  type ShuttleStopRecord,
+} from '../utils/shuttleRouting.ts';
+
+function getTodayWibDateStr(): string {
+  const now = new Date();
+  const wib = new Date(now.getTime() + 7 * 3600_000);
+  const y = wib.getUTCFullYear();
+  const m = String(wib.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(wib.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function formatIndonesianBoardDate(dateStr: string, departureTime: string): string {
+  const dt = new Date(`${dateStr}T12:00:00+07:00`);
+  if (Number.isNaN(dt.getTime())) {
+    return `${dateStr}, ${departureTime} WIB`.toUpperCase();
+  }
+  const formatted = dt.toLocaleDateString('id-ID', {
+    timeZone: 'Asia/Jakarta',
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  });
+  return `${formatted}, ${departureTime} WIB`.toUpperCase();
+}
+
+function decodePolyline6(encoded: string): Array<[number, number]> {
+  const pts: Array<[number, number]> = [];
+  let index = 0;
+  let lat = 0;
+  let lon = 0;
+  while (index < encoded.length) {
+    let b = 0;
+    let shift = 0;
+    let result = 0;
+    do {
+      b = encoded.charCodeAt(index++) - 63;
+      result |= (b & 0x1f) << shift;
+      shift += 5;
+    } while (b >= 0x20 && index < encoded.length);
+    lat += result & 1 ? ~(result >> 1) : result >> 1;
+
+    shift = 0;
+    result = 0;
+    do {
+      b = encoded.charCodeAt(index++) - 63;
+      result |= (b & 0x1f) << shift;
+      shift += 5;
+    } while (b >= 0x20 && index < encoded.length);
+    lon += result & 1 ? ~(result >> 1) : result >> 1;
+
+    pts.push([Number((lat / 1e6).toFixed(6)), Number((lon / 1e6).toFixed(6))]);
+  }
+  return pts;
+}
+
+const shuttleRouteCache = new Map<
+  string,
+  { expiresAt: number; geometry: Array<[number, number]>; distanceKm: number; durationMin: number; source: string }
+>();
+
+/**
+ * Fetches a strict main-road / arterial driving path for Shuttle Buses.
+ * Primary: Valhalla with `costing: "bus"` + alley/living-street/service avoidance.
+ * Fallback: Multi-waypoint OSRM/OSM-DE guided through curated highway/arterial control waypoints.
+ * Offline fallback: Piecewise main-road control geometry.
+ */
+async function calculateMainRoadBusRoute(
+  waypoints: Array<[number, number]>,
+  corridorCode?: string
+): Promise<{ geometry: Array<[number, number]>; distanceKm: number; durationMin: number; source: string }> {
+  if (waypoints.length < 2) {
+    return { geometry: waypoints, distanceKm: 0, durationMin: 0, source: 'single-point' };
+  }
+
+  const cacheKey = `${corridorCode || 'GEN'}:${waypoints.map((w) => `${w[0].toFixed(4)},${w[1].toFixed(4)}`).join(';')}`;
+  const cached = shuttleRouteCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return {
+      geometry: cached.geometry,
+      distanceKm: cached.distanceKm,
+      durationMin: cached.durationMin,
+      source: cached.source,
+    };
+  }
+
+  // Only perform external HTTP routing outside fast synchronous fallback; timeouts are short (3.5s)
+  const valhallaPromise = (async () => {
+    const payload = JSON.stringify({
+      locations: waypoints.map(([lat, lon], idx) => ({
+        lat,
+        lon,
+        type: idx === 0 || idx === waypoints.length - 1 ? 'break' : 'through',
+      })),
+      costing: 'bus',
+      costing_options: {
+        bus: {
+          use_alley: 0,
+          use_living_streets: 0,
+          use_tracks: 0,
+          alley_factor: 99,
+          service_penalty: 500,
+          service_factor: 25,
+          use_highways: 0.95,
+          use_tolls: 0.9,
+        },
+      },
+      units: 'kilometers',
+    });
+    const resp = await fetch(`https://valhalla1.openstreetmap.de/route?json=${encodeURIComponent(payload)}`, {
+      headers: {
+        'User-Agent': 'GalaxyFleetManagement/2.0 (SEIN-P Shuttle Bus Router)',
+        Accept: 'application/json',
+      },
+      signal: AbortSignal.timeout(3500),
+    });
+    if (!resp.ok) throw new Error(`Valhalla HTTP ${resp.status}`);
+    const data = (await resp.json()) as any;
+    const legs = Array.isArray(data?.trip?.legs) ? data.trip.legs : [];
+    const coords: Array<[number, number]> = [];
+    for (const leg of legs) {
+      const shape = typeof leg?.shape === 'string' ? leg.shape : '';
+      if (shape) {
+        const legPts = decodePolyline6(shape);
+        if (legPts.length > 0) {
+          coords.push(...(coords.length > 0 ? legPts.slice(1) : legPts));
+        }
+      }
+    }
+    const summary = data?.trip?.summary;
+    if (coords.length < 2 || !summary || typeof summary.length !== 'number') {
+      throw new Error('Empty Valhalla bus route');
+    }
+    return {
+      geometry: coords,
+      distanceKm: Math.max(0.5, Number(Number(summary.length).toFixed(1))),
+      durationMin: Math.max(4, Math.round((Number(summary.time || 900) * 1.15) / 60)),
+      source: 'valhalla-bus',
+    };
+  })();
+
+  const osrmCoordStr = waypoints.map(([lat, lon]) => `${lon},${lat}`).join(';');
+  const makeOsrmPromise = (url: string, source: string) =>
+    (async () => {
+      const resp = await fetch(url, {
+        headers: {
+          'User-Agent': 'GalaxyFleetManagement/2.0 (SEIN-P Shuttle Bus Router)',
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(3500),
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = (await resp.json()) as any;
+      const route = data?.routes?.[0];
+      const coords = Array.isArray(route?.geometry?.coordinates)
+        ? route.geometry.coordinates
+            .filter((pt: any) => Array.isArray(pt) && pt.length >= 2)
+            .map((pt: any) => [Number(pt[1]), Number(pt[0])] as [number, number])
+        : [];
+      if (coords.length < 2 || typeof route?.distance !== 'number') {
+        throw new Error('Empty OSRM route');
+      }
+      return {
+        geometry: coords,
+        distanceKm: Math.max(0.5, Number((route.distance / 1000).toFixed(1))),
+        durationMin: Math.max(4, Math.round((Number(route.duration || 900) * 1.25) / 60)),
+        source,
+      };
+    })();
+
+  let resolved: { geometry: Array<[number, number]>; distanceKm: number; durationMin: number; source: string } | null = null;
+  try {
+    resolved = await Promise.any([
+      valhallaPromise,
+      makeOsrmPromise(
+        `https://router.project-osrm.org/route/v1/driving/${osrmCoordStr}?overview=full&geometries=geojson`,
+        'osrm-arterial'
+      ),
+      makeOsrmPromise(
+        `https://routing.openstreetmap.de/routed-car/route/v1/driving/${osrmCoordStr}?overview=full&geometries=geojson`,
+        'osmde-arterial'
+      ),
+    ]);
+  } catch {
+    resolved = null;
+  }
+
+  if (!resolved) {
+    // Clean deterministic main-road fallback using waypoint distances
+    const toRad = (deg: number) => (deg * Math.PI) / 180;
+    let totalKm = 0;
+    for (let i = 0; i < waypoints.length - 1; i++) {
+      const [lat1, lon1] = waypoints[i];
+      const [lat2, lon2] = waypoints[i + 1];
+      const dLat = toRad(lat2 - lat1);
+      const dLon = toRad(lon2 - lon1);
+      const h = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+      totalKm += 6371 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(Math.max(0, 1 - h)));
+    }
+    const distanceKm = Math.max(1.2, Number((totalKm * 1.18).toFixed(1)));
+    const durationMin = Math.max(5, Math.round((distanceKm / 34) * 60));
+    resolved = {
+      geometry: buildPiecewiseArterialGeometry(waypoints),
+      distanceKm,
+      durationMin,
+      source: 'arterial-fallback',
+    };
+  }
+
+  if (shuttleRouteCache.size >= 150) {
+    const firstKey = shuttleRouteCache.keys().next().value;
+    if (firstKey) shuttleRouteCache.delete(firstKey);
+  }
+  shuttleRouteCache.set(cacheKey, {
+    expiresAt: Date.now() + 15 * 60_000,
+    ...resolved,
+  });
+
+  return resolved;
+}
+
+function ensureDefaultWavesForDate(db: AppDatabase, serviceDate: string) {
+  const ins = db.prepare(`
+    INSERT OR IGNORE INTO shuttle_waves (service_date, departure_time, direction, title, status)
+    VALUES (?, ?, ?, ?, 'OPEN')
+  `);
+  for (const w of DEFAULT_SHUTTLE_WAVES) {
+    ins.run(serviceDate, w.departureTime, w.direction, w.title);
+  }
+}
+
+function loadShuttleCatalogRows(db: AppDatabase) {
+  const corridors = db
+    .prepare('SELECT * FROM shuttle_corridors ORDER BY sort_order ASC, id ASC')
+    .all() as ShuttleCorridorRecord[];
+  const stops = db
+    .prepare(
+      `SELECT st.*, sc.code as corridor_code, sc.name as corridor_name
+       FROM shuttle_stops st
+       JOIN shuttle_corridors sc ON sc.id = st.corridor_id
+       ORDER BY st.is_hub DESC, sc.sort_order ASC, st.sequence_order ASC, st.id ASC`
+    )
+    .all() as ShuttleStopRecord[];
+  const buses = db
+    .prepare(
+      `SELECT sb.*,
+              u.nickname as driver_name,
+              u.group_username as driver_username,
+              COALESCE(NULLIF(TRIM(u.contact_number), ''), '') as driver_phone
+       FROM shuttle_buses sb
+       LEFT JOIN users u ON u.id = sb.driver_user_id
+       ORDER BY sb.id ASC`
+    )
+    .all() as ShuttleBusRecord[];
+  return { corridors, stops, buses };
+}
+
+function parseJsonArray<T>(raw: unknown, fallback: T[]): T[] {
+  if (Array.isArray(raw)) return raw as T[];
+  if (typeof raw !== 'string' || !raw.trim()) return fallback;
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as T[]) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function hydrateRunsForWave(db: AppDatabase, waveId: number): Array<Record<string, any>> {
+  const rows = db
+    .prepare(
+      `SELECT r.*,
+              sb.vendor_name, sb.bus_category, sb.registration_plate,
+              sb.driver_user_id, sb.is_online as bus_is_online,
+              sb.last_lat as bus_last_lat, sb.last_lon as bus_last_lon,
+              sb.last_gps_at as bus_last_gps_at,
+              u.nickname as driver_name,
+              COALESCE(NULLIF(TRIM(u.contact_number), ''), '') as driver_phone
+       FROM shuttle_schedule_runs r
+       LEFT JOIN shuttle_buses sb ON sb.id = r.bus_id
+       LEFT JOIN users u ON u.id = sb.driver_user_id
+       WHERE r.wave_id = ?
+       ORDER BY r.id ASC`
+    )
+    .all(waveId) as Array<Record<string, any>>;
+
+  const orderCountRows = db
+    .prepare(
+      `SELECT assigned_run_id, COALESCE(SUM(passenger_count), 0) as pax
+       FROM shuttle_orders
+       WHERE wave_id = ? AND status != 'CANCELLED' AND assigned_run_id IS NOT NULL
+       GROUP BY assigned_run_id`
+    )
+    .all(waveId) as Array<{ assigned_run_id: number; pax: number }>;
+  const paxByRun = new Map<number, number>(orderCountRows.map((x) => [Number(x.assigned_run_id), Number(x.pax || 0)]));
+
+  return rows.map((r) => ({
+    ...r,
+    stop_ids: parseJsonArray<number>(r.stop_ids_json, []),
+    geometry: parseJsonArray<[number, number]>(r.geometry_json, []),
+    reached_stop_ids: parseJsonArray<number>(r.reached_stop_ids_json, []),
+    passenger_count: paxByRun.get(Number(r.id)) ?? 0,
+  }));
+}
+
+export function registerShuttleRoutes(app: Express): void {
+  // 1. Shuttle Catalog (Corridors, Approved Main-Road Stops, 14 Charter Buses & Assigned Drivers)
+  app.get('/api/shuttle/catalog', requireAuth, (req: Request, res: Response) => {
+    const db = getDb();
+    const { corridors, stops, buses } = loadShuttleCatalogRows(db);
+    const privileged = isPrivilegedRole(req.user!);
+    res.json({
+      corridors: corridors.map((c) => ({
+        ...c,
+        anchor_waypoints: parseJsonArray<[number, number]>(c.anchor_waypoints_json, []),
+      })),
+      stops: privileged ? stops : stops.filter((s) => Number(s.is_active) === 1),
+      buses: privileged ? buses : buses.filter((b) => Number(b.is_active) === 1),
+      defaultWaves: DEFAULT_SHUTTLE_WAVES,
+    });
+  });
+
+  // 2. PIC / Admin Approved Main-Road Stop Management
+  app.post('/api/shuttle/stops', requireAuth, requireRoles(['ADM', 'FM', 'HWS']), (req: Request, res: Response) => {
+    const db = getDb();
+    const {
+      corridor_id,
+      corridor_code,
+      name,
+      short_label,
+      sub_route_code,
+      sub_route_label,
+      road_name,
+      road_type,
+      latitude,
+      longitude,
+      sequence_order,
+      est_minutes_from_hub,
+      code,
+    } = req.body ?? {};
+
+    const cleanName = String(name || '').trim();
+    const cleanRoad = String(road_name || '').trim();
+    const cleanRoadType = String(road_type || 'PRIMARY_ARTERIAL').trim().toUpperCase();
+    const lat = Number(latitude);
+    const lon = Number(longitude);
+
+    if (!cleanName || !cleanRoad) {
+      res.status(400).json({ error: 'Stop name and main road name are required' });
+      return;
+    }
+    if (!['TOLL_EXIT', 'PRIMARY_ARTERIAL', 'FACTORY_HUB'].includes(cleanRoadType)) {
+      res.status(400).json({ error: 'Shuttle Bus stops are strictly restricted to TOLL_EXIT or PRIMARY_ARTERIAL main roads (narrow streets not allowed)' });
+      return;
+    }
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -11 || lat > 6 || lon < 95 || lon > 141) {
+      res.status(400).json({ error: 'Valid Indonesian coordinates are required for approved shuttle stop' });
+      return;
+    }
+
+    let corrRow: { id: number; code: string } | undefined;
+    if (corridor_id) {
+      corrRow = db.prepare('SELECT id, code FROM shuttle_corridors WHERE id = ?').get(Number(corridor_id)) as any;
+    } else if (corridor_code) {
+      corrRow = db.prepare('SELECT id, code FROM shuttle_corridors WHERE code = ?').get(String(corridor_code).trim()) as any;
+    }
+    if (!corrRow) {
+      res.status(400).json({ error: 'Valid main-road corridor is required' });
+      return;
+    }
+
+    const baseCode = (
+      String(code || cleanName)
+        .toUpperCase()
+        .replace(/[^A-Z0-9]+/g, '_')
+        .replace(/^_|_$/g, '') || `STOP_${Date.now()}`
+    ).slice(0, 32);
+    const existingCode = db.prepare('SELECT id FROM shuttle_stops WHERE code = ?').get(baseCode);
+    const finalCode = existingCode ? `${baseCode}_${Date.now().toString().slice(-4)}` : baseCode;
+    const finalShort = (String(short_label || cleanName).trim() || cleanName).toUpperCase().slice(0, 24);
+
+    const ins = db
+      .prepare(
+        `INSERT INTO shuttle_stops (
+          code, corridor_id, name, short_label, sub_route_code, sub_route_label,
+          road_name, road_type, latitude, longitude, sequence_order, est_minutes_from_hub, is_hub, is_active
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1)`
+      )
+      .run(
+        finalCode,
+        corrRow.id,
+        cleanName,
+        finalShort,
+        String(sub_route_code || finalCode).trim(),
+        String(sub_route_label || finalShort).trim(),
+        cleanRoad,
+        cleanRoadType,
+        lat,
+        lon,
+        Number.isFinite(Number(sequence_order)) ? Number(sequence_order) : 35,
+        Number.isFinite(Number(est_minutes_from_hub)) ? Math.max(5, Math.round(Number(est_minutes_from_hub))) : 25
+      );
+
+    const created = db
+      .prepare(
+        `SELECT st.*, sc.code as corridor_code, sc.name as corridor_name
+         FROM shuttle_stops st JOIN shuttle_corridors sc ON sc.id = st.corridor_id
+         WHERE st.id = ?`
+      )
+      .get(Number(ins.lastInsertRowid));
+
+    recordAudit(db, req.user, 'SHUTTLE_STOP_CREATED', 'SHUTTLE_STOP', Number(ins.lastInsertRowid), null, created);
+    res.status(201).json({ stop: created });
+  });
+
+  app.patch('/api/shuttle/stops/:id', requireAuth, requireRoles(['ADM', 'FM', 'HWS']), (req: Request, res: Response) => {
+    const db = getDb();
+    const stopId = Number(req.params.id);
+    const existing = db.prepare('SELECT * FROM shuttle_stops WHERE id = ?').get(stopId) as ShuttleStopRecord | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Shuttle stop not found' });
+      return;
+    }
+
+    const { name, short_label, road_name, road_type, latitude, longitude, sequence_order, est_minutes_from_hub, is_active } = req.body ?? {};
+    const nextRoadType = road_type ? String(road_type).trim().toUpperCase() : existing.road_type;
+    if (!['TOLL_EXIT', 'PRIMARY_ARTERIAL', 'FACTORY_HUB'].includes(nextRoadType)) {
+      res.status(400).json({ error: 'Shuttle stops must be on TOLL_EXIT or PRIMARY_ARTERIAL roads' });
+      return;
+    }
+    const nextLat = latitude !== undefined ? Number(latitude) : existing.latitude;
+    const nextLon = longitude !== undefined ? Number(longitude) : existing.longitude;
+    if (!Number.isFinite(nextLat) || !Number.isFinite(nextLon)) {
+      res.status(400).json({ error: 'Invalid stop coordinates' });
+      return;
+    }
+
+    db.prepare(
+      `UPDATE shuttle_stops
+       SET name = ?, short_label = ?, road_name = ?, road_type = ?,
+           latitude = ?, longitude = ?, sequence_order = ?, est_minutes_from_hub = ?, is_active = ?
+       WHERE id = ?`
+    ).run(
+      name !== undefined ? String(name).trim() : existing.name,
+      short_label !== undefined ? String(short_label).trim().toUpperCase() : existing.short_label,
+      road_name !== undefined ? String(road_name).trim() : existing.road_name,
+      nextRoadType,
+      nextLat,
+      nextLon,
+      sequence_order !== undefined ? Number(sequence_order) : existing.sequence_order,
+      est_minutes_from_hub !== undefined ? Math.max(0, Number(est_minutes_from_hub)) : existing.est_minutes_from_hub,
+      is_active !== undefined ? (is_active ? 1 : 0) : existing.is_active,
+      stopId
+    );
+
+    const updated = db
+      .prepare(
+        `SELECT st.*, sc.code as corridor_code, sc.name as corridor_name
+         FROM shuttle_stops st JOIN shuttle_corridors sc ON sc.id = st.corridor_id
+         WHERE st.id = ?`
+      )
+      .get(stopId);
+    res.json({ stop: updated });
+  });
+
+  // 3. Charter / Vendor Bus Registry Management
+  app.post('/api/shuttle/buses', requireAuth, requireRoles(['ADM', 'FM', 'HWS']), (req: Request, res: Response) => {
+    const db = getDb();
+    const { bus_code, vendor_name, bus_category, seat_capacity, registration_plate, default_route_label, default_corridor_code } =
+      req.body ?? {};
+    const codeClean = String(bus_code || '').trim();
+    if (!codeClean) {
+      res.status(400).json({ error: 'NO BUS code is required (e.g. 36 XO)' });
+      return;
+    }
+    const existing = db.prepare('SELECT id FROM shuttle_buses WHERE UPPER(TRIM(bus_code)) = UPPER(?)').get(codeClean);
+    if (existing) {
+      res.status(409).json({ error: `Bus code ${codeClean} already exists` });
+      return;
+    }
+    const cat = String(bus_category || 'BIG_BUS').toUpperCase() === 'MEDIUM_BUS' ? 'MEDIUM_BUS' : 'BIG_BUS';
+    const cap = Math.max(8, Math.min(80, Math.round(Number(seat_capacity || (cat === 'MEDIUM_BUS' ? 29 : 45)))));
+
+    const ins = db
+      .prepare(
+        `INSERT INTO shuttle_buses (
+          bus_code, vendor_name, bus_category, seat_capacity, registration_plate,
+          default_route_label, default_corridor_code, is_active
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 1)`
+      )
+      .run(
+        codeClean,
+        String(vendor_name || 'Charter Bus').trim(),
+        cat,
+        cap,
+        registration_plate ? String(registration_plate).trim().toUpperCase() : null,
+        default_route_label ? String(default_route_label).trim().toUpperCase() : null,
+        default_corridor_code ? String(default_corridor_code).trim() : null
+      );
+
+    const bus = db.prepare('SELECT * FROM shuttle_buses WHERE id = ?').get(Number(ins.lastInsertRowid));
+    recordAudit(db, req.user, 'SHUTTLE_BUS_CREATED', 'SHUTTLE_BUS', Number(ins.lastInsertRowid), null, bus);
+    res.status(201).json({ bus });
+  });
+
+  app.patch('/api/shuttle/buses/:id', requireAuth, requireRoles(['ADM', 'FM', 'HWS']), (req: Request, res: Response) => {
+    const db = getDb();
+    const busId = Number(req.params.id);
+    const existing = db.prepare('SELECT * FROM shuttle_buses WHERE id = ?').get(busId) as ShuttleBusRecord | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Shuttle bus not found' });
+      return;
+    }
+    const { bus_code, vendor_name, bus_category, seat_capacity, registration_plate, default_route_label, is_active } = req.body ?? {};
+    const nextCat = bus_category ? (String(bus_category).toUpperCase() === 'MEDIUM_BUS' ? 'MEDIUM_BUS' : 'BIG_BUS') : existing.bus_category;
+    const nextCap = seat_capacity !== undefined ? Math.max(8, Math.min(80, Math.round(Number(seat_capacity)))) : existing.seat_capacity;
+
+    db.prepare(
+      `UPDATE shuttle_buses
+       SET bus_code = ?, vendor_name = ?, bus_category = ?, seat_capacity = ?,
+           registration_plate = ?, default_route_label = ?, is_active = ?, updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(
+      bus_code !== undefined ? String(bus_code).trim() : existing.bus_code,
+      vendor_name !== undefined ? String(vendor_name).trim() : existing.vendor_name,
+      nextCat,
+      nextCap,
+      registration_plate !== undefined ? String(registration_plate).trim().toUpperCase() : existing.registration_plate ?? null,
+      default_route_label !== undefined ? String(default_route_label).trim().toUpperCase() : existing.default_route_label ?? null,
+      is_active !== undefined ? (is_active ? 1 : 0) : existing.is_active,
+      busId
+    );
+    const updated = db.prepare('SELECT * FROM shuttle_buses WHERE id = ?').get(busId);
+    res.json({ bus: updated });
+  });
+
+  // 4. Separate Bus Driver Login Accounts (isolated from driver_profiles / company cars, uses role='DRV' + driver_kind='SHUTTLE_BUS')
+  app.get('/api/shuttle/bus-drivers', requireAuth, requireRoles(['ADM', 'FM', 'HWS']), (_req: Request, res: Response) => {
+    const db = getDb();
+    const drivers = db
+      .prepare(
+        `SELECT u.id, u.nickname, u.group_username, u.role, u.driver_kind, u.shuttle_bus_id,
+                u.contact_number, u.is_active, u.approval_status, u.created_at,
+                sb.bus_code, sb.vendor_name, sb.seat_capacity, sb.default_route_label,
+                sb.is_online, sb.last_lat, sb.last_lon, sb.last_gps_at, sb.last_phone_state
+         FROM users u
+         LEFT JOIN shuttle_buses sb ON sb.id = COALESCE(u.shuttle_bus_id, (SELECT id FROM shuttle_buses WHERE driver_user_id = u.id LIMIT 1))
+         WHERE u.role = 'DRV' AND COALESCE(u.driver_kind, 'COMPANY_CAR') = 'SHUTTLE_BUS'
+         ORDER BY u.id ASC`
+      )
+      .all();
+    res.json({ busDrivers: drivers });
+  });
+
+  app.post('/api/shuttle/bus-drivers', requireAuth, requireRoles(['ADM', 'FM', 'HWS']), (req: Request, res: Response) => {
+    const db = getDb();
+    const { nickname, group_username, password, contact_number, shuttle_bus_id, bus_code } = req.body ?? {};
+    const cleanNick = String(nickname || '').trim();
+    const cleanUser = String(group_username || '').trim();
+    const cleanPass = String(password || '').trim();
+    const cleanPhone = String(contact_number || '').trim();
+
+    if (!cleanNick || !cleanUser || cleanPass.length < 6) {
+      res.status(400).json({ error: 'Driver name, username, and password (min 6 chars) are required' });
+      return;
+    }
+
+    const dup = db.prepare('SELECT id FROM users WHERE LOWER(group_username) = LOWER(?)').get(cleanUser);
+    if (dup) {
+      res.status(409).json({ error: `Username "${cleanUser}" is already taken` });
+      return;
+    }
+
+    let resolvedBus: { id: number; bus_code: string } | undefined;
+    if (shuttle_bus_id) {
+      resolvedBus = db.prepare('SELECT id, bus_code FROM shuttle_buses WHERE id = ?').get(Number(shuttle_bus_id)) as any;
+    } else if (bus_code) {
+      resolvedBus = db.prepare('SELECT id, bus_code FROM shuttle_buses WHERE UPPER(TRIM(bus_code)) = UPPER(?)').get(String(bus_code).trim()) as any;
+    }
+
+    const driverDeptId = findDriverGroupId(db) ?? 1;
+    let newUserId = 0;
+
+    runInTransaction(db, () => {
+      if (resolvedBus) {
+        // Detach any previously linked bus driver from that bus so 1 bus has 1 active login cleanly
+        db.prepare("UPDATE users SET shuttle_bus_id = NULL WHERE shuttle_bus_id = ? AND driver_kind = 'SHUTTLE_BUS'").run(resolvedBus.id);
+      }
+
+      const ins = db
+        .prepare(
+          `INSERT INTO users (
+            nickname, group_username, password_hash, role, driver_kind, shuttle_bus_id,
+            is_department_admin, department_id, approval_status, approved_by, approved_at, is_active, contact_number
+          ) VALUES (?, ?, ?, 'DRV', 'SHUTTLE_BUS', ?, 0, ?, 'APPROVED', ?, datetime('now'), 1, ?)`
+        )
+        .run(
+          cleanNick,
+          cleanUser,
+          hashPassword(cleanPass),
+          resolvedBus ? resolvedBus.id : null,
+          driverDeptId,
+          req.user!.id,
+          cleanPhone || '+62-800-0000'
+        );
+      newUserId = Number(ins.lastInsertRowid);
+
+      if (resolvedBus) {
+        db.prepare("UPDATE shuttle_buses SET driver_user_id = ?, updated_at = datetime('now') WHERE id = ?").run(
+          newUserId,
+          resolvedBus.id
+        );
+      }
+    });
+
+    const created = db
+      .prepare(
+        `SELECT u.id, u.nickname, u.group_username, u.role, u.driver_kind, u.shuttle_bus_id,
+                u.contact_number, u.is_active, sb.bus_code, sb.vendor_name
+         FROM users u
+         LEFT JOIN shuttle_buses sb ON sb.id = u.shuttle_bus_id
+         WHERE u.id = ?`
+      )
+      .get(newUserId);
+
+    recordAudit(db, req.user, 'SHUTTLE_BUS_DRIVER_CREATED', 'USER', newUserId, null, created);
+    res.status(201).json({ busDriver: created });
+  });
+
+  app.patch('/api/shuttle/bus-drivers/:id', requireAuth, requireRoles(['ADM', 'FM', 'HWS']), (req: Request, res: Response) => {
+    const db = getDb();
+    const targetUserId = Number(req.params.id);
+    const existing = db
+      .prepare("SELECT * FROM users WHERE id = ? AND role = 'DRV' AND COALESCE(driver_kind, 'COMPANY_CAR') = 'SHUTTLE_BUS'")
+      .get(targetUserId) as any;
+    if (!existing) {
+      res.status(404).json({ error: 'Shuttle Bus driver account not found' });
+      return;
+    }
+
+    const { nickname, contact_number, password, shuttle_bus_id, is_active } = req.body ?? {};
+    runInTransaction(db, () => {
+      const nextBusId = shuttle_bus_id !== undefined ? (shuttle_bus_id ? Number(shuttle_bus_id) : null) : existing.shuttle_bus_id;
+      if (shuttle_bus_id !== undefined) {
+        db.prepare('UPDATE shuttle_buses SET driver_user_id = NULL WHERE driver_user_id = ?').run(targetUserId);
+        if (nextBusId) {
+          db.prepare("UPDATE users SET shuttle_bus_id = NULL WHERE shuttle_bus_id = ? AND driver_kind = 'SHUTTLE_BUS' AND id != ?").run(
+            nextBusId,
+            targetUserId
+          );
+          db.prepare("UPDATE shuttle_buses SET driver_user_id = ?, updated_at = datetime('now') WHERE id = ?").run(
+            targetUserId,
+            nextBusId
+          );
+        }
+      }
+      db.prepare(
+        `UPDATE users
+         SET nickname = ?, contact_number = ?, shuttle_bus_id = ?, is_active = ?
+         WHERE id = ?`
+      ).run(
+        nickname !== undefined ? String(nickname).trim() : existing.nickname,
+        contact_number !== undefined ? String(contact_number).trim() : existing.contact_number,
+        nextBusId,
+        is_active !== undefined ? (is_active ? 1 : 0) : existing.is_active,
+        targetUserId
+      );
+      if (password && String(password).trim().length >= 6) {
+        db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(String(password).trim()), targetUserId);
+      }
+    });
+
+    const updated = db
+      .prepare(
+        `SELECT u.id, u.nickname, u.group_username, u.role, u.driver_kind, u.shuttle_bus_id,
+                u.contact_number, u.is_active, sb.bus_code, sb.vendor_name
+         FROM users u
+         LEFT JOIN shuttle_buses sb ON sb.id = u.shuttle_bus_id
+         WHERE u.id = ?`
+      )
+      .get(targetUserId);
+    res.json({ busDriver: updated });
+  });
+
+  // 5. Main-Road-Only Bus Route Geometry Endpoint
+  app.get('/api/shuttle/route-geometry', requireAuth, async (req: Request, res: Response) => {
+    const db = getDb();
+    const stopIdsParam = String(req.query.stopIds || '').trim();
+    const direction = String(req.query.direction || 'OUTBOUND').toUpperCase() === 'INBOUND' ? 'INBOUND' : 'OUTBOUND';
+    const rawIds = stopIdsParam
+      .split(',')
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isInteger(n) && n > 0);
+
+    if (rawIds.length === 0) {
+      res.status(400).json({ error: 'stopIds comma-separated parameter is required' });
+      return;
+    }
+
+    const { corridors, stops } = loadShuttleCatalogRows(db);
+    const stopMap = new Map<number, ShuttleStopRecord>(stops.map((s) => [s.id, s]));
+    const hubStop = stops.find((s) => Number(s.is_hub) === 1 || s.code === 'SEIN_P');
+    const selectedStops = rawIds.map((id) => stopMap.get(id)).filter(Boolean) as ShuttleStopRecord[];
+    const orderedStops = sortCorridorStopsForDirection(selectedStops, hubStop, direction);
+    const primaryNonHub = orderedStops.find((s) => !s.is_hub);
+    const corridor = corridors.find((c) => c.code === primaryNonHub?.corridor_code);
+    const anchorWaypoints = corridor ? parseJsonArray<[number, number]>(corridor.anchor_waypoints_json, []) : [];
+    const controlWaypoints = buildMainRoadControlWaypoints({ orderedStops, anchorWaypoints });
+
+    const routed = await calculateMainRoadBusRoute(controlWaypoints, corridor?.code);
+    res.json({
+      direction,
+      corridorCode: corridor?.code || null,
+      orderedStops,
+      controlWaypoints,
+      ...routed,
+    });
+  });
+
+  // 6. Destination / Route Checker ("Does the Shuttle Bus pass through my destination?")
+  app.get('/api/shuttle/check-destination', requireAuth, async (req: Request, res: Response) => {
+    const db = getDb();
+    const query = String(req.query.q || '').trim();
+    const stopId = req.query.stop_id ? Number(req.query.stop_id) : null;
+    const serviceDate = String(req.query.service_date || getTodayWibDateStr()).trim();
+    const departureTime = String(req.query.departure_time || '').trim();
+    const direction = String(req.query.direction || 'OUTBOUND').toUpperCase() === 'INBOUND' ? 'INBOUND' : 'OUTBOUND';
+
+    const { corridors, stops, buses } = loadShuttleCatalogRows(db);
+    let activeRuns: ShuttleRunView[] = [];
+
+    if (departureTime) {
+      const wave = db
+        .prepare('SELECT id FROM shuttle_waves WHERE service_date = ? AND departure_time = ? AND direction = ? LIMIT 1')
+        .get(serviceDate, departureTime, direction) as { id: number } | undefined;
+      if (wave) {
+        activeRuns = hydrateRunsForWave(db, wave.id) as unknown as ShuttleRunView[];
+      }
+    } else {
+      const waves = db
+        .prepare('SELECT id FROM shuttle_waves WHERE service_date = ? AND direction = ? ORDER BY departure_time ASC')
+        .all(serviceDate, direction) as Array<{ id: number }>;
+      for (const w of waves) {
+        activeRuns.push(...(hydrateRunsForWave(db, w.id) as unknown as ShuttleRunView[]));
+      }
+    }
+
+    const result = checkDestinationRouteMatch({
+      query,
+      stopId,
+      stops,
+      buses,
+      activeRuns,
+      direction,
+    });
+
+    // Attach main-road geometry preview for the primary matched stop/corridor
+    let previewGeometry: Array<[number, number]> = [];
+    let previewCorridorStops: ShuttleStopRecord[] = [];
+    if (result.passesThroughActiveRuns.length > 0 && Array.isArray(result.passesThroughActiveRuns[0].geometry)) {
+      previewGeometry = result.passesThroughActiveRuns[0].geometry;
+      const sIds = new Set(result.passesThroughActiveRuns[0].stop_ids || []);
+      const hub = stops.find((s) => Number(s.is_hub) === 1);
+      previewCorridorStops = sortCorridorStopsForDirection(
+        stops.filter((s) => sIds.has(s.id) && !s.is_hub),
+        hub,
+        direction
+      );
+    } else if (result.passesThroughStandardBuses.length > 0) {
+      previewCorridorStops = result.passesThroughStandardBuses[0].corridorStops;
+      const firstNonHub = previewCorridorStops.find((s) => !s.is_hub);
+      const corr = corridors.find((c) => c.code === firstNonHub?.corridor_code);
+      const anchorWaypoints = corr ? parseJsonArray<[number, number]>(corr.anchor_waypoints_json, []) : [];
+      const wps = buildMainRoadControlWaypoints({ orderedStops: previewCorridorStops, anchorWaypoints });
+      previewGeometry = buildPiecewiseArterialGeometry(wps);
+    }
+
+    res.json({
+      service_date: serviceDate,
+      direction,
+      ...result,
+      previewStops: previewCorridorStops,
+      previewGeometry,
+    });
+  });
+
+  // 7. Waves, Runs & Orders Listing
+  app.get('/api/shuttle/waves', requireAuth, (req: Request, res: Response) => {
+    const db = getDb();
+    const user = req.user!;
+    const privileged = isPrivilegedRole(user);
+    const serviceDate = String(req.query.service_date || getTodayWibDateStr()).trim();
+    ensureDefaultWavesForDate(db, serviceDate);
+
+    const waves = db
+      .prepare('SELECT * FROM shuttle_waves WHERE service_date = ? ORDER BY departure_time ASC, direction ASC, id ASC')
+      .all(serviceDate) as Array<Record<string, any>>;
+
+    const { stops } = loadShuttleCatalogRows(db);
+    const stopById = new Map<number, ShuttleStopRecord>(stops.map((s) => [s.id, s]));
+
+    const enrichedWaves = waves.map((w) => {
+      const runs = hydrateRunsForWave(db, Number(w.id));
+      const allOrders = db
+        .prepare(
+          `SELECT o.*,
+                  u.nickname as user_nickname, u.group_username,
+                  d.name as department_name,
+                  ps.name as pickup_stop_name, ps.short_label as pickup_short_label, ps.road_name as pickup_road_name,
+                  ds.name as dropoff_stop_name, ds.short_label as dropoff_short_label, ds.road_name as dropoff_road_name,
+                  r.bus_code as assigned_bus_code, r.route_label as assigned_route_label
+           FROM shuttle_orders o
+           JOIN users u ON u.id = o.user_id
+           LEFT JOIN departments d ON d.id = u.department_id
+           JOIN shuttle_stops ps ON ps.id = o.pickup_stop_id
+           JOIN shuttle_stops ds ON ds.id = o.dropoff_stop_id
+           LEFT JOIN shuttle_schedule_runs r ON r.id = o.assigned_run_id
+           WHERE o.wave_id = ? AND o.status != 'CANCELLED'
+           ORDER BY o.id ASC`
+        )
+        .all(Number(w.id)) as Array<Record<string, any>>;
+
+      const myOrders = allOrders.filter((o) => Number(o.user_id) === user.id);
+      const isMyBusDriver = user.role === 'DRV' && user.shuttle_bus_id;
+      const busDriverOrders = isMyBusDriver
+        ? allOrders.filter((o) => {
+            const run = runs.find((r: any) => Number(r.id) === Number(o.assigned_run_id));
+            return run && Number(run.bus_id) === Number(user.shuttle_bus_id);
+          })
+        : [];
+
+      // Demand summary per stop
+      const stopDemandMap = new Map<number, { stop_id: number; stop_name: string; short_label: string; corridor_code: string; pax: number }>();
+      for (const o of allOrders) {
+        const targetId = w.direction === 'OUTBOUND' ? Number(o.dropoff_stop_id) : Number(o.pickup_stop_id);
+        const st = stopById.get(targetId);
+        if (!st || st.is_hub) continue;
+        const row = stopDemandMap.get(targetId) || {
+          stop_id: targetId,
+          stop_name: st.name,
+          short_label: st.short_label,
+          corridor_code: st.corridor_code || '',
+          pax: 0,
+        };
+        row.pax += Math.max(1, Number(o.passenger_count || 1));
+        stopDemandMap.set(targetId, row);
+      }
+
+      const totalPassengers = allOrders.reduce((acc, o) => acc + Math.max(1, Number(o.passenger_count || 1)), 0);
+
+      return {
+        ...w,
+        total_orders: allOrders.length,
+        total_passengers: totalPassengers,
+        stop_demand: Array.from(stopDemandMap.values()),
+        runs,
+        my_orders: myOrders,
+        orders: privileged ? allOrders : isMyBusDriver ? busDriverOrders : myOrders,
+      };
+    });
+
+    res.json({ service_date: serviceDate, waves: enrichedWaves });
+  });
+
+  app.post('/api/shuttle/waves', requireAuth, requireRoles(['ADM', 'FM', 'HWS']), (req: Request, res: Response) => {
+    const db = getDb();
+    const { service_date, departure_time, direction, title } = req.body ?? {};
+    const dateStr = String(service_date || getTodayWibDateStr()).trim();
+    const depTime = String(departure_time || '').trim();
+    const dir = String(direction || 'OUTBOUND').toUpperCase() === 'INBOUND' ? 'INBOUND' : 'OUTBOUND';
+
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr) || !/^\d{2}:\d{2}$/.test(depTime)) {
+      res.status(400).json({ error: 'Valid service_date (YYYY-MM-DD) and departure_time (HH:MM) are required' });
+      return;
+    }
+
+    const existing = db
+      .prepare('SELECT * FROM shuttle_waves WHERE service_date = ? AND departure_time = ? AND direction = ?')
+      .get(dateStr, depTime, dir);
+    if (existing) {
+      res.json({ wave: existing, alreadyExists: true });
+      return;
+    }
+
+    const defaultTitle =
+      String(title || '').trim() ||
+      `${dir === 'INBOUND' ? 'Inbound Pickup' : 'Shift Departure'} (${depTime} WIB)`;
+    const ins = db
+      .prepare(
+        `INSERT INTO shuttle_waves (service_date, departure_time, direction, title, status)
+         VALUES (?, ?, ?, ?, 'OPEN')`
+      )
+      .run(dateStr, depTime, dir, defaultTitle);
+
+    const wave = db.prepare('SELECT * FROM shuttle_waves WHERE id = ?').get(Number(ins.lastInsertRowid));
+    recordAudit(db, req.user, 'SHUTTLE_WAVE_CREATED', 'SHUTTLE_WAVE', Number(ins.lastInsertRowid), null, wave);
+    res.status(201).json({ wave });
+  });
+
+  // 8. Employee Order Seat (Strictly Main-Road Approved Stops Only)
+  app.post('/api/shuttle/orders', requireAuth, (req: Request, res: Response) => {
+    const db = getDb();
+    const user = req.user!;
+    const { wave_id, service_date, departure_time, direction, pickup_stop_id, dropoff_stop_id, passenger_count, notes, replace_existing } =
+      req.body ?? {};
+
+    const pickId = Number(pickup_stop_id);
+    const dropId = Number(dropoff_stop_id);
+    const paxCount = Math.max(1, Math.min(10, Math.round(Number(passenger_count || 1))));
+
+    if (!Number.isInteger(pickId) || !Number.isInteger(dropId) || pickId <= 0 || dropId <= 0) {
+      res.status(400).json({ error: 'Approved main-road pick-up and drop-off stops are required' });
+      return;
+    }
+    if (pickId === dropId) {
+      res.status(400).json({ error: 'Pick-up stop and drop-off stop cannot be identical' });
+      return;
+    }
+
+    const pickStop = db
+      .prepare('SELECT st.*, sc.code as corridor_code FROM shuttle_stops st JOIN shuttle_corridors sc ON sc.id = st.corridor_id WHERE st.id = ? AND st.is_active = 1')
+      .get(pickId) as ShuttleStopRecord | undefined;
+    const dropStop = db
+      .prepare('SELECT st.*, sc.code as corridor_code FROM shuttle_stops st JOIN shuttle_corridors sc ON sc.id = st.corridor_id WHERE st.id = ? AND st.is_active = 1')
+      .get(dropId) as ShuttleStopRecord | undefined;
+
+    if (!pickStop || !dropStop) {
+      res.status(400).json({ error: 'Only active pre-approved main-road shuttle stops may be selected (narrow roads are prohibited)' });
+      return;
+    }
+
+    let wave: any = null;
+    if (wave_id) {
+      wave = db.prepare('SELECT * FROM shuttle_waves WHERE id = ?').get(Number(wave_id));
+    } else {
+      const sDate = String(service_date || getTodayWibDateStr()).trim();
+      const dTime = String(departure_time || '16:35').trim();
+      const dir = String(direction || (pickStop.is_hub ? 'OUTBOUND' : 'INBOUND')).toUpperCase() === 'INBOUND' ? 'INBOUND' : 'OUTBOUND';
+      ensureDefaultWavesForDate(db, sDate);
+      wave = db
+        .prepare('SELECT * FROM shuttle_waves WHERE service_date = ? AND departure_time = ? AND direction = ?')
+        .get(sDate, dTime, dir);
+      if (!wave) {
+        const insW = db
+          .prepare("INSERT INTO shuttle_waves (service_date, departure_time, direction, title, status) VALUES (?, ?, ?, ?, 'OPEN')")
+          .run(sDate, dTime, dir, `Shuttle Wave (${dTime} WIB)`);
+        wave = db.prepare('SELECT * FROM shuttle_waves WHERE id = ?').get(Number(insW.lastInsertRowid));
+      }
+    }
+
+    if (!wave) {
+      res.status(404).json({ error: 'Shuttle departure wave not found' });
+      return;
+    }
+
+    // Validate directional stop rules against wave.direction
+    if (wave.direction === 'OUTBOUND') {
+      if (dropStop.is_hub) {
+        res.status(400).json({ error: 'Outbound shifts depart SEIN-P toward an approved main-road drop-off stop' });
+        return;
+      }
+      if (!pickStop.is_hub && pickStop.corridor_id !== dropStop.corridor_id) {
+        res.status(400).json({ error: 'Pick-up and drop-off stops must share SEIN-P or the same main-road corridor' });
+        return;
+      }
+    } else {
+      if (pickStop.is_hub) {
+        res.status(400).json({ error: 'Inbound shifts pick up at an approved main-road stop heading to SEIN-P' });
+        return;
+      }
+      if (!dropStop.is_hub && pickStop.corridor_id !== dropStop.corridor_id) {
+        res.status(400).json({ error: 'Pick-up and drop-off stops must share SEIN-P or the same main-road corridor' });
+        return;
+      }
+    }
+
+    const existingOrder = db
+      .prepare("SELECT * FROM shuttle_orders WHERE wave_id = ? AND user_id = ? AND status != 'CANCELLED' ORDER BY id DESC LIMIT 1")
+      .get(Number(wave.id), user.id) as any;
+
+    if (existingOrder && !replace_existing) {
+      res.status(409).json({
+        error: 'You already have an active Shuttle Bus order for this departure wave',
+        existingOrder,
+      });
+      return;
+    }
+
+    // If wave is already drafted/published, check if an active run serves the target stop with spare seats
+    const targetStopId = wave.direction === 'OUTBOUND' ? dropStop.id : pickStop.id;
+    const candidateRuns = hydrateRunsForWave(db, Number(wave.id));
+    const matchingRun = candidateRuns.find(
+      (r: any) =>
+        Array.isArray(r.stop_ids) &&
+        r.stop_ids.includes(targetStopId) &&
+        Number(r.passenger_count || 0) + paxCount <= Number(r.seat_capacity || 45)
+    );
+
+    let orderId = 0;
+    if (existingOrder && replace_existing) {
+      db.prepare(
+        `UPDATE shuttle_orders
+         SET pickup_stop_id = ?, dropoff_stop_id = ?, passenger_count = ?, notes = ?,
+             assigned_run_id = ?, status = ?, updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(
+        pickStop.id,
+        dropStop.id,
+        paxCount,
+        notes ? String(notes).trim() : null,
+        matchingRun ? matchingRun.id : null,
+        matchingRun ? 'ASSIGNED' : 'ORDERED',
+        existingOrder.id
+      );
+      orderId = Number(existingOrder.id);
+    } else {
+      const ins = db
+        .prepare(
+          `INSERT INTO shuttle_orders (
+            wave_id, service_date, departure_time, direction, user_id,
+            passenger_count, pickup_stop_id, dropoff_stop_id, notes, status, assigned_run_id
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          Number(wave.id),
+          wave.service_date,
+          wave.departure_time,
+          wave.direction,
+          user.id,
+          paxCount,
+          pickStop.id,
+          dropStop.id,
+          notes ? String(notes).trim() : null,
+          matchingRun ? 'ASSIGNED' : 'ORDERED',
+          matchingRun ? matchingRun.id : null
+        );
+      orderId = Number(ins.lastInsertRowid);
+    }
+
+    const order = db
+      .prepare(
+        `SELECT o.*,
+                ps.name as pickup_stop_name, ps.short_label as pickup_short_label, ps.road_name as pickup_road_name,
+                ds.name as dropoff_stop_name, ds.short_label as dropoff_short_label, ds.road_name as dropoff_road_name,
+                r.bus_code as assigned_bus_code, r.route_label as assigned_route_label
+         FROM shuttle_orders o
+         JOIN shuttle_stops ps ON ps.id = o.pickup_stop_id
+         JOIN shuttle_stops ds ON ds.id = o.dropoff_stop_id
+         LEFT JOIN shuttle_schedule_runs r ON r.id = o.assigned_run_id
+         WHERE o.id = ?`
+      )
+      .get(orderId);
+
+    liveEvents.emit('update', { type: 'SHUTTLE_ORDER_UPDATED', waveId: Number(wave.id), userId: user.id });
+    res.status(existingOrder ? 200 : 201).json({ order });
+  });
+
+  app.delete('/api/shuttle/orders/:id', requireAuth, (req: Request, res: Response) => {
+    const db = getDb();
+    const orderId = Number(req.params.id);
+    const existing = db.prepare('SELECT * FROM shuttle_orders WHERE id = ?').get(orderId) as any;
+    if (!existing) {
+      res.status(404).json({ error: 'Shuttle order not found' });
+      return;
+    }
+    if (Number(existing.user_id) !== req.user!.id && !isPrivilegedRole(req.user!)) {
+      res.status(403).json({ error: 'Not authorized to cancel this shuttle order' });
+      return;
+    }
+    db.prepare("UPDATE shuttle_orders SET status = 'CANCELLED', assigned_run_id = NULL, updated_at = datetime('now') WHERE id = ?").run(orderId);
+    liveEvents.emit('update', { type: 'SHUTTLE_ORDER_CANCELLED', waveId: Number(existing.wave_id), userId: req.user!.id });
+    res.json({ success: true });
+  });
+
+  // 9. Smart Auto-Drafting Engine for PIC
+  app.post('/api/shuttle/waves/:waveId/auto-draft', requireAuth, requireRoles(['ADM', 'FM', 'HWS']), async (req: Request, res: Response) => {
+    const db = getDb();
+    const waveId = Number(req.params.waveId);
+    const wave = db.prepare('SELECT * FROM shuttle_waves WHERE id = ?').get(waveId) as any;
+    if (!wave) {
+      res.status(404).json({ error: 'Shuttle wave not found' });
+      return;
+    }
+
+    const dedicatedThreshold = req.body?.dedicated_threshold !== undefined ? Number(req.body.dedicated_threshold) : 15;
+    const { corridors, stops, buses } = loadShuttleCatalogRows(db);
+    const orders = db
+      .prepare("SELECT * FROM shuttle_orders WHERE wave_id = ? AND status != 'CANCELLED' ORDER BY id ASC")
+      .all(waveId) as ShuttleOrderRecord[];
+
+    const draftedRuns = autoDraftShuttleWaveRuns({
+      orders,
+      stops,
+      corridors,
+      buses,
+      direction: wave.direction as ShuttleDirection,
+      dedicatedThreshold: Number.isFinite(dedicatedThreshold) && dedicatedThreshold > 0 ? dedicatedThreshold : 15,
+    });
+
+    const stopMap = new Map<number, ShuttleStopRecord>(stops.map((s) => [s.id, s]));
+    const corrMap = new Map<string, ShuttleCorridorRecord>(corridors.map((c) => [c.code, c]));
+
+    // Compute strict main-road bus geometry for each drafted run before persisting
+    const enrichedDrafts = await Promise.all(
+      draftedRuns.map(async (draft) => {
+        const orderedStops = draft.stopIds.map((id) => stopMap.get(id)).filter(Boolean) as ShuttleStopRecord[];
+        const corr = corrMap.get(draft.corridorCode);
+        const anchorWaypoints = corr ? parseJsonArray<[number, number]>(corr.anchor_waypoints_json, []) : [];
+        const controlWaypoints = buildMainRoadControlWaypoints({ orderedStops, anchorWaypoints });
+        const routed = await calculateMainRoadBusRoute(controlWaypoints, draft.corridorCode);
+        return {
+          ...draft,
+          geometry: routed.geometry,
+          distanceKm: routed.distanceKm,
+          durationMin: routed.durationMin,
+        };
+      })
+    );
+
+    runInTransaction(db, () => {
+      db.prepare("UPDATE shuttle_orders SET assigned_run_id = NULL, status = 'ORDERED' WHERE wave_id = ? AND status != 'CANCELLED'").run(
+        waveId
+      );
+      db.prepare('DELETE FROM shuttle_schedule_runs WHERE wave_id = ?').run(waveId);
+
+      const insRun = db.prepare(
+        `INSERT INTO shuttle_schedule_runs (
+          wave_id, bus_id, bus_code, route_label, corridor_code, direction,
+          seat_capacity, stop_ids_json, geometry_json, distance_km, duration_min, status, trip_status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'DRAFT', 'SCHEDULED')`
+      );
+      const assignOrder = db.prepare("UPDATE shuttle_orders SET assigned_run_id = ?, status = 'ASSIGNED', updated_at = datetime('now') WHERE id = ?");
+
+      for (const dr of enrichedDrafts) {
+        const runRes = insRun.run(
+          waveId,
+          dr.busId,
+          dr.busCode,
+          dr.routeLabel,
+          dr.corridorCode,
+          dr.direction,
+          dr.seatCapacity,
+          JSON.stringify(dr.stopIds),
+          JSON.stringify(dr.geometry),
+          dr.distanceKm,
+          dr.durationMin
+        );
+        const runId = Number(runRes.lastInsertRowid);
+        for (const oid of dr.orderIds) {
+          assignOrder.run(runId, oid);
+        }
+      }
+
+      db.prepare("UPDATE shuttle_waves SET status = 'DRAFTED' WHERE id = ?").run(waveId);
+    });
+
+    const runs = hydrateRunsForWave(db, waveId);
+    recordAudit(db, req.user, 'SHUTTLE_WAVE_AUTODRAFTED', 'SHUTTLE_WAVE', waveId, null, { runCount: runs.length });
+    liveEvents.emit('update', { type: 'SHUTTLE_WAVE_DRAFTED', waveId });
+    res.json({ wave_id: waveId, runs, summaryCount: runs.length });
+  });
+
+  // 10. PIC Manual Overrides (edit bus, route title, stops, or reassign orders before/after publish)
+  app.put('/api/shuttle/waves/:waveId/runs', requireAuth, requireRoles(['ADM', 'FM', 'HWS']), async (req: Request, res: Response) => {
+    const db = getDb();
+    const waveId = Number(req.params.waveId);
+    const wave = db.prepare('SELECT * FROM shuttle_waves WHERE id = ?').get(waveId) as any;
+    if (!wave) {
+      res.status(404).json({ error: 'Shuttle wave not found' });
+      return;
+    }
+
+    const incomingRuns = Array.isArray(req.body?.runs) ? req.body.runs : [];
+    const { corridors, stops, buses } = loadShuttleCatalogRows(db);
+    const stopMap = new Map<number, ShuttleStopRecord>(stops.map((s) => [s.id, s]));
+    const busMap = new Map<number, ShuttleBusRecord>(buses.map((b) => [b.id, b]));
+    const busByCode = new Map<string, ShuttleBusRecord>(buses.map((b) => [b.bus_code.toUpperCase(), b]));
+    const hubStop = stops.find((s) => Number(s.is_hub) === 1 || s.code === 'SEIN_P');
+
+    const prepared = await Promise.all(
+      incomingRuns.map(async (item: any) => {
+        const busObj =
+          (item.bus_id ? busMap.get(Number(item.bus_id)) : undefined) ||
+          (item.bus_code ? busByCode.get(String(item.bus_code).trim().toUpperCase()) : undefined);
+        const busId = busObj ? busObj.id : item.bus_id ? Number(item.bus_id) : null;
+        const busCode = String(busObj?.bus_code || item.bus_code || 'SHUTTLE').trim();
+        const seatCap = Number(item.seat_capacity || busObj?.seat_capacity || 45);
+        const rawStopIds: number[] = Array.isArray(item.stop_ids) ? item.stop_ids.map(Number).filter(Boolean) : [];
+        const nonHubStops = rawStopIds.map((id) => stopMap.get(id)).filter((s): s is ShuttleStopRecord => Boolean(s && !s.is_hub));
+        const orderedStops = sortCorridorStopsForDirection(nonHubStops, hubStop, wave.direction);
+        const corrCode = String(item.corridor_code || nonHubStops[0]?.corridor_code || busObj?.default_corridor_code || 'HUB');
+        const corr = corridors.find((c) => c.code === corrCode);
+        const anchorWaypoints = corr ? parseJsonArray<[number, number]>(corr.anchor_waypoints_json, []) : [];
+        const controlWaypoints = buildMainRoadControlWaypoints({ orderedStops, anchorWaypoints });
+        const routed = orderedStops.length >= 2 ? await calculateMainRoadBusRoute(controlWaypoints, corrCode) : { geometry: [], distanceKm: 0, durationMin: 0 };
+
+        return {
+          id: item.id ? Number(item.id) : null,
+          busId,
+          busCode,
+          routeLabel: String(item.route_label || busObj?.default_route_label || 'CUSTOM ROUTE').trim().toUpperCase(),
+          corridorCode: corrCode,
+          seatCapacity: seatCap,
+          stopIds: orderedStops.map((s) => s.id),
+          geometry: routed.geometry,
+          distanceKm: routed.distanceKm,
+          durationMin: routed.durationMin,
+          orderIds: Array.isArray(item.order_ids) ? item.order_ids.map(Number).filter(Boolean) : [],
+        };
+      })
+    );
+
+    runInTransaction(db, () => {
+      db.prepare("UPDATE shuttle_orders SET assigned_run_id = NULL, status = 'ORDERED' WHERE wave_id = ? AND status != 'CANCELLED'").run(
+        waveId
+      );
+      db.prepare('DELETE FROM shuttle_schedule_runs WHERE wave_id = ?').run(waveId);
+
+      const insRun = db.prepare(
+        `INSERT INTO shuttle_schedule_runs (
+          wave_id, bus_id, bus_code, route_label, corridor_code, direction,
+          seat_capacity, stop_ids_json, geometry_json, distance_km, duration_min, status, trip_status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SCHEDULED')`
+      );
+      const assignOrder = db.prepare("UPDATE shuttle_orders SET assigned_run_id = ?, status = 'ASSIGNED', updated_at = datetime('now') WHERE id = ? AND wave_id = ?");
+
+      for (const p of prepared) {
+        const runStatus = wave.status === 'PUBLISHED' ? 'PUBLISHED' : 'DRAFT';
+        const resRun = insRun.run(
+          waveId,
+          p.busId,
+          p.busCode,
+          p.routeLabel,
+          p.corridorCode,
+          wave.direction,
+          p.seatCapacity,
+          JSON.stringify(p.stopIds),
+          JSON.stringify(p.geometry),
+          p.distanceKm,
+          p.durationMin,
+          runStatus
+        );
+        const runId = Number(resRun.lastInsertRowid);
+        for (const oid of p.orderIds) {
+          assignOrder.run(runId, oid, waveId);
+        }
+      }
+
+      if (wave.status === 'OPEN') {
+        db.prepare("UPDATE shuttle_waves SET status = 'DRAFTED' WHERE id = ?").run(waveId);
+      }
+    });
+
+    const runs = hydrateRunsForWave(db, waveId);
+    liveEvents.emit('update', { type: 'SHUTTLE_RUNS_UPDATED', waveId });
+    res.json({ wave_id: waveId, runs });
+  });
+
+  // 11. 1-Click Publish Schedule (notifies employees & assigned Bus Drivers)
+  app.post('/api/shuttle/waves/:waveId/publish', requireAuth, requireRoles(['ADM', 'FM', 'HWS']), (req: Request, res: Response) => {
+    const db = getDb();
+    const waveId = Number(req.params.waveId);
+    const wave = db.prepare('SELECT * FROM shuttle_waves WHERE id = ?').get(waveId) as any;
+    if (!wave) {
+      res.status(404).json({ error: 'Shuttle wave not found' });
+      return;
+    }
+
+    const runs = hydrateRunsForWave(db, waveId);
+    runInTransaction(db, () => {
+      db.prepare("UPDATE shuttle_schedule_runs SET status = 'PUBLISHED', updated_at = datetime('now') WHERE wave_id = ?").run(waveId);
+      db.prepare("UPDATE shuttle_waves SET status = 'PUBLISHED', published_at = datetime('now'), published_by = ? WHERE id = ?").run(
+        req.user!.id,
+        waveId
+      );
+    });
+
+    // Notify booked employees with their assigned NO BUS & Route
+    const assignedOrders = db
+      .prepare(
+        `SELECT o.id, o.user_id, ps.name as pickup_name, ds.name as dropoff_name,
+                r.bus_code, r.route_label
+         FROM shuttle_orders o
+         JOIN shuttle_stops ps ON ps.id = o.pickup_stop_id
+         JOIN shuttle_stops ds ON ds.id = o.dropoff_stop_id
+         LEFT JOIN shuttle_schedule_runs r ON r.id = o.assigned_run_id
+         WHERE o.wave_id = ? AND o.status != 'CANCELLED'`
+      )
+      .all(waveId) as Array<any>;
+
+    const notifiedDrivers = new Set<number>();
+    for (const o of assignedOrders) {
+      const busText = o.bus_code ? `Bus ${o.bus_code} (${o.route_label})` : 'Shuttle Bus';
+      sendUserNotification(db, {
+        userId: Number(o.user_id),
+        triggerType: 'SHUTTLE_SCHEDULE_PUBLISHED',
+        title: `Shuttle Bus Confirmed: ${o.bus_code || 'Assigned'} • ${wave.departure_time} WIB`,
+        body: `You are assigned to ${busText} on ${wave.service_date} (${o.pickup_name} -> ${o.dropoff_name}).`,
+        relatedEntityType: 'SHUTTLE_WAVE',
+        relatedEntityId: waveId,
+      });
+    }
+
+    // Notify each assigned Bus Driver (triggers Android dispatch alarm/notification)
+    for (const r of runs) {
+      if (r.driver_user_id && !notifiedDrivers.has(Number(r.driver_user_id))) {
+        notifiedDrivers.add(Number(r.driver_user_id));
+        sendUserNotification(db, {
+          userId: Number(r.driver_user_id),
+          triggerType: 'DISPATCH_ORDER',
+          title: `Shuttle Dispatch: Bus ${r.bus_code} • ${wave.departure_time} WIB`,
+          body: `Route ${r.route_label} (${r.passenger_count || 0} passengers) on ${wave.service_date} ${wave.departure_time} WIB.`,
+          relatedEntityType: 'SHUTTLE_RUN',
+          relatedEntityId: Number(r.id),
+        });
+      }
+    }
+
+    recordAudit(db, req.user, 'SHUTTLE_WAVE_PUBLISHED', 'SHUTTLE_WAVE', waveId, null, {
+      runCount: runs.length,
+      notifiedPassengers: assignedOrders.length,
+      notifiedDrivers: notifiedDrivers.size,
+    });
+    liveEvents.emit('update', { type: 'SHUTTLE_WAVE_PUBLISHED', waveId });
+
+    res.json({
+      success: true,
+      wave_id: waveId,
+      runs: hydrateRunsForWave(db, waveId),
+      notifiedPassengers: assignedOrders.length,
+      notifiedDrivers: notifiedDrivers.size,
+    });
+  });
+
+  // 12. Dedicated Bus Driver Endpoints (My Assigned Bus, Live GPS Status, Start/Reach-Stop/Complete)
+  app.get('/api/shuttle/driver/my-runs', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), (req: Request, res: Response) => {
+    const db = getDb();
+    const user = req.user!;
+    const targetBusId = req.query.bus_id ? Number(req.query.bus_id) : user.shuttle_bus_id ? Number(user.shuttle_bus_id) : null;
+    const serviceDate = req.query.service_date ? String(req.query.service_date).trim() : null;
+
+    const myBus = targetBusId
+      ? (db.prepare('SELECT * FROM shuttle_buses WHERE id = ?').get(targetBusId) as ShuttleBusRecord | undefined)
+      : (db.prepare('SELECT * FROM shuttle_buses WHERE driver_user_id = ? LIMIT 1').get(user.id) as ShuttleBusRecord | undefined);
+
+    if (!myBus) {
+      res.json({ bus: null, runs: [] });
+      return;
+    }
+
+    const { stops } = loadShuttleCatalogRows(db);
+    const stopById = new Map<number, ShuttleStopRecord>(stops.map((s) => [s.id, s]));
+
+    const runRows = serviceDate
+      ? (db
+          .prepare(
+            `SELECT r.*, w.service_date, w.departure_time, w.title as wave_title
+             FROM shuttle_schedule_runs r
+             JOIN shuttle_waves w ON w.id = r.wave_id
+             WHERE r.bus_id = ? AND w.service_date = ? AND r.status = 'PUBLISHED'
+             ORDER BY w.departure_time ASC, r.id ASC`
+          )
+          .all(myBus.id, serviceDate) as Array<any>)
+      : (db
+          .prepare(
+            `SELECT r.*, w.service_date, w.departure_time, w.title as wave_title
+             FROM shuttle_schedule_runs r
+             JOIN shuttle_waves w ON w.id = r.wave_id
+             WHERE r.bus_id = ? AND r.status = 'PUBLISHED'
+             ORDER BY CASE WHEN r.trip_status = 'IN_PROGRESS' THEN 0 WHEN r.trip_status = 'SCHEDULED' THEN 1 ELSE 2 END,
+                      w.service_date DESC, w.departure_time ASC, r.id ASC
+             LIMIT 25`
+          )
+          .all(myBus.id) as Array<any>);
+
+    const runs = runRows.map((r) => {
+      const stopIds = parseJsonArray<number>(r.stop_ids_json, []);
+      const reachedStopIds = parseJsonArray<number>(r.reached_stop_ids_json, []);
+      const orders = db
+        .prepare(
+          `SELECT o.*, u.nickname as passenger_name, u.contact_number as passenger_phone, d.name as department_name
+           FROM shuttle_orders o
+           JOIN users u ON u.id = o.user_id
+           LEFT JOIN departments d ON d.id = u.department_id
+           WHERE o.assigned_run_id = ? AND o.status != 'CANCELLED'
+           ORDER BY o.id ASC`
+        )
+        .all(Number(r.id)) as Array<any>;
+
+      const orderedStops = stopIds
+        .map((id, idx) => {
+          const st = stopById.get(id);
+          if (!st) return null;
+          const stopPassengers = orders.filter((o) =>
+            r.direction === 'OUTBOUND' ? Number(o.dropoff_stop_id) === st.id : Number(o.pickup_stop_id) === st.id
+          );
+          return {
+            ...st,
+            stop_index: idx,
+            is_reached: reachedStopIds.includes(st.id),
+            passengers: stopPassengers,
+            pax_count: stopPassengers.reduce((a, p) => a + Math.max(1, Number(p.passenger_count || 1)), 0),
+          };
+        })
+        .filter(Boolean);
+
+      return {
+        ...r,
+        stop_ids: stopIds,
+        reached_stop_ids: reachedStopIds,
+        geometry: parseJsonArray<[number, number]>(r.geometry_json, []),
+        ordered_stops: orderedStops,
+        orders,
+        passenger_count: orders.reduce((a, o) => a + Math.max(1, Number(o.passenger_count || 1)), 0),
+      };
+    });
+
+    res.json({ bus: myBus, runs });
+  });
+
+  app.post('/api/shuttle/driver/status', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), (req: Request, res: Response) => {
+    const db = getDb();
+    const user = req.user!;
+    const busId = req.body?.shuttle_bus_id ? Number(req.body.shuttle_bus_id) : user.shuttle_bus_id ? Number(user.shuttle_bus_id) : null;
+    if (!busId) {
+      res.status(400).json({ error: 'No shuttle bus linked to this driver account' });
+      return;
+    }
+    const isOnline = req.body?.is_online ? 1 : 0;
+    const lat = req.body?.latitude !== undefined ? Number(req.body.latitude) : null;
+    const lon = req.body?.longitude !== undefined ? Number(req.body.longitude) : null;
+    const nowIso = new Date().toISOString();
+
+    if (lat !== null && lon !== null && Number.isFinite(lat) && Number.isFinite(lon)) {
+      db.prepare(
+        `UPDATE shuttle_buses
+         SET is_online = ?, last_lat = ?, last_lon = ?, last_gps_at = ?, updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(isOnline, lat, lon, nowIso, busId);
+    } else {
+      db.prepare("UPDATE shuttle_buses SET is_online = ?, updated_at = datetime('now') WHERE id = ?").run(isOnline, busId);
+    }
+
+    const updated = db.prepare('SELECT * FROM shuttle_buses WHERE id = ?').get(busId);
+    liveEvents.emit('update', { type: 'SHUTTLE_GPS_UPDATED', busId });
+    res.json({ bus: updated });
+  });
+
+  app.post('/api/shuttle/runs/:runId/start', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), (req: Request, res: Response) => {
+    const db = getDb();
+    const runId = Number(req.params.runId);
+    const run = db.prepare('SELECT r.*, w.service_date, w.departure_time FROM shuttle_schedule_runs r JOIN shuttle_waves w ON w.id = r.wave_id WHERE r.id = ?').get(runId) as any;
+    if (!run) {
+      res.status(404).json({ error: 'Shuttle run not found' });
+      return;
+    }
+    if (req.user!.role === 'DRV' && req.user!.shuttle_bus_id && Number(run.bus_id) !== Number(req.user!.shuttle_bus_id)) {
+      res.status(403).json({ error: 'You can only start runs assigned to your shuttle bus' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const lat = req.body?.latitude !== undefined ? Number(req.body.latitude) : null;
+    const lon = req.body?.longitude !== undefined ? Number(req.body.longitude) : null;
+
+    db.prepare(
+      `UPDATE shuttle_schedule_runs
+       SET trip_status = 'IN_PROGRESS', status = 'PUBLISHED', started_at = COALESCE(started_at, ?), updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(nowIso, runId);
+
+    if (run.bus_id) {
+      if (lat !== null && lon !== null && Number.isFinite(lat) && Number.isFinite(lon)) {
+        db.prepare(
+          "UPDATE shuttle_buses SET is_online = 1, last_lat = ?, last_lon = ?, last_gps_at = ?, updated_at = datetime('now') WHERE id = ?"
+        ).run(lat, lon, nowIso, run.bus_id);
+      } else {
+        db.prepare("UPDATE shuttle_buses SET is_online = 1, updated_at = datetime('now') WHERE id = ?").run(run.bus_id);
+      }
+    }
+
+    const passengers = db
+      .prepare("SELECT user_id FROM shuttle_orders WHERE assigned_run_id = ? AND status != 'CANCELLED'")
+      .all(runId) as Array<{ user_id: number }>;
+    for (const p of passengers) {
+      sendUserNotification(db, {
+        userId: Number(p.user_id),
+        triggerType: 'SHUTTLE_DEPARTED',
+        title: `Shuttle Bus ${run.bus_code} Departed`,
+        body: `Bus ${run.bus_code} (${run.route_label}) is now en route on main roads. Track live GPS in Shuttle Bus.`,
+        relatedEntityType: 'SHUTTLE_RUN',
+        relatedEntityId: runId,
+      });
+    }
+
+    liveEvents.emit('update', { type: 'SHUTTLE_RUN_STARTED', runId, busId: run.bus_id });
+    const updated = db.prepare('SELECT * FROM shuttle_schedule_runs WHERE id = ?').get(runId);
+    res.json({ run: updated });
+  });
+
+  app.post('/api/shuttle/runs/:runId/reach-stop', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), (req: Request, res: Response) => {
+    const db = getDb();
+    const runId = Number(req.params.runId);
+    const stopId = Number(req.body?.stop_id);
+    const run = db.prepare('SELECT * FROM shuttle_schedule_runs WHERE id = ?').get(runId) as any;
+    if (!run) {
+      res.status(404).json({ error: 'Shuttle run not found' });
+      return;
+    }
+    if (!stopId) {
+      res.status(400).json({ error: 'stop_id is required' });
+      return;
+    }
+
+    const stopIds = parseJsonArray<number>(run.stop_ids_json, []);
+    const reached = parseJsonArray<number>(run.reached_stop_ids_json, []);
+    if (!reached.includes(stopId)) reached.push(stopId);
+    const nextIdx = Math.max(Number(run.current_stop_index || 0), stopIds.indexOf(stopId) + 1);
+
+    db.prepare(
+      `UPDATE shuttle_schedule_runs
+       SET reached_stop_ids_json = ?, current_stop_index = ?, updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(JSON.stringify(reached), nextIdx, runId);
+
+    liveEvents.emit('update', { type: 'SHUTTLE_STOP_REACHED', runId, stopId });
+    res.json({
+      run: {
+        ...run,
+        reached_stop_ids: reached,
+        current_stop_index: nextIdx,
+      },
+    });
+  });
+
+  app.post('/api/shuttle/runs/:runId/complete', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), (req: Request, res: Response) => {
+    const db = getDb();
+    const runId = Number(req.params.runId);
+    const run = db.prepare('SELECT * FROM shuttle_schedule_runs WHERE id = ?').get(runId) as any;
+    if (!run) {
+      res.status(404).json({ error: 'Shuttle run not found' });
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    runInTransaction(db, () => {
+      db.prepare(
+        `UPDATE shuttle_schedule_runs
+         SET trip_status = 'COMPLETED', completed_at = ?, updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(nowIso, runId);
+      db.prepare("UPDATE shuttle_orders SET status = 'BOARDED', updated_at = datetime('now') WHERE assigned_run_id = ? AND status != 'CANCELLED'").run(
+        runId
+      );
+    });
+    liveEvents.emit('update', { type: 'SHUTTLE_RUN_COMPLETED', runId });
+    const updated = db.prepare('SELECT * FROM shuttle_schedule_runs WHERE id = ?').get(runId);
+    res.json({ run: updated });
+  });
+
+  // 13. Live Shuttle Bus GPS Positions (for Employees, PIC Console & Admin Fleet Map)
+  app.get('/api/shuttle/live-positions', requireAuth, (req: Request, res: Response) => {
+    const db = getDb();
+    const user = req.user!;
+    const privileged = isPrivilegedRole(user);
+    const serviceDate = String(req.query.service_date || getTodayWibDateStr()).trim();
+
+    const rows = db
+      .prepare(
+        `SELECT sb.*,
+                u.nickname as driver_name,
+                u.group_username as driver_username,
+                COALESCE(NULLIF(TRIM(u.contact_number), ''), '') as driver_phone,
+                r.id as active_run_id,
+                r.route_label as active_route_label,
+                r.trip_status as active_trip_status,
+                r.stop_ids_json as active_stop_ids_json,
+                w.departure_time as active_departure_time,
+                w.direction as active_direction
+         FROM shuttle_buses sb
+         LEFT JOIN users u ON u.id = sb.driver_user_id
+         LEFT JOIN shuttle_schedule_runs r ON r.bus_id = sb.id AND r.status = 'PUBLISHED' AND r.trip_status IN ('IN_PROGRESS', 'SCHEDULED')
+         LEFT JOIN shuttle_waves w ON w.id = r.wave_id AND w.service_date = ?
+         WHERE sb.is_active = 1
+         ORDER BY sb.id ASC`
+      )
+      .all(serviceDate) as Array<any>;
+
+    // Deduplicate by bus id (prioritize IN_PROGRESS run)
+    const byBus = new Map<number, any>();
+    for (const row of rows) {
+      const prev = byBus.get(Number(row.id));
+      if (!prev || (row.active_trip_status === 'IN_PROGRESS' && prev.active_trip_status !== 'IN_PROGRESS')) {
+        byBus.set(Number(row.id), row);
+      }
+    }
+
+    const buses = Array.from(byBus.values())
+      .filter((b) => privileged || Number(b.is_online) === 1 || b.active_run_id != null)
+      .map((b) => ({
+        id: b.id,
+        bus_code: b.bus_code,
+        vendor_name: b.vendor_name,
+        bus_category: b.bus_category,
+        seat_capacity: b.seat_capacity,
+        registration_plate: b.registration_plate,
+        default_route_label: b.default_route_label,
+        is_online: Number(b.is_online || 0),
+        last_lat: b.last_lat,
+        last_lon: b.last_lon,
+        last_gps_at: b.last_gps_at,
+        last_phone_state: b.last_phone_state,
+        driver_name: b.driver_name || null,
+        driver_phone: privileged ? b.driver_phone || '' : '',
+        active_run_id: b.active_run_id || null,
+        active_route_label: b.active_route_label || b.default_route_label,
+        active_trip_status: b.active_trip_status || 'IDLE',
+        active_departure_time: b.active_departure_time || null,
+        active_direction: b.active_direction || null,
+        active_stop_ids: parseJsonArray<number>(b.active_stop_ids_json, []),
+      }));
+
+    res.json({ buses });
+  });
+
+  // 14. JADWAL KEBERANGKATAN BUS Board PDF/HTML + Passenger Manifest PDF/CSV Exports
+  app.get('/api/shuttle/waves/:waveId/board-pdf', requireAuth, (req: Request, res: Response) => {
+    const db = getDb();
+    const waveId = Number(req.params.waveId);
+    const wave = db.prepare('SELECT * FROM shuttle_waves WHERE id = ?').get(waveId) as any;
+    if (!wave) {
+      res.status(404).json({ error: 'Shuttle wave not found' });
+      return;
+    }
+
+    const format = String(req.query.format || 'html').toLowerCase();
+    const runs = hydrateRunsForWave(db, waveId);
+    const headerDateLine = formatIndonesianBoardDate(String(wave.service_date), String(wave.departure_time));
+
+    if (format === 'pdf') {
+      const lines: PdfLine[] = [
+        { text: 'JADWAL KEBERANGKATAN BUS', size: 17, bold: true, color: [0, 0.447, 0.871] },
+        { text: headerDateLine, size: 13, bold: true, gapBefore: 4 },
+        { text: `PT Samsung Electronics Indonesia (SEIN-P) | ${wave.title}`, size: 9.5, color: [0.35, 0.42, 0.52], gapBefore: 4 },
+        { text: 'NO BUS          RUTE BUS', size: 11, bold: true, gapBefore: 14 },
+      ];
+      if (runs.length === 0) {
+        lines.push({ text: 'Belum ada jadwal bus yang dibuat untuk gelombang ini.', gapBefore: 8, color: [0.4, 0.45, 0.55] });
+      } else {
+        runs.forEach((r: any) => {
+          lines.push({
+            text: `${String(r.bus_code).padEnd(10, ' ')}  |  ${String(r.route_label).toUpperCase()}  (${r.passenger_count || 0}/${r.seat_capacity || 45} Pax)`,
+            size: 10.5,
+            bold: true,
+            gapBefore: 4,
+          });
+        });
+      }
+      const pdf = buildSimplePdf(lines, 'GalaxyFleet Shuttle Bus Schedule Board');
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="jadwal_bus_${wave.service_date}_${wave.departure_time.replace(':', '')}.pdf"`);
+      res.send(pdf);
+      return;
+    }
+
+    const esc = (v: unknown) =>
+      String(v ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+
+    const renderTable = (slice: any[]) => `
+      <table class="board-table">
+        <thead>
+          <tr><th style="width:28%;">NO BUS</th><th>RUTE BUS</th></tr>
+        </thead>
+        <tbody>
+          ${slice
+            .map(
+              (r) => `
+            <tr>
+              <td class="col-bus">${esc(r.bus_code)}</td>
+              <td class="col-route">${esc(String(r.route_label || '').toUpperCase())}</td>
+            </tr>
+          `
+            )
+            .join('')}
+        </tbody>
+      </table>
+    `;
+
+    let gridHtml = '';
+    if (runs.length === 0) {
+      gridHtml = `<div class="empty-msg">Belum ada jadwal keberangkatan bus yang di-draft atau dipublikasikan pada gelombang ini.</div>`;
+    } else if (runs.length > 6) {
+      const mid = Math.ceil(runs.length / 2);
+      gridHtml = `<div class="two-cols">${renderTable(runs.slice(0, mid))}${renderTable(runs.slice(mid))}</div>`;
+    } else {
+      gridHtml = `<div class="single-col">${renderTable(runs)}</div>`;
+    }
+
+    const html = `<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <title>JADWAL KEBERANGKATAN BUS - ${esc(headerDateLine)}</title>
+  <style>
+    @page { size: A4 landscape; margin: 10mm; }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 16px; font-family: "Segoe UI", Arial, sans-serif; background: #e2e8f0; color: #0f172a; }
+    .toolbar { max-width: 1060px; margin: 0 auto 12px; display: flex; justify-content: space-between; align-items: center; gap: 10px; background: #0f172a; color: #fff; padding: 10px 14px; border-radius: 10px; }
+    .btn { border: none; border-radius: 8px; padding: 8px 14px; font-size: 13px; font-weight: 800; cursor: pointer; }
+    .btn-primary { background: #0072de; color: #fff; }
+    .btn-secondary { background: #334155; color: #fff; }
+    .poster {
+      max-width: 1060px; margin: 0 auto; border-radius: 14px; overflow: hidden;
+      background: linear-gradient(135deg, #0b1b36 0%, #0f3a75 55%, #1e293b 100%);
+      color: #ffffff; padding: 26px 28px; box-shadow: 0 10px 28px rgba(15, 23, 42, 0.28);
+    }
+    .poster-title { text-align: center; font-size: 26px; font-weight: 900; letter-spacing: 0.03em; margin: 0 0 6px; text-shadow: 0 2px 6px rgba(0,0,0,0.45); }
+    .poster-date { text-align: center; font-size: 22px; font-weight: 900; margin: 0 0 22px; color: #dbeafe; text-shadow: 0 2px 6px rgba(0,0,0,0.45); }
+    .two-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; align-items: start; }
+    .single-col { max-width: 780px; margin: 0 auto; }
+    .board-table { width: 100%; border-collapse: collapse; background: rgba(15, 23, 42, 0.42); }
+    .board-table th, .board-table td { border: 2px solid rgba(255, 255, 255, 0.85); padding: 11px 14px; text-align: center; font-weight: 900; font-size: 16px; }
+    .board-table th { background: rgba(0, 114, 222, 0.55); font-size: 17px; letter-spacing: 0.04em; }
+    .col-route { letter-spacing: 0.02em; }
+    .poster-foot { margin-top: 14px; display: flex; justify-content: space-between; font-size: 11px; color: #cbd5e1; }
+    .empty-msg { text-align: center; padding: 36px; border: 2px dashed rgba(255,255,255,0.45); border-radius: 10px; font-weight: 700; }
+    @media print {
+      body { background: #ffffff; padding: 0; }
+      .toolbar { display: none !important; }
+      .poster { box-shadow: none; max-width: 100%; border-radius: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <div style="font-weight:800;font-size:13px;">JADWAL KEBERANGKATAN BUS • ${runs.length} Armada • ${esc(wave.service_date)}</div>
+    <div style="display:flex;gap:8px;">
+      <button type="button" id="gf-report-print" data-gf-action="print" class="btn btn-primary">Print / Save PDF</button>
+      <button type="button" id="gf-report-close" data-gf-action="close" class="btn btn-secondary">Close</button>
+    </div>
+  </div>
+  <div class="poster">
+    <h1 class="poster-title">JADWAL KEBERANGKATAN BUS</h1>
+    <div class="poster-date">${esc(headerDateLine)}</div>
+    ${gridHtml}
+    <div class="poster-foot">
+      <span>PT Samsung Electronics Indonesia (SEIN-P) • Main-Road Shuttle Dispatch</span>
+      <span>Wave Status: ${esc(wave.status)} • Total Bus: ${runs.length}</span>
+    </div>
+  </div>
+${REPORT_PAGE_TOOLBAR_SCRIPT}
+</body>
+</html>`;
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(html);
+  });
+
+  app.get('/api/shuttle/waves/:waveId/manifest-pdf', requireAuth, requireRoles(['ADM', 'FM', 'HWS', 'DRV']), (req: Request, res: Response) => {
+    const db = getDb();
+    const waveId = Number(req.params.waveId);
+    const busIdFilter = req.query.bus_id ? Number(req.query.bus_id) : null;
+    const wave = db.prepare('SELECT * FROM shuttle_waves WHERE id = ?').get(waveId) as any;
+    if (!wave) {
+      res.status(404).json({ error: 'Shuttle wave not found' });
+      return;
+    }
+
+    const runs = hydrateRunsForWave(db, waveId).filter((r: any) => !busIdFilter || Number(r.bus_id) === busIdFilter);
+    const orders = db
+      .prepare(
+        `SELECT o.*, u.nickname as passenger_name, u.group_username, d.name as department_name,
+                ps.name as pickup_stop_name, ds.name as dropoff_stop_name
+         FROM shuttle_orders o
+         JOIN users u ON u.id = o.user_id
+         LEFT JOIN departments d ON d.id = u.department_id
+         JOIN shuttle_stops ps ON ps.id = o.pickup_stop_id
+         JOIN shuttle_stops ds ON ds.id = o.dropoff_stop_id
+         WHERE o.wave_id = ? AND o.status != 'CANCELLED'
+         ORDER BY o.assigned_run_id ASC, o.id ASC`
+      )
+      .all(waveId) as Array<any>;
+
+    const format = String(req.query.format || 'html').toLowerCase();
+    if (format === 'pdf') {
+      const lines: PdfLine[] = [
+        { text: 'GALAXYFLEET SHUTTLE BUS PASSENGER MANIFEST', size: 15, bold: true, color: [0, 0.447, 0.871] },
+        { text: `${wave.service_date} • ${wave.departure_time} WIB • ${wave.direction}`, size: 10, bold: true },
+      ];
+      if (runs.length === 0) {
+        lines.push({ text: 'No shuttle runs drafted/published for this wave yet.', gapBefore: 10, color: [0.4, 0.45, 0.55] });
+      }
+      for (const r of runs) {
+        const rOrders = orders.filter((o) => Number(o.assigned_run_id) === Number(r.id));
+        const paxSum = rOrders.reduce((acc, o) => acc + Math.max(1, Number(o.passenger_count || 1)), 0);
+        lines.push({
+          text: `NO BUS ${r.bus_code} - ${r.route_label} (${paxSum}/${r.seat_capacity} seats)${r.driver_name ? ` | Driver: ${r.driver_name}` : ''}`,
+          size: 11,
+          bold: true,
+          gapBefore: 12,
+          color: [0, 0.447, 0.871],
+        });
+        if (rOrders.length === 0) {
+          lines.push({ text: '- No passengers assigned yet', size: 9, color: [0.4, 0.45, 0.55] });
+        }
+        rOrders.forEach((o, i) => {
+          lines.push({
+            text: `${i + 1}. ${o.passenger_name} (${o.department_name || '-'}) x${o.passenger_count || 1} | ${o.pickup_stop_name} -> ${o.dropoff_stop_name}`,
+            size: 9,
+          });
+        });
+      }
+      const pdf = buildSimplePdf(lines, 'GalaxyFleet Shuttle Bus Passenger Manifest');
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="shuttle_manifest_${wave.service_date}_${wave.departure_time.replace(':', '')}.pdf"`);
+      res.send(pdf);
+      return;
+    }
+
+    const esc = (v: unknown) =>
+      String(v ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+
+    const runSections = runs
+      .map((r: any) => {
+        const rOrders = orders.filter((o) => Number(o.assigned_run_id) === Number(r.id));
+        const paxSum = rOrders.reduce((acc, o) => acc + Math.max(1, Number(o.passenger_count || 1)), 0);
+        return `
+        <div class="run-card">
+          <div class="run-head">
+            <div><span class="bus-pill">${esc(r.bus_code)}</span> <strong>${esc(r.route_label)}</strong></div>
+            <div>${paxSum} / ${esc(r.seat_capacity)} Kursi ${r.driver_name ? `• Driver: ${esc(r.driver_name)}` : ''}</div>
+          </div>
+          <table>
+            <thead><tr><th>#</th><th>Nama Karyawan</th><th>Group / Dept</th><th>Pax</th><th>Pick-Up (Main Road)</th><th>Drop-Off (Main Road)</th></tr></thead>
+            <tbody>
+              ${
+                rOrders.length === 0
+                  ? `<tr><td colspan="6" style="text-align:center;color:#64748b;">Belum ada penumpang di bus ini.</td></tr>`
+                  : rOrders
+                      .map(
+                        (o, i) => `
+                  <tr>
+                    <td>${i + 1}</td>
+                    <td><strong>${esc(o.passenger_name)}</strong></td>
+                    <td>${esc(o.department_name || '-')}</td>
+                    <td>${esc(o.passenger_count || 1)}</td>
+                    <td>${esc(o.pickup_stop_name)}</td>
+                    <td>${esc(o.dropoff_stop_name)}</td>
+                  </tr>
+                `
+                      )
+                      .join('')
+              }
+            </tbody>
+          </table>
+        </div>
+      `;
+      })
+      .join('');
+
+    const html = `<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <title>Shuttle Bus Manifest - ${esc(wave.service_date)} ${esc(wave.departure_time)}</title>
+  <style>
+    @page { size: A4 portrait; margin: 10mm; }
+    * { box-sizing: border-box; }
+    body { font-family: Arial, sans-serif; color: #0f172a; background: #f1f5f9; margin: 0; padding: 14px; font-size: 11px; }
+    .toolbar { max-width: 820px; margin: 0 auto 12px; display: flex; justify-content: space-between; align-items: center; background: #0f172a; color: #fff; padding: 10px 14px; border-radius: 8px; }
+    .btn { border: none; border-radius: 6px; padding: 7px 12px; font-size: 12px; font-weight: 800; cursor: pointer; }
+    .btn-primary { background: #0072de; color: #fff; }
+    .btn-secondary { background: #334155; color: #fff; }
+    .sheet { max-width: 820px; margin: 0 auto; background: #fff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 16px; }
+    .head { border-bottom: 2px solid #0072de; padding-bottom: 8px; margin-bottom: 12px; display: flex; justify-content: space-between; }
+    .run-card { border: 1px solid #cbd5e1; border-radius: 8px; margin-bottom: 12px; overflow: hidden; }
+    .run-head { background: #eff6ff; padding: 8px 10px; display: flex; justify-content: space-between; font-size: 11.5px; color: #1e3a8a; }
+    .bus-pill { background: #0072de; color: #fff; padding: 2px 7px; border-radius: 4px; font-weight: 800; margin-right: 6px; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { border-top: 1px solid #e2e8f0; padding: 6px 8px; text-align: left; }
+    th { background: #f8fafc; font-size: 10px; text-transform: uppercase; color: #475569; }
+    @media print { body { background: #fff; padding: 0; } .toolbar { display: none !important; } .sheet { border: none; max-width: 100%; padding: 0; } }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <div style="font-weight:800;">Manifest Penumpang Shuttle Bus • ${esc(wave.service_date)} ${esc(wave.departure_time)} WIB</div>
+    <div style="display:flex;gap:8px;">
+      <button type="button" id="gf-report-print" data-gf-action="print" class="btn btn-primary">Print / Save PDF</button>
+      <button type="button" id="gf-report-close" data-gf-action="close" class="btn btn-secondary">Close</button>
+    </div>
+  </div>
+  <div class="sheet">
+    <div class="head">
+      <div>
+        <div style="font-size:15px;font-weight:800;color:#0072de;">MANIFES PENUMPANG SHUTTLE BUS SEIN-P</div>
+        <div style="color:#475569;">Tanggal: ${esc(wave.service_date)} • Jam: ${esc(wave.departure_time)} WIB (${esc(wave.direction)})</div>
+      </div>
+      <div style="text-align:right;font-weight:700;">Total Armada: ${runs.length}<br/>Status: ${esc(wave.status)}</div>
+    </div>
+    ${runSections || '<div style="padding:20px;text-align:center;color:#64748b;">Belum ada jadwal armada untuk manifest ini.</div>'}
+  </div>
+${REPORT_PAGE_TOOLBAR_SCRIPT}
+</body>
+</html>`;
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(html);
+  });
+
+  app.get('/api/shuttle/waves/:waveId/manifest.csv', requireAuth, requireRoles(['ADM', 'FM', 'HWS']), (req: Request, res: Response) => {
+    const db = getDb();
+    const waveId = Number(req.params.waveId);
+    const wave = db.prepare('SELECT * FROM shuttle_waves WHERE id = ?').get(waveId) as any;
+    if (!wave) {
+      res.status(404).json({ error: 'Shuttle wave not found' });
+      return;
+    }
+
+    const rows = db
+      .prepare(
+        `SELECT r.bus_code, r.route_label, u.nickname as passenger_name, d.name as department_name,
+                o.passenger_count, ps.name as pickup_stop, ds.name as dropoff_stop, o.status
+         FROM shuttle_orders o
+         JOIN users u ON u.id = o.user_id
+         LEFT JOIN departments d ON d.id = u.department_id
+         JOIN shuttle_stops ps ON ps.id = o.pickup_stop_id
+         JOIN shuttle_stops ds ON ds.id = o.dropoff_stop_id
+         LEFT JOIN shuttle_schedule_runs r ON r.id = o.assigned_run_id
+         WHERE o.wave_id = ? AND o.status != 'CANCELLED'
+         ORDER BY r.bus_code ASC, o.id ASC`
+      )
+      .all(waveId) as Array<any>;
+
+    const csvCell = (val: unknown) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+    const csvLines = [
+      ['Service Date', 'Departure Time', 'Direction', 'NO BUS', 'RUTE BUS', 'Passenger', 'Group', 'Seats', 'Pick-Up Stop', 'Drop-Off Stop', 'Status']
+        .map(csvCell)
+        .join(','),
+      ...rows.map((r) =>
+        [
+          wave.service_date,
+          wave.departure_time,
+          wave.direction,
+          r.bus_code || 'UNASSIGNED',
+          r.route_label || '-',
+          r.passenger_name,
+          r.department_name || '-',
+          r.passenger_count || 1,
+          r.pickup_stop,
+          r.dropoff_stop,
+          r.status,
+        ]
+          .map(csvCell)
+          .join(',')
+      ),
+    ];
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="shuttle_manifest_${wave.service_date}_${wave.departure_time.replace(':', '')}.csv"`);
+    res.send(csvLines.join('\n'));
+  });
+}

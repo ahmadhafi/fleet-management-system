@@ -223,6 +223,40 @@ export interface RouteCalculationResult {
   geometry?: Array<[number, number]>;
 }
 
+export interface ShuttleStopMapPin {
+  id: number;
+  name: string;
+  shortLabel?: string;
+  roadName?: string;
+  roadType?: string;
+  lat: number;
+  lon: number;
+  isHub?: boolean;
+  isHighlighted?: boolean;
+  isReached?: boolean;
+  sequenceOrder?: number;
+  paxCount?: number;
+}
+
+export interface ShuttleBusMapPin {
+  id: number;
+  busCode: string;
+  routeLabel?: string;
+  driverName?: string | null;
+  lat: number;
+  lon: number;
+  isOnline?: boolean;
+  tripStatus?: string;
+  lastGpsAt?: string | null;
+}
+
+export interface ShuttleMapOverlay {
+  stops?: ShuttleStopMapPin[];
+  buses?: ShuttleBusMapPin[];
+  routeGeometry?: Array<[number, number]> | null;
+  fitKey?: string;
+}
+
 interface MapViewProps {
   origin: string;
   destination: string;
@@ -266,6 +300,7 @@ interface MapViewProps {
   onToggleExpand?: () => void;
   focusTrigger?: number;
   locateTrigger?: number;
+  shuttleOverlay?: ShuttleMapOverlay | null;
 }
 
 export const MapView: React.FC<MapViewProps> = ({
@@ -311,12 +346,15 @@ export const MapView: React.FC<MapViewProps> = ({
   onToggleExpand,
   focusTrigger = 0,
   locateTrigger = 0,
+  shuttleOverlay = null,
 }) => {
   const { t } = useAppLanguage();
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
   const baseTileLayerRef = useRef<L.TileLayer | null>(null);
   const routeLayerRef = useRef<L.LayerGroup | null>(null);
+  const shuttleLayerRef = useRef<L.LayerGroup | null>(null);
+  const lastShuttleFitKeyRef = useRef<string>('');
   const pinsLayerRef = useRef<L.LayerGroup | null>(null);
   const fleetLayerRef = useRef<L.LayerGroup | null>(null);
   const markerMapRef = useRef<Map<number, L.Marker>>(new Map());
@@ -520,11 +558,13 @@ export const MapView: React.FC<MapViewProps> = ({
     const pinsLayer = L.layerGroup().addTo(map);
     const fleetLayer = L.layerGroup().addTo(map);
     const routeLayer = L.layerGroup().addTo(map);
+    const shuttleLayer = L.layerGroup().addTo(map);
 
     mapInstanceRef.current = map;
     pinsLayerRef.current = pinsLayer;
     fleetLayerRef.current = fleetLayer;
     routeLayerRef.current = routeLayer;
+    shuttleLayerRef.current = shuttleLayer;
 
     const initInvalidateTimer = window.setTimeout(() => {
       map.invalidateSize({ pan: false });
@@ -555,6 +595,7 @@ export const MapView: React.FC<MapViewProps> = ({
       pinsLayerRef.current = null;
       fleetLayerRef.current = null;
       routeLayerRef.current = null;
+      shuttleLayerRef.current = null;
     };
   }, []);
 
@@ -1145,6 +1186,20 @@ export const MapView: React.FC<MapViewProps> = ({
     if (fleetPositions && fleetPositions.length > 0) {
       bounds.extend([-6.287549, 107.1356063]);
     }
+    if (shuttleOverlay?.stops) {
+      for (const st of shuttleOverlay.stops) {
+        if (Number.isFinite(st.lat) && Number.isFinite(st.lon)) {
+          bounds.extend([st.lat, st.lon]);
+        }
+      }
+    }
+    if (shuttleOverlay?.buses) {
+      for (const b of shuttleOverlay.buses) {
+        if (Number.isFinite(b.lat) && Number.isFinite(b.lon)) {
+          bounds.extend([b.lat, b.lon]);
+        }
+      }
+    }
     if (bounds.isValid()) {
       map.closePopup();
       map.fitBounds(bounds, { padding: [42, 42], maxZoom: 15, animate: true, duration: 0.55 });
@@ -1412,6 +1467,143 @@ export const MapView: React.FC<MapViewProps> = ({
       }
     }
   }, [effOrigin, effDest, routeGeometry, metrics.etaText, metrics.durationMin, metrics.distanceKm, showRoute, pinMode, driverActive, origin, destination, driverCoords, driverName, driverToPickupEta, driverToPickupGeometry, passengerTripInProgress, activeVehicleModel, driverMapMode, driverRoutePhase]);
+
+  // Render Shuttle Bus Overlay (main-road bus polyline, approved main-road stops & live bus GPS pins)
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    const shuttleLayer = shuttleLayerRef.current;
+    if (!map || !shuttleLayer) return;
+
+    shuttleLayer.clearLayers();
+    if (!shuttleOverlay) return;
+
+    const boundPts: L.LatLngExpression[] = [];
+
+    const pts = Array.isArray(shuttleOverlay.routeGeometry)
+      ? shuttleOverlay.routeGeometry.filter(
+          (p) => Array.isArray(p) && p.length >= 2 && Number.isFinite(p[0]) && Number.isFinite(p[1])
+        )
+      : [];
+
+    if (pts.length >= 2) {
+      const latlngs = pts as L.LatLngExpression[];
+      L.polyline(latlngs, {
+        color: '#ffffff',
+        weight: 9.5,
+        opacity: 0.95,
+        lineCap: 'round',
+        lineJoin: 'round',
+      }).addTo(shuttleLayer);
+      L.polyline(latlngs, {
+        color: '#0072de',
+        weight: 5.5,
+        opacity: 1,
+        lineCap: 'round',
+        lineJoin: 'round',
+      }).addTo(shuttleLayer);
+      L.polyline(latlngs, {
+        color: '#93c5fd',
+        weight: 2.4,
+        opacity: 0.92,
+        dashArray: '8, 12',
+        lineCap: 'round',
+        lineJoin: 'round',
+      }).addTo(shuttleLayer);
+      boundPts.push(...latlngs);
+    }
+
+    if (Array.isArray(shuttleOverlay.stops)) {
+      shuttleOverlay.stops.forEach((st) => {
+        if (!Number.isFinite(st.lat) || !Number.isFinite(st.lon)) return;
+        boundPts.push([st.lat, st.lon]);
+        const shortTxt = escapeHtml(st.shortLabel || st.name);
+        if (st.isHub) {
+          const hubIcon = L.divIcon({
+            className: 'gf-leaflet-marker',
+            html: `
+              <div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-50%);">
+                <div style="background:#0f172a;color:#ffffff;padding:3px 9px;border-radius:8px;font-size:10.5px;font-weight:800;white-space:nowrap;border:1.5px solid #0072de;margin-bottom:4px;box-shadow:0 2px 8px rgba(0,0,0,0.28);">
+                  SEIN-P HUB
+                </div>
+                <div style="width:24px;height:24px;border-radius:9999px;background:#0072de;color:#ffffff;border:3px solid #ffffff;box-shadow:0 3px 10px rgba(0,114,222,0.45);display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:900;">
+                  H
+                </div>
+              </div>
+            `,
+            iconSize: [0, 0],
+            iconAnchor: [0, 0],
+          });
+          const m = L.marker([st.lat, st.lon], { icon: hubIcon, zIndexOffset: 650 }).addTo(shuttleLayer);
+          m.bindPopup(`<div style="font-size:12px;"><strong>${escapeHtml(st.name)}</strong><br/>${escapeHtml(st.roadName || 'Main Factory Gate')}</div>`);
+          return;
+        }
+
+        const isReached = Boolean(st.isReached);
+        const isHl = Boolean(st.isHighlighted);
+        const badgeColor = isReached ? '#64748b' : '#0072de';
+        const seqLabel = st.sequenceOrder ? String(st.sequenceOrder) : '•';
+        const paxTag = st.paxCount ? ` <span style="color:#0072de;">(${st.paxCount}p)</span>` : '';
+        const stopIcon = L.divIcon({
+          className: 'gf-leaflet-marker',
+          html: `
+            <div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-50%);">
+              <div style="background:${isHl ? '#ebf5ff' : '#ffffff'};color:${isHl ? '#005bb5' : '#0f172a'};padding:2.5px 8px;border-radius:8px;font-size:10px;font-weight:800;white-space:nowrap;border:1.5px solid ${badgeColor};margin-bottom:3px;box-shadow:0 2px 6px rgba(0,0,0,0.18);">
+                ${shortTxt}${paxTag}
+              </div>
+              <div style="width:20px;height:20px;border-radius:9999px;background:${badgeColor};color:#ffffff;border:2.5px solid #ffffff;box-shadow:0 2px 7px rgba(0,0,0,0.28);display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:900;">
+                ${seqLabel}
+              </div>
+            </div>
+          `,
+          iconSize: [0, 0],
+          iconAnchor: [0, 0],
+        });
+        const m = L.marker([st.lat, st.lon], { icon: stopIcon, zIndexOffset: isHl ? 680 : 610 }).addTo(shuttleLayer);
+        m.bindPopup(
+          `<div style="font-size:12px;line-height:1.4;"><strong>${escapeHtml(st.name)}</strong><br/>${escapeHtml(
+            st.roadName || ''
+          )} (${escapeHtml(st.roadType || 'MAIN_ROAD')})${st.paxCount ? `<br/><strong>${st.paxCount} Passengers</strong>` : ''}</div>`
+        );
+      });
+    }
+
+    if (Array.isArray(shuttleOverlay.buses)) {
+      shuttleOverlay.buses.forEach((b) => {
+        if (!Number.isFinite(b.lat) || !Number.isFinite(b.lon)) return;
+        boundPts.push([b.lat, b.lon]);
+        const busIcon = L.divIcon({
+          className: 'gf-leaflet-marker',
+          html: `
+            <div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-50%);">
+              <div style="background:#0072de;color:#ffffff;padding:3px 9px;border-radius:9999px;font-size:11px;font-weight:900;white-space:nowrap;border:2px solid #ffffff;box-shadow:0 4px 12px rgba(0,114,222,0.45);display:flex;align-items:center;gap:5px;">
+                <span style="width:7px;height:7px;border-radius:50%;background:${b.isOnline ? '#93c5fd' : '#cbd5e1'};display:inline-block;"></span>
+                <span>BUS ${escapeHtml(b.busCode)}</span>
+              </div>
+            </div>
+          `,
+          iconSize: [0, 0],
+          iconAnchor: [0, 0],
+        });
+        const m = L.marker([b.lat, b.lon], { icon: busIcon, zIndexOffset: 750 }).addTo(shuttleLayer);
+        m.bindPopup(
+          `<div style="font-size:12px;line-height:1.4;"><strong>Bus ${escapeHtml(b.busCode)}</strong>${
+            b.routeLabel ? `<br/>${escapeHtml(b.routeLabel)}` : ''
+          }${b.driverName ? `<br/>Driver: ${escapeHtml(b.driverName)}` : ''}${
+            b.tripStatus ? `<br/>Status: ${escapeHtml(b.tripStatus)}` : ''
+          }${b.lastGpsAt ? `<br/>GPS: ${escapeHtml(new Date(b.lastGpsAt).toLocaleTimeString())}` : ''}</div>`
+        );
+      });
+    }
+
+    if (shuttleOverlay.fitKey && shuttleOverlay.fitKey !== lastShuttleFitKeyRef.current && boundPts.length > 0) {
+      const b = L.latLngBounds(boundPts);
+      if (b.isValid()) {
+        lastShuttleFitKeyRef.current = shuttleOverlay.fitKey;
+        map.invalidateSize({ pan: false });
+        map.fitBounds(b, { padding: [46, 46], maxZoom: 15, animate: true });
+      }
+    }
+  }, [shuttleOverlay]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (!pinMode || !mapInstanceRef.current) return;

@@ -9,6 +9,7 @@ import {
   Menu,
   LogOut,
   Car,
+  Bus,
   FileCheck,
   BarChart3,
   Map,
@@ -22,7 +23,7 @@ import { useAppLanguage } from '../utils/i18n';
 
 
 export type NavSection = 'HOME' | 'ACTIVITY' | 'INBOX' | 'PROFILE' | 'DRIVER' | 'ADMIN';
-export type AdminModule = 'FLEET_MAP' | 'ADMIN_DISPATCH' | 'EXPENSE_APPROVALS' | 'DRIVER_SCHEDULE' | 'FLEET_OPS' | 'ANALYTICS_REPORT' | 'AUDIT';
+export type AdminModule = 'FLEET_MAP' | 'ADMIN_DISPATCH' | 'EXPENSE_APPROVALS' | 'DRIVER_SCHEDULE' | 'SHUTTLE_BUS' | 'FLEET_OPS' | 'ANALYTICS_REPORT' | 'AUDIT';
 
 interface NavItem {
   id: NavSection;
@@ -556,6 +557,21 @@ export const AdminShell: React.FC<AdminShellProps> = ({
         <span style={{ flex: 1, textAlign: 'left', fontWeight: 700 }}>{t('Fleet')}</span>
       </button>
 
+      {/* 5b. Shuttle Bus Dispatch & Auto-Drafting */}
+      <button
+        type="button"
+        id="admin-nav-shuttle-bus"
+        className={`gf-btn pressable gf-sidebar-nav-btn ${activeModule === 'SHUTTLE_BUS' ? 'is-active' : ''}`}
+        style={sidebarItemStyle(activeModule === 'SHUTTLE_BUS')}
+        onClick={() => {
+          onSelectModule('SHUTTLE_BUS');
+          setMobileMenuOpen(false);
+        }}
+      >
+        <Bus size={17} />
+        <span style={{ flex: 1, textAlign: 'left', fontWeight: 700 }}>{t('Shuttle Bus')}</span>
+      </button>
+
       {/* 6. Reports & Audit */}
       <button
         type="button"
@@ -699,6 +715,7 @@ export const AdminShell: React.FC<AdminShellProps> = ({
             { id: 'EXPENSE_APPROVALS' as const, label: 'Approval', icon: <Receipt size={19} />, badge: pendingExpenseCount },
             { id: 'DRIVER_SCHEDULE' as const, label: 'Schedule', icon: <CalendarDays size={19} /> },
             { id: 'FLEET_MAP' as const, label: 'Map', icon: <Map size={19} /> },
+            { id: 'SHUTTLE_BUS' as const, label: 'Shuttle', icon: <Bus size={19} /> },
             { id: 'FLEET_OPS' as const, label: 'Fleet', icon: <Car size={19} /> },
             { id: 'ANALYTICS_REPORT' as const, label: 'Reports', icon: <BarChart3 size={19} /> },
           ].map((tab) => {
