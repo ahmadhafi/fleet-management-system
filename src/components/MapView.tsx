@@ -299,6 +299,7 @@ interface MapViewProps {
   onOpenNavigationApps?: () => void;
   isExpanded?: boolean;
   onToggleExpand?: () => void;
+  showExpandPill?: boolean;
   focusTrigger?: number;
   locateTrigger?: number;
   shuttleOverlay?: ShuttleMapOverlay | null;
@@ -345,6 +346,7 @@ export const MapView: React.FC<MapViewProps> = ({
   onOpenNavigationApps,
   isExpanded = false,
   onToggleExpand,
+  showExpandPill = false,
   focusTrigger = 0,
   locateTrigger = 0,
   shuttleOverlay = null,
@@ -1618,7 +1620,7 @@ export const MapView: React.FC<MapViewProps> = ({
         html: `
           <div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-50%);">
             <div style="background:#0f172a;color:#fef3c7;padding:3px 9px;border-radius:8px;font-size:10.5px;font-weight:800;white-space:nowrap;border:1.5px solid #d97706;margin-bottom:4px;box-shadow:0 2px 8px rgba(0,0,0,0.3);">
-              Tujuan: ${escapeHtml(tp.name.slice(0, 26))}
+              ${escapeHtml(t('Destination'))}: ${escapeHtml(tp.name.slice(0, 26))}
             </div>
             <div style="width:22px;height:22px;border-radius:9999px;background:#d97706;color:#ffffff;border:2.5px solid #ffffff;box-shadow:0 3px 10px rgba(217,119,6,0.45);display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:900;">
               T
@@ -1642,7 +1644,74 @@ export const MapView: React.FC<MapViewProps> = ({
         map.fitBounds(b, { padding: [46, 46], maxZoom: 15, animate: true });
       }
     }
-  }, [shuttleOverlay]);
+  }, [shuttleOverlay, t]);
+
+  // Smoothly resize Leaflet canvas, re-fit shuttle routes, lock background scroll & handle Escape on expand/restore
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    const triggerResize = () => {
+      if (!mapInstanceRef.current) return;
+      try {
+        mapInstanceRef.current.invalidateSize({ pan: false });
+        if (shuttleOverlay) {
+          const pts: Array<[number, number]> = [];
+          for (const st of shuttleOverlay.stops || []) {
+            if (Number.isFinite(st.lat) && Number.isFinite(st.lon)) pts.push([st.lat, st.lon]);
+          }
+          for (const b of shuttleOverlay.buses || []) {
+            if (Number.isFinite(b.lat) && Number.isFinite(b.lon)) pts.push([b.lat, b.lon]);
+          }
+          for (const p of shuttleOverlay.routeGeometry || []) {
+            if (Number.isFinite(p[0]) && Number.isFinite(p[1])) pts.push([p[0], p[1]]);
+          }
+          if (shuttleOverlay.targetPin && Number.isFinite(shuttleOverlay.targetPin.lat) && Number.isFinite(shuttleOverlay.targetPin.lon)) {
+            pts.push([shuttleOverlay.targetPin.lat, shuttleOverlay.targetPin.lon]);
+          }
+          if (pts.length > 0) {
+            const bounds = L.latLngBounds(pts);
+            if (bounds.isValid()) {
+              mapInstanceRef.current.fitBounds(bounds, { padding: isExpanded ? [64, 64] : [38, 38], maxZoom: 15, animate: false });
+            }
+          }
+        }
+      } catch {
+        // ignore map resize errors during teardown
+      }
+    };
+
+    let rafId = 0;
+    const timers: number[] = [];
+    if (map) {
+      rafId = window.requestAnimationFrame(triggerResize);
+      timers.push(window.setTimeout(triggerResize, 120));
+      timers.push(window.setTimeout(triggerResize, 320));
+    }
+
+    let prevOverflow = '';
+    if (isExpanded && showExpandPill && typeof document !== 'undefined') {
+      prevOverflow = document.body.style.overflow;
+      document.body.style.overflow = 'hidden';
+    }
+
+    const onKeyDownEsc = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape' && isExpanded && onToggleExpand) {
+        ev.preventDefault();
+        onToggleExpand();
+      }
+    };
+    if (isExpanded && onToggleExpand) {
+      window.addEventListener('keydown', onKeyDownEsc);
+    }
+
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      timers.forEach((id) => window.clearTimeout(id));
+      if (isExpanded && showExpandPill && typeof document !== 'undefined') {
+        document.body.style.overflow = prevOverflow;
+      }
+      window.removeEventListener('keydown', onKeyDownEsc);
+    };
+  }, [isExpanded, showExpandPill, onToggleExpand]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (!pinMode || !mapInstanceRef.current) return;
@@ -1872,6 +1941,47 @@ export const MapView: React.FC<MapViewProps> = ({
               <Minus size={18} />
             </button>
           </div>
+        </div>
+      )}
+
+      {/* Prominent Expand / Restore Map Floating Pill for embedded small map windows */}
+      {!driverMapMode && showExpandPill && onToggleExpand && (
+        <div
+          style={{
+            position: 'absolute',
+            left: '12px',
+            bottom: isExpanded ? '28px' : '16px',
+            zIndex: 540,
+            pointerEvents: 'auto',
+          }}
+        >
+          <button
+            id="map-expand-pill-btn"
+            type="button"
+            className="pressable"
+            onClick={onToggleExpand}
+            aria-label={isExpanded ? t('Exit Fullscreen Map') : t('Expand Map')}
+            title={isExpanded ? t('Exit Fullscreen Map') : t('Expand Map')}
+            style={{
+              minHeight: isExpanded ? '40px' : '36px',
+              padding: isExpanded ? '0 16px' : '0 13px',
+              fontSize: isExpanded ? '13px' : '12px',
+              fontWeight: 800,
+              borderRadius: '9999px',
+              border: isExpanded ? '1.5px solid #ffffff' : '1px solid rgba(15, 23, 42, 0.16)',
+              background: isExpanded ? '#0072de' : 'rgba(15, 23, 42, 0.88)',
+              color: '#ffffff',
+              boxShadow: isExpanded ? '0 6px 20px rgba(0, 114, 222, 0.45)' : '0 4px 14px rgba(15, 23, 42, 0.28)',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              cursor: 'pointer',
+              backdropFilter: 'blur(8px)',
+            }}
+          >
+            {isExpanded ? <Minimize2 size={15} /> : <Maximize2 size={14} />}
+            <span>{isExpanded ? t('Exit Fullscreen Map') : t('Expand Map')}</span>
+          </button>
         </div>
       )}
 

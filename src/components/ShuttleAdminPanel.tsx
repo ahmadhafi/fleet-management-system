@@ -63,6 +63,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
   const [selectedWaveId, setSelectedWaveId] = useState<number | null>(null);
   const [selectedRunId, setSelectedRunId] = useState<number | null>(null);
   const [focusedLiveBusId, setFocusedLiveBusId] = useState<number | null>(null);
+  const [mapExpanded, setMapExpanded] = useState<boolean>(false);
 
   // Auto-draft tuning + new wave form
   const [dedicatedThreshold, setDedicatedThreshold] = useState<number>(7);
@@ -912,9 +913,28 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
             )}
           </div>
 
-          {/* Main-Road Run Map Preview */}
-          <div style={{ height: '270px', borderRadius: '14px', overflow: 'hidden', border: '1px solid var(--color-border)' }}>
-            <MapView origin="" destination="" showRoute={false} pinMode={false} shuttleOverlay={mapOverlay} />
+          {/* Main-Road Run Map Preview (Expandable to Fullscreen) */}
+          <div
+            id="shuttle-admin-board-map-canvas"
+            className={`gf-map-expandable-wrap ${mapExpanded ? 'is-expanded' : ''}`}
+            style={{
+              height: mapExpanded ? '100dvh' : '310px',
+              borderRadius: mapExpanded ? 0 : '14px',
+              overflow: 'hidden',
+              border: mapExpanded ? 'none' : '1px solid var(--color-border)',
+              position: mapExpanded ? 'fixed' : 'relative',
+            }}
+          >
+            <MapView
+              origin=""
+              destination=""
+              showRoute={false}
+              pinMode={false}
+              shuttleOverlay={mapOverlay}
+              isExpanded={mapExpanded}
+              onToggleExpand={() => setMapExpanded((v) => !v)}
+              showExpandPill
+            />
           </div>
 
           {/* Editable Bus Runs (PIC Manual Overrides) */}
@@ -1138,8 +1158,27 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
         </>
       ) : subTab === 'LIVE_GPS' ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          <div style={{ height: '360px', borderRadius: '14px', overflow: 'hidden', border: '1px solid var(--color-border)' }}>
-            <MapView origin="" destination="" showRoute={false} pinMode={false} shuttleOverlay={mapOverlay} />
+          <div
+            id="shuttle-admin-live-map-canvas"
+            className={`gf-map-expandable-wrap ${mapExpanded ? 'is-expanded' : ''}`}
+            style={{
+              height: mapExpanded ? '100dvh' : '380px',
+              borderRadius: mapExpanded ? 0 : '14px',
+              overflow: 'hidden',
+              border: mapExpanded ? 'none' : '1px solid var(--color-border)',
+              position: mapExpanded ? 'fixed' : 'relative',
+            }}
+          >
+            <MapView
+              origin=""
+              destination=""
+              showRoute={false}
+              pinMode={false}
+              shuttleOverlay={mapOverlay}
+              isExpanded={mapExpanded}
+              onToggleExpand={() => setMapExpanded((v) => !v)}
+              showExpandPill
+            />
           </div>
           <div className="gf-card-flat">
             <h3 className="type-title" style={{ margin: '0 0 10px', fontSize: '15px' }}>

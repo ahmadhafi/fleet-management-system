@@ -5104,7 +5104,8 @@ html[data-display-mode='mobile'] .gf-bottom-nav {
 /* -------------------------------------------------------------------------
    Expanded Fullscreen Admin Fleet Map & Accessible Map Zoom Controls
    ------------------------------------------------------------------------- */
-.gf-admin-map-canvas.is-expanded {
+.gf-admin-map-canvas.is-expanded,
+.gf-map-expandable-wrap.is-expanded {
   position: fixed !important;
   inset: 0 !important;
   width: 100vw !important;
@@ -5115,6 +5116,7 @@ html[data-display-mode='mobile'] .gf-bottom-nav {
   border: none !important;
   box-shadow: none !important;
   margin: 0 !important;
+  background: var(--color-bg-surface) !important;
 }
 
 .gf-map-zoom-stack {

@@ -76,6 +76,7 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
   // Tab 3: Schedule Board wave + focus tracking
   const [boardWaveId, setBoardWaveId] = useState<number | null>(null);
   const [focusedBusId, setFocusedBusId] = useState<number | null>(null);
+  const [mapExpanded, setMapExpanded] = useState<boolean>(false);
 
   const hubStop = useMemo(() => stops.find((s) => Number(s.is_hub) === 1 || s.code === 'SEIN_P') || null, [stops]);
   const nonHubStops = useMemo(() => stops.filter((s) => Number(s.is_hub) !== 1 && Number(s.is_active) === 1), [stops]);
@@ -568,14 +569,16 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
         </div>
       )}
 
-      {/* Map Stage showing approved main-road route, stops & live GPS buses */}
+      {/* Map Stage showing approved main-road route, stops & live GPS buses (Expandable to Fullscreen) */}
       <div
+        id="shuttle-passenger-map-canvas"
+        className={`gf-map-expandable-wrap ${mapExpanded ? 'is-expanded' : ''}`}
         style={{
-          height: '240px',
-          borderRadius: '14px',
+          height: mapExpanded ? '100dvh' : '280px',
+          borderRadius: mapExpanded ? 0 : '14px',
           overflow: 'hidden',
-          border: '1px solid var(--color-border)',
-          position: 'relative',
+          border: mapExpanded ? 'none' : '1px solid var(--color-border)',
+          position: mapExpanded ? 'fixed' : 'relative',
         }}
       >
         <MapView
@@ -587,13 +590,16 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
           locatingUser={locatingUser}
           onLocateMe={onLocateMe}
           shuttleOverlay={shuttleOverlay}
+          isExpanded={mapExpanded}
+          onToggleExpand={() => setMapExpanded((v) => !v)}
+          showExpandPill
         />
         {liveBuses.some((b) => Number(b.is_online) === 1 && b.last_lat != null) && (
           <div
             style={{
               position: 'absolute',
-              left: '10px',
-              bottom: '10px',
+              left: '12px',
+              bottom: mapExpanded ? '74px' : '64px',
               zIndex: 420,
               background: 'rgba(15, 23, 42, 0.9)',
               color: '#ffffff',

@@ -49,6 +49,7 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
   const [selectedRunId, setSelectedRunId] = useState<number | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [busy, setBusy] = useState<boolean>(false);
+  const [mapExpanded, setMapExpanded] = useState<boolean>(false);
   const [banner, setBanner] = useState<{ type: 'success' | 'info' | 'danger'; text: string } | null>(null);
 
   const loadMyRuns = useCallback(
@@ -320,8 +321,18 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
         </div>
       )}
 
-      {/* Main-Road Navigation Map */}
-      <div style={{ height: '300px', borderRadius: '14px', overflow: 'hidden', border: '1px solid var(--color-border)' }}>
+      {/* Main-Road Navigation Map (Expandable to Fullscreen) */}
+      <div
+        id="shuttle-driver-map-canvas"
+        className={`gf-map-expandable-wrap ${mapExpanded ? 'is-expanded' : ''}`}
+        style={{
+          height: mapExpanded ? '100dvh' : '300px',
+          borderRadius: mapExpanded ? 0 : '14px',
+          overflow: 'hidden',
+          border: mapExpanded ? 'none' : '1px solid var(--color-border)',
+          position: mapExpanded ? 'fixed' : 'relative',
+        }}
+      >
         <MapView
           origin=""
           destination=""
@@ -331,6 +342,9 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
           locatingUser={locatingUser}
           onLocateMe={onLocateMe}
           shuttleOverlay={shuttleOverlay}
+          isExpanded={mapExpanded}
+          onToggleExpand={() => setMapExpanded((v) => !v)}
+          showExpandPill
         />
       </div>
 
