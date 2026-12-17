@@ -148,21 +148,29 @@ describe('SEIN-P Shuttle Bus System & Separate Bus Driver GPS Tracking', () => {
     expect(farRes.body.coverageStatus).toBe('OUT_OF_RANGE');
   });
 
-  it('supports OUTBOUND & INBOUND shuttle orders, strictly enforces 1 seat per account, duplicate guard, replacement & cancel', async () => {
+  it('seeds all 7 Shift 1 & Shift 2 waves (Berangkat & Pulang), strictly enforces 1 seat per account, duplicate guard, replacement & cancel', async () => {
     const wavesRes = await request(app)
       .get('/api/shuttle/waves')
       .query({ service_date: serviceDate })
       .set('Authorization', `Bearer ${empToken}`);
     expect(wavesRes.status).toBe(200);
     waves = wavesRes.body.waves;
-    expect(waves.some((w: any) => w.departure_time === '06:00' && w.direction === 'INBOUND')).toBe(true);
-    expect(waves.some((w: any) => w.departure_time === '16:35' && w.direction === 'OUTBOUND')).toBe(true);
-    expect(waves.some((w: any) => w.departure_time === '19:00' && w.direction === 'OUTBOUND')).toBe(true);
+    // Berangkat (INBOUND): Shift 1 04:30, Shift 2 Main Prod 18:00, Shift 2 SMD 20:00
+    expect(waves.some((w: any) => w.departure_time === '04:30' && w.direction === 'INBOUND' && w.shift_code === 'SHIFT_1')).toBe(true);
+    expect(waves.some((w: any) => w.departure_time === '18:00' && w.direction === 'INBOUND' && w.shift_code === 'SHIFT_2_MAIN_PROD')).toBe(true);
+    expect(waves.some((w: any) => w.departure_time === '20:00' && w.direction === 'INBOUND' && w.shift_code === 'SHIFT_2_SMD')).toBe(true);
+    // Pulang (OUTBOUND): Shift 2 Main Prod 05:30, Shift 2 SMD 07:00, Shift 1 Normal 16:35, Shift 1 OT 19:00
+    expect(waves.some((w: any) => w.departure_time === '05:30' && w.direction === 'OUTBOUND' && w.shift_code === 'SHIFT_2_MAIN_PROD')).toBe(true);
+    expect(waves.some((w: any) => w.departure_time === '07:00' && w.direction === 'OUTBOUND' && w.shift_code === 'SHIFT_2_SMD')).toBe(true);
+    expect(waves.some((w: any) => w.departure_time === '16:35' && w.direction === 'OUTBOUND' && w.shift_code === 'SHIFT_1')).toBe(true);
+    expect(waves.some((w: any) => w.departure_time === '19:00' && w.direction === 'OUTBOUND' && w.is_ot_conditional === true)).toBe(true);
+    // Legacy 06:00 wave removed
+    expect(waves.some((w: any) => w.departure_time === '06:00' && w.direction === 'INBOUND')).toBe(false);
 
     const hub = catalogStops.find((s) => Number(s.is_hub) === 1);
     const nonHub = catalogStops.find((s) => Number(s.is_hub) !== 1 && s.corridor_code === 'CIKARANG_TAMBUN');
     const altNonHub = catalogStops.find((s) => Number(s.is_hub) !== 1 && s.id !== nonHub.id && s.corridor_code === 'CIKARANG_TAMBUN') || nonHub;
-    const inboundWave = waves.find((w) => w.departure_time === '06:00' && w.direction === 'INBOUND');
+    const inboundWave = waves.find((w) => w.departure_time === '04:30' && w.direction === 'INBOUND');
     const outboundWave = waves.find((w) => w.departure_time === '16:35' && w.direction === 'OUTBOUND');
 
     // Invalid direction: outbound ending at SEIN-P Hub must be rejected
@@ -189,7 +197,7 @@ describe('SEIN-P Shuttle Bus System & Separate Bus Driver GPS Tracking', () => {
     expect(overLimitRes.status).toBe(400);
     expect(overLimitRes.body.error).toContain('1');
 
-    // Valid INBOUND morning order (Berangkat -> SEIN-P, 1 seat)
+    // Valid INBOUND Shift 1 04:30 Berangkat order (1 seat)
     const inboundOrd = await request(app)
       .post('/api/shuttle/orders')
       .set('Authorization', `Bearer ${empToken}`)
@@ -236,14 +244,34 @@ describe('SEIN-P Shuttle Bus System & Separate Bus Driver GPS Tracking', () => {
     expect(delRes.status).toBe(200);
   });
 
-  it('auto-drafts 19:00 overtime corridor consolidation, splits overflow capacity, and publishes notifications', async () => {
+  it('enforces 19:00 OT conditional rule (PIC OT toggle or >7 pax/stop), merges <7 pax same-direction routes, splits overflow capacity, and publishes notifications', async () => {
     const overtimeWave = waves.find((w) => w.departure_time === '19:00' && w.direction === 'OUTBOUND');
+    const shift2MainProdHome = waves.find((w) => w.departure_time === '05:30' && w.direction === 'OUTBOUND');
     const hub = catalogStops.find((s) => Number(s.is_hub) === 1);
     const depsos = catalogStops.find((s) => /depsos/i.test(s.name)) || catalogStops.find((s) => s.corridor_code === 'TOL_BARAT');
     const bksTimur = catalogStops.find((s) => /bekasi timur/i.test(s.name)) || depsos;
     const cibitung = catalogStops.find((s) => /cibitung/i.test(s.name)) || catalogStops.find((s) => s.corridor_code === 'CIKARANG_TAMBUN');
 
-    // Order 1 (alex -> Bekasi Timur, 1 seat per account)
+    // Verify Shift 2 Pulang (05:30) merges <7 pax orders on the same corridor automatically
+    const s2Ord1 = await request(app)
+      .post('/api/shuttle/orders')
+      .set('Authorization', `Bearer ${empToken}`)
+      .send({ wave_id: shift2MainProdHome.id, pickup_stop_id: hub.id, dropoff_stop_id: bksTimur.id, passenger_count: 1, replace_existing: true });
+    expect(s2Ord1.status).toBe(201);
+    const s2Ord2 = await request(app)
+      .post('/api/shuttle/orders')
+      .set('Authorization', `Bearer ${empSaraToken}`)
+      .send({ wave_id: shift2MainProdHome.id, pickup_stop_id: hub.id, dropoff_stop_id: depsos.id, passenger_count: 1, replace_existing: true });
+    expect(s2Ord2.status).toBe(201);
+    const s2Draft = await request(app)
+      .post(`/api/shuttle/waves/${shift2MainProdHome.id}/auto-draft`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({});
+    expect(s2Draft.status).toBe(200);
+    expect(s2Draft.body.runs.length).toBe(1);
+    expect(s2Draft.body.runs[0].passenger_count).toBe(2);
+
+    // Order 1 (alex -> Bekasi Timur, 1 seat per account) on 19:00 OT wave
     const ord1 = await request(app)
       .post('/api/shuttle/orders')
       .set('Authorization', `Bearer ${empToken}`)
@@ -256,7 +284,7 @@ describe('SEIN-P Shuttle Bus System & Separate Bus Driver GPS Tracking', () => {
       });
     expect(ord1.status).toBe(201);
 
-    // Order 2 (sara -> Depsos, 1 seat per account on same BEKASI_TIMUR corridor -> should merge onto 1 bus!)
+    // Order 2 (sara -> Depsos, 1 seat per account on same corridor)
     const ord2 = await request(app)
       .post('/api/shuttle/orders')
       .set('Authorization', `Bearer ${empSaraToken}`)
@@ -269,7 +297,37 @@ describe('SEIN-P Shuttle Bus System & Separate Bus Driver GPS Tracking', () => {
       });
     expect(ord2.status).toBe(201);
 
-    // Seed high-volume demand at Cibitung exceeding 45-seat bus capacity to verify auto capacity splitting
+    // Rule check A: 19:00 with is_ot_active = 0 and max stop demand <= 7 MUST block drafting (otBlocked = true)
+    const blockedDraft = await request(app)
+      .post(`/api/shuttle/waves/${overtimeWave.id}/auto-draft`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({});
+    expect(blockedDraft.status).toBe(200);
+    expect(blockedDraft.body.otBlocked).toBe(true);
+    expect(blockedDraft.body.runs).toEqual([]);
+
+    // Rule check B: PIC toggles Jadwal OT active -> 19:00 immediately drafts consolidated bus even with 2 pax
+    const toggleOtOn = await request(app)
+      .patch(`/api/shuttle/waves/${overtimeWave.id}/ot-status`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ is_ot_active: true });
+    expect(toggleOtOn.status).toBe(200);
+    expect(toggleOtOn.body.wave.is_ot_active).toBe(1);
+
+    const otActiveDraft = await request(app)
+      .post(`/api/shuttle/waves/${overtimeWave.id}/auto-draft`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({});
+    expect(otActiveDraft.status).toBe(200);
+    expect(otActiveDraft.body.otBlocked).toBeFalsy();
+    expect(otActiveDraft.body.runs.length).toBe(1);
+
+    // Rule check C: Turn PIC OT toggle back OFF, then seed >7 pax at Cibitung (55 pax) -> auto-eligible & splits >45 capacity
+    await request(app)
+      .patch(`/api/shuttle/waves/${overtimeWave.id}/ot-status`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ is_ot_active: false });
+
     const db = getDb();
     db.prepare(
       `INSERT INTO shuttle_orders (wave_id, service_date, departure_time, direction, user_id, passenger_count, pickup_stop_id, dropoff_stop_id, status)
@@ -283,11 +341,12 @@ describe('SEIN-P Shuttle Bus System & Separate Bus Driver GPS Tracking', () => {
     const draftRes = await request(app)
       .post(`/api/shuttle/waves/${overtimeWave.id}/auto-draft`)
       .set('Authorization', `Bearer ${adminToken}`)
-      .send({ dedicated_threshold: 15 });
+      .send({});
 
     expect(draftRes.status).toBe(200);
+    expect(draftRes.body.otBlocked).toBeFalsy();
     const draftedRuns: any[] = draftRes.body.runs;
-    // Expect 1 consolidated BEKASI_TIMUR bus (2 pax across 2 stops) + 2 split CIKARANG_TAMBUN buses (30 + 25 = 55 > 45 capacity)
+    // Expect 1 consolidated TOL_BARAT bus (2 pax across 2 stops, <7 merged) + 2 split CIKARANG_TAMBUN buses (30 + 25 = 55 > 45 capacity)
     const tolBaratRuns = draftedRuns.filter((r) => r.corridor_code === bksTimur.corridor_code);
     const cibitungRuns = draftedRuns.filter((r) => r.corridor_code === cibitung.corridor_code);
     expect(tolBaratRuns.length).toBe(1);

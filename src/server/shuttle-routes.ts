@@ -243,12 +243,31 @@ async function calculateMainRoadBusRoute(
 
 function ensureDefaultWavesForDate(db: AppDatabase, serviceDate: string) {
   const ins = db.prepare(`
-    INSERT OR IGNORE INTO shuttle_waves (service_date, departure_time, direction, title, status)
-    VALUES (?, ?, ?, ?, 'OPEN')
+    INSERT OR IGNORE INTO shuttle_waves (service_date, departure_time, direction, title, shift_code, is_ot_active, status)
+    VALUES (?, ?, ?, ?, ?, 0, 'OPEN')
+  `);
+  const updTitle = db.prepare(`
+    UPDATE shuttle_waves
+    SET title = ?, shift_code = ?
+    WHERE service_date = ? AND departure_time = ? AND direction = ? AND status = 'OPEN'
   `);
   for (const w of DEFAULT_SHUTTLE_WAVES) {
-    ins.run(serviceDate, w.departureTime, w.direction, w.title);
+    ins.run(serviceDate, w.departureTime, w.direction, w.title, w.shiftCode);
+    updTitle.run(w.title, w.shiftCode, serviceDate, w.departureTime, w.direction);
   }
+  // Remove legacy 06:00 INBOUND wave only if it has zero orders and zero runs
+  try {
+    const legacy = db
+      .prepare("SELECT id FROM shuttle_waves WHERE service_date = ? AND departure_time = '06:00' AND direction = 'INBOUND'")
+      .get(serviceDate) as { id: number } | undefined;
+    if (legacy) {
+      const ordCount = (db.prepare('SELECT COUNT(*) as c FROM shuttle_orders WHERE wave_id = ?').get(legacy.id) as { c: number }).c;
+      const runCount = (db.prepare('SELECT COUNT(*) as c FROM shuttle_schedule_runs WHERE wave_id = ?').get(legacy.id) as { c: number }).c;
+      if (ordCount === 0 && runCount === 0) {
+        db.prepare('DELETE FROM shuttle_waves WHERE id = ?').run(legacy.id);
+      }
+    }
+  } catch {}
 }
 
 function loadShuttleCatalogRows(db: AppDatabase) {
@@ -947,12 +966,35 @@ export function registerShuttleRoutes(app: Express): void {
       }
 
       const totalPassengers = allOrders.reduce((acc, o) => acc + Math.max(1, Number(o.passenger_count || 1)), 0);
+      const stopDemandList = Array.from(stopDemandMap.values());
+      const maxStopDemand = stopDemandList.reduce((m, s) => Math.max(m, Number(s.pax || 0)), 0);
+      const defMeta = DEFAULT_SHUTTLE_WAVES.find(
+        (dw) => dw.departureTime === String(w.departure_time) && dw.direction === String(w.direction)
+      );
+      const isOtConditional = Boolean(defMeta?.isOtConditional || (String(w.departure_time) === '19:00' && String(w.direction) === 'OUTBOUND'));
+      const isOtActive = Number(w.is_ot_active || 0) === 1;
+      const otEligible = !isOtConditional || isOtActive || maxStopDemand > 7;
+      const otStatusNote = !isOtConditional
+        ? defMeta?.ruleNote || 'Pemesan < 7 org per tujuan digabung satu arah'
+        : isOtActive
+        ? 'Jadwal OT Aktif (PIC)'
+        : maxStopDemand > 7
+        ? `Aktif Otomatis (${maxStopDemand} pemesan > 7 pada 1 titik tujuan)`
+        : `Menunggu Jadwal OT atau > 7 pemesan pada 1 tujuan (saat ini maks ${maxStopDemand} org)`;
 
       return {
         ...w,
+        shift_code: w.shift_code || defMeta?.shiftCode || 'SHIFT_1',
+        shift_label: defMeta?.shiftLabel || (w.direction === 'INBOUND' ? 'Berangkat' : 'Pulang'),
+        rule_note: defMeta?.ruleNote || 'Pemesan < 7 org per tujuan digabung satu arah',
+        is_ot_conditional: isOtConditional,
+        is_ot_active: isOtActive ? 1 : 0,
+        max_stop_demand: maxStopDemand,
+        ot_eligible: otEligible,
+        ot_status_note: otStatusNote,
         total_orders: allOrders.length,
         total_passengers: totalPassengers,
-        stop_demand: Array.from(stopDemandMap.values()),
+        stop_demand: stopDemandList,
         runs,
         my_orders: myOrders,
         orders: privileged ? allOrders : isMyBusDriver ? busDriverOrders : myOrders,
@@ -964,7 +1006,7 @@ export function registerShuttleRoutes(app: Express): void {
 
   app.post('/api/shuttle/waves', requireAuth, requireRoles(['ADM', 'FM', 'HWS']), (req: Request, res: Response) => {
     const db = getDb();
-    const { service_date, departure_time, direction, title } = req.body ?? {};
+    const { service_date, departure_time, direction, title, shift_code, is_ot_active } = req.body ?? {};
     const dateStr = String(service_date || getTodayWibDateStr()).trim();
     const depTime = String(departure_time || '').trim();
     const dir = String(direction || 'OUTBOUND').toUpperCase() === 'INBOUND' ? 'INBOUND' : 'OUTBOUND';
@@ -984,17 +1026,33 @@ export function registerShuttleRoutes(app: Express): void {
 
     const defaultTitle =
       String(title || '').trim() ||
-      `${dir === 'INBOUND' ? 'Berangkat -> SEIN-P' : 'SEIN-P -> Pulang'} (${depTime} WIB)`;
+      `${dir === 'INBOUND' ? 'Berangkat' : 'Pulang'} (${depTime} WIB)`;
     const ins = db
       .prepare(
-        `INSERT INTO shuttle_waves (service_date, departure_time, direction, title, status)
-         VALUES (?, ?, ?, ?, 'OPEN')`
+        `INSERT INTO shuttle_waves (service_date, departure_time, direction, title, shift_code, is_ot_active, status)
+         VALUES (?, ?, ?, ?, ?, ?, 'OPEN')`
       )
-      .run(dateStr, depTime, dir, defaultTitle);
+      .run(dateStr, depTime, dir, defaultTitle, String(shift_code || 'SHIFT_1'), is_ot_active ? 1 : 0);
 
     const wave = db.prepare('SELECT * FROM shuttle_waves WHERE id = ?').get(Number(ins.lastInsertRowid));
     recordAudit(db, req.user, 'SHUTTLE_WAVE_CREATED', 'SHUTTLE_WAVE', Number(ins.lastInsertRowid), null, wave);
     res.status(201).json({ wave });
+  });
+
+  app.patch('/api/shuttle/waves/:waveId/ot-status', requireAuth, requireRoles(['ADM', 'FM', 'HWS']), (req: Request, res: Response) => {
+    const db = getDb();
+    const waveId = Number(req.params.waveId);
+    const wave = db.prepare('SELECT * FROM shuttle_waves WHERE id = ?').get(waveId) as any;
+    if (!wave) {
+      res.status(404).json({ error: 'Shuttle wave not found' });
+      return;
+    }
+    const nextOt = req.body?.is_ot_active ? 1 : 0;
+    db.prepare('UPDATE shuttle_waves SET is_ot_active = ? WHERE id = ?').run(nextOt, waveId);
+    const updated = db.prepare('SELECT * FROM shuttle_waves WHERE id = ?').get(waveId);
+    recordAudit(db, req.user, 'SHUTTLE_WAVE_OT_TOGGLED', 'SHUTTLE_WAVE', waveId, { is_ot_active: wave.is_ot_active }, { is_ot_active: nextOt });
+    liveEvents.emit('update', { type: 'SHUTTLE_WAVE_OT_UPDATED', waveId, is_ot_active: nextOt });
+    res.json({ wave: updated });
   });
 
   // 8. Employee Order Seat (Strictly Main-Road Approved Stops Only, Strictly 1 Seat Per Account)
@@ -1186,11 +1244,46 @@ export function registerShuttleRoutes(app: Express): void {
       return;
     }
 
-    const dedicatedThreshold = req.body?.dedicated_threshold !== undefined ? Number(req.body.dedicated_threshold) : 15;
+    const dedicatedThreshold = req.body?.dedicated_threshold !== undefined ? Number(req.body.dedicated_threshold) : 7;
+    if (req.body?.is_ot_active !== undefined) {
+      db.prepare('UPDATE shuttle_waves SET is_ot_active = ? WHERE id = ?').run(req.body.is_ot_active ? 1 : 0, waveId);
+      wave.is_ot_active = req.body.is_ot_active ? 1 : 0;
+    }
+
     const { corridors, stops, buses } = loadShuttleCatalogRows(db);
     const orders = db
       .prepare("SELECT * FROM shuttle_orders WHERE wave_id = ? AND status != 'CANCELLED' ORDER BY id ASC")
       .all(waveId) as ShuttleOrderRecord[];
+
+    // 19:00 OT wave rule: operates only when OT schedule is active OR >7 passengers booked for a single destination stop
+    const is1900OtWave = String(wave.departure_time) === '19:00' && String(wave.direction) === 'OUTBOUND';
+    if (is1900OtWave && Number(wave.is_ot_active || 0) !== 1) {
+      const stopPax = new Map<number, number>();
+      for (const o of orders) {
+        const targetId = Number(o.dropoff_stop_id);
+        stopPax.set(targetId, (stopPax.get(targetId) || 0) + Math.max(1, Number(o.passenger_count || 1)));
+      }
+      const maxStopDemand = Math.max(0, ...Array.from(stopPax.values()));
+      if (maxStopDemand <= 7) {
+        runInTransaction(db, () => {
+          db.prepare("UPDATE shuttle_orders SET assigned_run_id = NULL, status = 'ORDERED' WHERE wave_id = ? AND status != 'CANCELLED'").run(
+            waveId
+          );
+          db.prepare('DELETE FROM shuttle_schedule_runs WHERE wave_id = ?').run(waveId);
+          db.prepare("UPDATE shuttle_waves SET status = 'OPEN' WHERE id = ?").run(waveId);
+        });
+        res.json({
+          wave_id: waveId,
+          runs: [],
+          summaryCount: 0,
+          otBlocked: true,
+          maxStopDemand,
+          message:
+            'Bus 19:00 hanya beroperasi jika jadwal OT aktif atau terdapat lebih dari 7 pemesan untuk satu titik tujuan.',
+        });
+        return;
+      }
+    }
 
     const draftedRuns = autoDraftShuttleWaveRuns({
       orders,
@@ -1198,7 +1291,7 @@ export function registerShuttleRoutes(app: Express): void {
       corridors,
       buses,
       direction: wave.direction as ShuttleDirection,
-      dedicatedThreshold: Number.isFinite(dedicatedThreshold) && dedicatedThreshold > 0 ? dedicatedThreshold : 15,
+      dedicatedThreshold: Number.isFinite(dedicatedThreshold) && dedicatedThreshold > 0 ? dedicatedThreshold : 7,
     });
 
     const stopMap = new Map<number, ShuttleStopRecord>(stops.map((s) => [s.id, s]));

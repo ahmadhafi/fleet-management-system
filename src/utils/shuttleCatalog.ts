@@ -51,6 +51,10 @@ export interface ShuttleDefaultWaveDef {
   departureTime: string;
   direction: ShuttleDirection;
   title: string;
+  shiftCode: 'SHIFT_1' | 'SHIFT_1_OT' | 'SHIFT_2_MAIN_PROD' | 'SHIFT_2_SMD';
+  shiftLabel: string;
+  ruleNote: string;
+  isOtConditional?: boolean;
 }
 
 export const SEIN_P_HUB_COORDS: [number, number] = [-6.287549, 107.1356063];
@@ -687,20 +691,65 @@ export const DEFAULT_SHUTTLE_BUSES: ShuttleBusDef[] = [
 ];
 
 export const DEFAULT_SHUTTLE_WAVES: ShuttleDefaultWaveDef[] = [
+  // Berangkat (INBOUND -> SEIN-P)
   {
-    departureTime: '06:00',
+    departureTime: '04:30',
     direction: 'INBOUND',
-    title: 'Shift Pagi (Berangkat -> SEIN-P)',
+    title: 'Shift 1 Berangkat (Pick Up 04:30 • Tiba 06:30, Maks 07:00)',
+    shiftCode: 'SHIFT_1',
+    shiftLabel: 'Shift 1 (07:00–16:10)',
+    ruleNote: 'Pick up ujung 04:30 WIB • Jaminan tiba SEIN-P 06:30 (maks 07:00)',
+  },
+  {
+    departureTime: '18:00',
+    direction: 'INBOUND',
+    title: 'Shift 2 Main Prod Berangkat (Pick Up 18:00 • Shift 20:00–05:00)',
+    shiftCode: 'SHIFT_2_MAIN_PROD',
+    shiftLabel: 'Shift 2 Main Prod (20:00–05:00)',
+    ruleNote: 'Pick up 2 jam sebelum shift 20:00 WIB • Target tiba 19:30',
+  },
+  {
+    departureTime: '20:00',
+    direction: 'INBOUND',
+    title: 'Shift 2 SMD Berangkat (Pick Up 20:00 • Shift 22:00–07:00)',
+    shiftCode: 'SHIFT_2_SMD',
+    shiftLabel: 'Shift 2 SMD (22:00–07:00)',
+    ruleNote: 'Pick up 2 jam sebelum shift 22:00 WIB • Target tiba 21:30',
+  },
+
+  // Pulang (OUTBOUND <- SEIN-P)
+  {
+    departureTime: '05:30',
+    direction: 'OUTBOUND',
+    title: 'Shift 2 Main Prod Pulang (05:30 WIB)',
+    shiftCode: 'SHIFT_2_MAIN_PROD',
+    shiftLabel: 'Shift 2 Main Prod (20:00–05:00)',
+    ruleNote: 'Kepulangan Shift 2 Main Prod • Rute dari pesanan (<7 org digabung satu arah)',
+  },
+  {
+    departureTime: '07:00',
+    direction: 'OUTBOUND',
+    title: 'Shift 2 SMD Pulang (07:00 WIB)',
+    shiftCode: 'SHIFT_2_SMD',
+    shiftLabel: 'Shift 2 SMD (22:00–07:00)',
+    ruleNote: 'Kepulangan Shift 2 SMD • Rute dari pesanan (<7 org digabung satu arah)',
   },
   {
     departureTime: '16:35',
     direction: 'OUTBOUND',
-    title: 'Pulang Reguler (SEIN-P -> Pulang)',
+    title: 'Shift 1 Pulang Normal (16:35 WIB)',
+    shiftCode: 'SHIFT_1',
+    shiftLabel: 'Shift 1 (07:00–16:10)',
+    ruleNote: 'Jadwal normal Shift 1 • Pemesan < 7 org per tujuan digabung satu arah',
   },
   {
     departureTime: '19:00',
     direction: 'OUTBOUND',
-    title: 'Pulang Lembur (SEIN-P -> Pulang)',
+    title: 'Shift 1 Pulang OT / Lembur (19:00 WIB)',
+    shiftCode: 'SHIFT_1_OT',
+    shiftLabel: 'Shift 1 OT',
+    ruleNote: 'Aktif jika jadwal OT atau pemesan > 7 org pada satu titik tujuan',
+    isOtConditional: true,
   },
 ];
 

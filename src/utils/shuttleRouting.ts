@@ -143,9 +143,9 @@ function buildStopOrderKey(seq: number, direction: ShuttleDirection): number {
 /**
  * Smart Auto-Drafting Engine:
  * 1. Drops stops that have zero orders in this wave (no wasted detours).
- * 2. Consolidates low-volume sub-routes within the same main-road corridor when total pax <= bus seat capacity
- *    and individual sub-routes are below `dedicatedThreshold` (matching 19:00 WIB overtime boards).
- * 3. Keeps dedicated buses per sub-route when demand justifies dedicated runs (matching 16:35 WIB boards).
+ * 2. Merges low-volume sub-routes (< dedicatedThreshold, default 7 passengers) along the same main-road corridor
+ *    so routes with fewer than 7 passengers consolidate cleanly with same-direction routes.
+ * 3. Keeps dedicated buses per sub-route when demand reaches >= dedicatedThreshold (7+ passengers).
  * 4. Automatically splits runs across extra buses whenever demand exceeds a bus's seat capacity.
  */
 export function autoDraftShuttleWaveRuns(params: {
@@ -156,7 +156,7 @@ export function autoDraftShuttleWaveRuns(params: {
   direction: ShuttleDirection;
   dedicatedThreshold?: number;
 }): DraftedShuttleRun[] {
-  const { orders, stops, buses, direction, dedicatedThreshold = 15 } = params;
+  const { orders, stops, buses, direction, dedicatedThreshold = 7 } = params;
   const activeOrders = orders.filter((o) => String(o.status || 'ORDERED').toUpperCase() !== 'CANCELLED');
   if (activeOrders.length === 0) return [];
 
@@ -364,23 +364,50 @@ export function autoDraftShuttleWaveRuns(params: {
       subGroups.set(subKey, arr);
     }
 
-    const totalCorridorPax = items.reduce((acc, x) => acc + Math.max(1, Number(x.order.passenger_count || 1)), 0);
-    const subPaxCounts = Array.from(subGroups.values()).map((grp) =>
-      grp.reduce((acc, x) => acc + Math.max(1, Number(x.order.passenger_count || 1)), 0)
-    );
-    const maxSingleSubPax = Math.max(...subPaxCounts, 0);
+    const subEntries = Array.from(subGroups.entries()).map(([subKey, grp]) => ({
+      subKey,
+      items: grp,
+      pax: grp.reduce((acc, x) => acc + Math.max(1, Number(x.order.passenger_count || 1)), 0),
+    }));
 
-    // Smart Consolidation rule:
-    // If multiple sub-routes along the same main-road corridor have orders, every sub-route is low-volume
-    // (< dedicatedThreshold), and combined passengers fit in 1 big bus -> merge them cleanly along the main road!
-    const shouldConsolidate =
-      subGroups.size > 1 && totalCorridorPax <= maxBusCap && maxSingleSubPax < dedicatedThreshold;
+    const dedicatedEntries = subEntries.filter((e) => e.pax >= dedicatedThreshold);
+    const lowVolEntries = subEntries.filter((e) => e.pax < dedicatedThreshold);
 
-    if (shouldConsolidate) {
-      drafted.push(...emitRunsForGroup(corridorCode, items, true));
+    // Smart Same-Direction Consolidation rule (< dedicatedThreshold, default 7 pax):
+    // - Sub-routes with >= 7 pax get dedicated buses.
+    // - Sub-routes with < 7 pax merge together along the same main-road corridor (or attach to a same-direction
+    //   corridor bus with spare capacity if only 1 low-volume sub-route exists on that corridor).
+    if (lowVolEntries.length === 0) {
+      for (const entry of dedicatedEntries) {
+        drafted.push(...emitRunsForGroup(corridorCode, entry.items, false));
+      }
+    } else if (dedicatedEntries.length === 0) {
+      drafted.push(...emitRunsForGroup(corridorCode, items, lowVolEntries.length > 1));
+    } else if (lowVolEntries.length >= 2) {
+      for (const entry of dedicatedEntries) {
+        drafted.push(...emitRunsForGroup(corridorCode, entry.items, false));
+      }
+      const mergedLowItems = lowVolEntries.flatMap((e) => e.items);
+      drafted.push(...emitRunsForGroup(corridorCode, mergedLowItems, true));
     } else {
-      for (const grpItems of subGroups.values()) {
-        drafted.push(...emitRunsForGroup(corridorCode, grpItems, false));
+      // Exactly 1 low-volume sub-route (< 7 pax) alongside >= 1 dedicated sub-route on the same corridor:
+      // attach the < 7 pax group to the same-direction corridor bus with the most spare seats if it fits.
+      const lowEntry = lowVolEntries[0];
+      const sortedDedicated = [...dedicatedEntries].sort((a, b) => a.pax - b.pax);
+      const mergeTarget = sortedDedicated.find((d) => d.pax + lowEntry.pax <= maxBusCap);
+      if (mergeTarget) {
+        for (const entry of dedicatedEntries) {
+          if (entry.subKey === mergeTarget.subKey) {
+            drafted.push(...emitRunsForGroup(corridorCode, [...entry.items, ...lowEntry.items], true));
+          } else {
+            drafted.push(...emitRunsForGroup(corridorCode, entry.items, false));
+          }
+        }
+      } else {
+        for (const entry of dedicatedEntries) {
+          drafted.push(...emitRunsForGroup(corridorCode, entry.items, false));
+        }
+        drafted.push(...emitRunsForGroup(corridorCode, lowEntry.items, false));
       }
     }
   }

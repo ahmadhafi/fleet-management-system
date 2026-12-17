@@ -684,14 +684,14 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
             </div>
 
             <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-              {(['OUTBOUND', 'INBOUND'] as ShuttleDirection[]).map((dir) => (
+              {(['INBOUND', 'OUTBOUND'] as ShuttleDirection[]).map((dir) => (
                 <button
                   key={dir}
                   type="button"
                   className={`gf-chip pressable ${checkDirection === dir ? 'is-active' : ''}`}
                   onClick={() => setCheckDirection(dir)}
                 >
-                  {dir === 'OUTBOUND' ? t('SEIN-P -> Pulang') : t('Berangkat -> SEIN-P')}
+                  {dir === 'INBOUND' ? t('Berangkat') : t('Pulang')}
                 </button>
               ))}
             </div>
@@ -1042,21 +1042,21 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
             <button
               type="button"
-              id="shuttle-dir-outbound-btn"
-              className={`gf-btn pressable ${orderDirection === 'OUTBOUND' ? 'gf-btn-primary' : 'gf-btn-secondary'}`}
-              style={{ minHeight: '40px', fontSize: '12.5px' }}
-              onClick={() => setOrderDirection('OUTBOUND')}
+              id="shuttle-dir-inbound-btn"
+              className={`gf-btn pressable ${orderDirection === 'INBOUND' ? 'gf-btn-primary' : 'gf-btn-secondary'}`}
+              style={{ minHeight: '40px', fontSize: '13px', fontWeight: 800 }}
+              onClick={() => setOrderDirection('INBOUND')}
             >
-              {t('SEIN-P -> Pulang')}
+              {t('Berangkat')}
             </button>
             <button
               type="button"
-              id="shuttle-dir-inbound-btn"
-              className={`gf-btn pressable ${orderDirection === 'INBOUND' ? 'gf-btn-primary' : 'gf-btn-secondary'}`}
-              style={{ minHeight: '40px', fontSize: '12.5px' }}
-              onClick={() => setOrderDirection('INBOUND')}
+              id="shuttle-dir-outbound-btn"
+              className={`gf-btn pressable ${orderDirection === 'OUTBOUND' ? 'gf-btn-primary' : 'gf-btn-secondary'}`}
+              style={{ minHeight: '40px', fontSize: '13px', fontWeight: 800 }}
+              onClick={() => setOrderDirection('OUTBOUND')}
             >
-              {t('Berangkat -> SEIN-P')}
+              {t('Pulang')}
             </button>
           </div>
 
@@ -1065,10 +1065,12 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
             <label className="type-caption" style={{ display: 'block', fontWeight: 700, marginBottom: '5px' }}>
               {t('Select Departure Wave')}
             </label>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))', gap: '8px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(165px, 1fr))', gap: '8px' }}>
               {matchingDirectionWaves.map((w) => {
                 const isSel = Number(selectedWaveId) === Number(w.id);
                 const myWaveOrder = w.my_orders?.[0];
+                const isOtCond = Boolean(w.is_ot_conditional);
+                const otReady = Boolean(w.ot_eligible);
                 return (
                   <button
                     key={w.id}
@@ -1077,22 +1079,45 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                     onClick={() => setSelectedWaveId(Number(w.id))}
                     style={{
                       textAlign: 'left',
-                      padding: '9px 10px',
+                      padding: '10px 11px',
                       borderRadius: '10px',
                       border: `2px solid ${isSel ? '#0072de' : 'var(--color-border)'}`,
                       background: isSel ? '#ebf5ff' : 'var(--color-bg-card)',
                       cursor: 'pointer',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '4px',
                     }}
                   >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '4px' }}>
-                      <span style={{ fontWeight: 800, fontSize: '14px', color: '#0072de' }}>{w.departure_time} WIB</span>
-                      <StatusBadge label={w.status} tone={w.status === 'PUBLISHED' ? 'blue' : w.status === 'DRAFTED' ? 'amber' : 'neutral'} />
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '4px', flexWrap: 'wrap' }}>
+                      <span style={{ fontWeight: 800, fontSize: '14.5px', color: '#0072de' }}>{w.departure_time} WIB</span>
+                      {isOtCond ? (
+                        <StatusBadge
+                          label={otReady ? 'OT Aktif' : 'OT / >7 Org'}
+                          tone={otReady ? 'blue' : 'amber'}
+                        />
+                      ) : (
+                        <StatusBadge
+                          label={w.status}
+                          tone={w.status === 'PUBLISHED' ? 'blue' : w.status === 'DRAFTED' ? 'amber' : 'neutral'}
+                        />
+                      )}
                     </div>
-                    <div className="type-caption" style={{ marginTop: '3px', fontWeight: 600 }}>
+                    {w.shift_label && (
+                      <div style={{ fontSize: '11px', fontWeight: 800, color: '#0f172a' }}>
+                        {w.shift_label}
+                      </div>
+                    )}
+                    <div className="type-caption" style={{ fontWeight: 600, lineHeight: 1.3 }}>
                       {w.title}
                     </div>
+                    {(w.ot_status_note || w.rule_note) && (
+                      <div style={{ fontSize: '10.5px', color: isOtCond && !otReady ? '#92400e' : '#475569', lineHeight: 1.3 }}>
+                        {w.ot_status_note || w.rule_note}
+                      </div>
+                    )}
                     {myWaveOrder && (
-                      <div style={{ marginTop: '4px', fontSize: '11px', fontWeight: 800, color: '#005bb5' }}>
+                      <div style={{ marginTop: '2px', fontSize: '11px', fontWeight: 800, color: '#005bb5' }}>
                         {t('Booked')}: {myWaveOrder.assigned_bus_code || t('Ordered')}
                       </div>
                     )}
@@ -1267,7 +1292,7 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                             {order.assigned_bus_code || t('Awaiting Draft')}
                           </span>
                           <span style={{ fontWeight: 800, fontSize: '13.5px' }}>
-                            {wave.departure_time} WIB • {wave.direction}
+                            {wave.departure_time} WIB • {wave.direction === 'INBOUND' ? t('Berangkat') : t('Pulang')}
                           </span>
                         </div>
                         <StatusBadge label={order.status} tone={order.status === 'CANCELLED' ? 'red' : 'blue'} />
@@ -1337,7 +1362,7 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                   className={`gf-chip pressable ${boardWave?.id === w.id ? 'is-active' : ''}`}
                   onClick={() => setBoardWaveId(Number(w.id))}
                 >
-                  <Clock size={12} /> {w.departure_time} ({w.direction === 'INBOUND' ? 'IN' : 'OUT'}) • {w.runs?.length || 0} Bus
+                  <Clock size={12} /> {w.departure_time} ({w.direction === 'INBOUND' ? t('Berangkat') : t('Pulang')}) • {w.runs?.length || 0} Bus
                 </button>
               ))}
             </div>

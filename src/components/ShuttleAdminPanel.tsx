@@ -65,12 +65,12 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
   const [focusedLiveBusId, setFocusedLiveBusId] = useState<number | null>(null);
 
   // Auto-draft tuning + new wave form
-  const [dedicatedThreshold, setDedicatedThreshold] = useState<number>(15);
+  const [dedicatedThreshold, setDedicatedThreshold] = useState<number>(7);
   const [showAddWave, setShowAddWave] = useState<boolean>(false);
   const [newWaveForm, setNewWaveForm] = useState<{ departure_time: string; direction: ShuttleDirection; title: string }>({
     departure_time: '21:00',
     direction: 'OUTBOUND',
-    title: 'Night Overtime Shift (21:00)',
+    title: 'Pulang OT Malam (21:00)',
   });
 
   // Editable runs mirror for manual PIC overrides
@@ -216,10 +216,37 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
         body: JSON.stringify({ dedicated_threshold: dedicatedThreshold }),
       });
       setRunsDirty(false);
-      notify('success', `${t('Auto-drafted optimal schedule')}: ${res.summaryCount ?? res.runs?.length ?? 0} ${t('bus runs')}.`);
+      if (res.otBlocked) {
+        notify('info', res.message || 'Bus 19:00 menunggu jadwal OT atau > 7 pemesan per satu titik tujuan.');
+      } else {
+        notify('success', `${t('Auto-drafted optimal schedule')}: ${res.summaryCount ?? res.runs?.length ?? 0} ${t('bus runs')}.`);
+      }
       await loadAdminShuttleData(true);
     } catch (err: any) {
       notify('danger', err?.message || 'Auto-draft failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleOtStatus = async () => {
+    if (!activeWave) return;
+    setBusy(true);
+    try {
+      const nextActive = !Boolean(activeWave.is_ot_active);
+      await apiRequest(`/api/shuttle/waves/${activeWave.id}/ot-status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ is_ot_active: nextActive }),
+      });
+      notify(
+        'success',
+        nextActive
+          ? `Jadwal OT (${activeWave.departure_time} WIB) diaktifkan. Silakan klik Auto-Draft.`
+          : `Jadwal OT (${activeWave.departure_time} WIB) dinonaktifkan (hanya aktif jika > 7 orang per titik).`
+      );
+      await loadAdminShuttleData(true);
+    } catch (err: any) {
+      notify('danger', err?.message || 'Gagal mengubah status Jadwal OT.');
     } finally {
       setBusy(false);
     }
@@ -693,7 +720,8 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
                     onClick={() => setSelectedWaveId(Number(w.id))}
                   >
                     <span>
-                      {w.departure_time} WIB ({w.direction === 'INBOUND' ? 'IN' : 'OUT'}) • {w.total_passengers || 0} Pax
+                      {w.departure_time} ({w.direction === 'INBOUND' ? t('Berangkat') : t('Pulang')}) • {w.total_passengers || 0} Pax
+                      {w.is_ot_conditional ? (w.ot_eligible ? ' [OT]' : ' [OT?]') : ''}
                     </span>
                   </button>
                 ))}
@@ -732,8 +760,8 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
                   value={newWaveForm.direction}
                   onChange={(e) => setNewWaveForm((p) => ({ ...p, direction: e.target.value as ShuttleDirection }))}
                 >
-                  <option value="OUTBOUND">OUTBOUND (SEIN-P -&gt; Pulang)</option>
-                  <option value="INBOUND">INBOUND (Berangkat -&gt; SEIN-P)</option>
+                  <option value="OUTBOUND">{t('Pulang')} (OUTBOUND)</option>
+                  <option value="INBOUND">{t('Berangkat')} (INBOUND)</option>
                 </select>
                 <input
                   type="text"
@@ -753,14 +781,26 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
               <>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', paddingTop: '6px', borderTop: '1px solid var(--color-divider)' }}>
                   <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                    {activeWave.shift_label && <StatusBadge label={activeWave.shift_label} tone="neutral" />}
                     <StatusBadge label={`${activeWave.total_orders || 0} Orders`} tone="blue" />
                     <StatusBadge label={`${activeWave.total_passengers || 0} Seats`} tone="blue" />
                     <StatusBadge label={`${editableRuns.length} Buses`} tone="amber" />
                     <StatusBadge label={activeWave.status} tone={activeWave.status === 'PUBLISHED' ? 'blue' : 'neutral'} />
                   </div>
                   <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
+                    {activeWave.is_ot_conditional && (
+                      <button
+                        id="shuttle-toggle-ot-btn"
+                        type="button"
+                        className={`gf-btn gf-btn-sm pressable ${activeWave.is_ot_active ? 'gf-btn-primary' : 'gf-btn-secondary'}`}
+                        disabled={busy}
+                        onClick={handleToggleOtStatus}
+                      >
+                        {activeWave.is_ot_active ? t('Jadwal OT: AKTIF') : t('Aktifkan Jadwal OT (19:00)')}
+                      </button>
+                    )}
                     <label className="type-caption" style={{ fontWeight: 700 }}>
-                      {t('Merge Threshold')}:
+                      {t('Batas Gabung (< Org)')}:
                       <input
                         type="number"
                         min={2}
@@ -768,7 +808,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
                         className="gf-input"
                         style={{ width: '62px', height: '30px', padding: '2px 6px', marginLeft: '5px', display: 'inline-block' }}
                         value={dedicatedThreshold}
-                        onChange={(e) => setDedicatedThreshold(Math.max(2, Number(e.target.value || 15)))}
+                        onChange={(e) => setDedicatedThreshold(Math.max(2, Number(e.target.value || 7)))}
                       />
                     </label>
                     <button
@@ -791,6 +831,25 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
                     </button>
                   </div>
                 </div>
+
+                {/* Shift & Consolidation / OT Rule Banner */}
+                {(activeWave.ot_status_note || activeWave.rule_note) && (
+                  <div
+                    style={{
+                      fontSize: '12px',
+                      padding: '8px 10px',
+                      borderRadius: '8px',
+                      background: activeWave.is_ot_conditional && !activeWave.ot_eligible ? '#fef3c7' : '#ebf5ff',
+                      color: activeWave.is_ot_conditional && !activeWave.ot_eligible ? '#92400e' : '#005bb5',
+                      border: `1px solid ${activeWave.is_ot_conditional && !activeWave.ot_eligible ? '#fcd34d' : '#bfdbfe'}`,
+                      fontWeight: 600,
+                    }}
+                  >
+                    <strong>{activeWave.title}</strong>
+                    {activeWave.ot_status_note ? ` — ${activeWave.ot_status_note}` : ''}
+                    {activeWave.rule_note && activeWave.rule_note !== activeWave.ot_status_note ? ` • ${activeWave.rule_note}` : ''}
+                  </div>
+                )}
 
                 {/* Live Stop Demand Chips */}
                 {activeWave.stop_demand?.length > 0 && (

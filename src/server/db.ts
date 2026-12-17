@@ -1277,6 +1277,8 @@ function initializeSchema(db: AppDatabase) {
         departure_time TEXT NOT NULL,
         direction TEXT NOT NULL DEFAULT 'OUTBOUND' CHECK (direction IN ('INBOUND', 'OUTBOUND')),
         title TEXT NOT NULL,
+        shift_code TEXT NOT NULL DEFAULT 'SHIFT_1',
+        is_ot_active INTEGER NOT NULL DEFAULT 0,
         status TEXT NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'DRAFTED', 'PUBLISHED', 'COMPLETED')),
         notes TEXT,
         published_at TEXT,
@@ -1343,6 +1345,12 @@ function initializeSchema(db: AppDatabase) {
       CREATE INDEX IF NOT EXISTS idx_shuttle_runs_wave ON shuttle_schedule_runs (wave_id, status, bus_id);
       CREATE INDEX IF NOT EXISTS idx_shuttle_gps_bus_id ON shuttle_bus_location_reports (shuttle_bus_id, id DESC);
     `);
+  } catch {}
+  try {
+    db.exec("ALTER TABLE shuttle_waves ADD COLUMN shift_code TEXT NOT NULL DEFAULT 'SHIFT_1';");
+  } catch {}
+  try {
+    db.exec('ALTER TABLE shuttle_waves ADD COLUMN is_ot_active INTEGER NOT NULL DEFAULT 0;');
   } catch {}
 }
 
