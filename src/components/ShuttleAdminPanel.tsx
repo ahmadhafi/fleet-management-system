@@ -198,10 +198,10 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
       });
       setShowAddWave(false);
       if (res.wave?.id) setSelectedWaveId(Number(res.wave.id));
-      notify('success', `Wave ${newWaveForm.departure_time} WIB ready.`);
+      notify('success', t(`Wave ${newWaveForm.departure_time} WIB ready.`));
       await loadAdminShuttleData(true);
     } catch (err: any) {
-      notify('danger', err?.message || 'Failed to add departure wave.');
+      notify('danger', t(err?.message || 'Failed to add departure wave.'));
     } finally {
       setBusy(false);
     }
@@ -217,13 +217,13 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
       });
       setRunsDirty(false);
       if (res.otBlocked) {
-        notify('info', res.message || 'Bus 19:00 menunggu jadwal OT atau > 7 pemesan per satu titik tujuan.');
+        notify('info', t(res.message || '19:00 bus is waiting for OT schedule or > 7 passengers per single destination stop.'));
       } else {
         notify('success', `${t('Auto-drafted optimal schedule')}: ${res.summaryCount ?? res.runs?.length ?? 0} ${t('bus runs')}.`);
       }
       await loadAdminShuttleData(true);
     } catch (err: any) {
-      notify('danger', err?.message || 'Auto-draft failed.');
+      notify('danger', t(err?.message || 'Auto-draft failed.'));
     } finally {
       setBusy(false);
     }
@@ -241,12 +241,12 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
       notify(
         'success',
         nextActive
-          ? `Jadwal OT (${activeWave.departure_time} WIB) diaktifkan. Silakan klik Auto-Draft.`
-          : `Jadwal OT (${activeWave.departure_time} WIB) dinonaktifkan (hanya aktif jika > 7 orang per titik).`
+          ? t(`OT Schedule (${activeWave.departure_time} WIB) enabled. Click Auto-Draft Schedule.`)
+          : t(`OT Schedule (${activeWave.departure_time} WIB) disabled (active only if > 7 pax per stop).`)
       );
       await loadAdminShuttleData(true);
     } catch (err: any) {
-      notify('danger', err?.message || 'Gagal mengubah status Jadwal OT.');
+      notify('danger', t(err?.message || 'Failed to toggle OT schedule status.'));
     } finally {
       setBusy(false);
     }
@@ -720,7 +720,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
                     onClick={() => setSelectedWaveId(Number(w.id))}
                   >
                     <span>
-                      {w.departure_time} ({w.direction === 'INBOUND' ? t('Berangkat') : t('Pulang')}) • {w.total_passengers || 0} Pax
+                      {w.departure_time} ({w.direction === 'INBOUND' ? t('To Work') : t('Go Home')}) • {t(`${w.total_passengers || 0} pax`)}
                       {w.is_ot_conditional ? (w.ot_eligible ? ' [OT]' : ' [OT?]') : ''}
                     </span>
                   </button>
@@ -760,13 +760,13 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
                   value={newWaveForm.direction}
                   onChange={(e) => setNewWaveForm((p) => ({ ...p, direction: e.target.value as ShuttleDirection }))}
                 >
-                  <option value="OUTBOUND">{t('Pulang')} (OUTBOUND)</option>
-                  <option value="INBOUND">{t('Berangkat')} (INBOUND)</option>
+                  <option value="OUTBOUND">{t('Go Home')}</option>
+                  <option value="INBOUND">{t('To Work')}</option>
                 </select>
                 <input
                   type="text"
                   className="gf-input"
-                  placeholder="Wave Title"
+                  placeholder={t('Wave Title')}
                   value={newWaveForm.title}
                   onChange={(e) => setNewWaveForm((p) => ({ ...p, title: e.target.value }))}
                   required
@@ -781,11 +781,11 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
               <>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', paddingTop: '6px', borderTop: '1px solid var(--color-divider)' }}>
                   <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-                    {activeWave.shift_label && <StatusBadge label={activeWave.shift_label} tone="neutral" />}
-                    <StatusBadge label={`${activeWave.total_orders || 0} Orders`} tone="blue" />
-                    <StatusBadge label={`${activeWave.total_passengers || 0} Seats`} tone="blue" />
-                    <StatusBadge label={`${editableRuns.length} Buses`} tone="amber" />
-                    <StatusBadge label={activeWave.status} tone={activeWave.status === 'PUBLISHED' ? 'blue' : 'neutral'} />
+                    {activeWave.shift_label && <StatusBadge label={t(activeWave.shift_label)} tone="neutral" />}
+                    <StatusBadge label={t(`${activeWave.total_orders || 0} Orders`)} tone="blue" />
+                    <StatusBadge label={t(`${activeWave.total_passengers || 0} Seats`)} tone="blue" />
+                    <StatusBadge label={t(`${editableRuns.length} Buses`)} tone="amber" />
+                    <StatusBadge label={t(activeWave.status)} tone={activeWave.status === 'PUBLISHED' ? 'blue' : 'neutral'} />
                   </div>
                   <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
                     {activeWave.is_ot_conditional && (
@@ -845,9 +845,9 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
                       fontWeight: 600,
                     }}
                   >
-                    <strong>{activeWave.title}</strong>
-                    {activeWave.ot_status_note ? ` — ${activeWave.ot_status_note}` : ''}
-                    {activeWave.rule_note && activeWave.rule_note !== activeWave.ot_status_note ? ` • ${activeWave.rule_note}` : ''}
+                    <strong>{t(activeWave.title)}</strong>
+                    {activeWave.ot_status_note ? ` — ${t(activeWave.ot_status_note)}` : ''}
+                    {activeWave.rule_note && activeWave.rule_note !== activeWave.ot_status_note ? ` • ${t(activeWave.rule_note)}` : ''}
                   </div>
                 )}
 
@@ -1163,7 +1163,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
                   >
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                       <span style={{ fontWeight: 900, fontSize: '14px', color: '#0072de' }}>{b.bus_code}</span>
-                      <StatusBadge label={Number(b.is_online) === 1 ? 'ONLINE GPS' : 'OFFLINE'} tone={Number(b.is_online) === 1 ? 'blue' : 'neutral'} />
+                      <StatusBadge label={Number(b.is_online) === 1 ? t('ONLINE GPS') : t('Offline')} tone={Number(b.is_online) === 1 ? 'blue' : 'neutral'} />
                     </div>
                     <div style={{ fontSize: '12px', fontWeight: 700 }}>{b.active_route_label || b.default_route_label}</div>
                     <div className="type-caption">
@@ -1292,7 +1292,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
                           })
                         }
                       >
-                        <option value="">Unassigned</option>
+                        <option value="">{t('Unassigned')}</option>
                         {buses.map((b) => (
                           <option key={b.id} value={b.id}>
                             {b.bus_code}
@@ -1534,7 +1534,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
               >
                 <div>
                   <div style={{ fontWeight: 800, fontSize: '13px' }}>
-                    {s.name} <span style={{ color: '#0072de' }}>[{s.road_type}]</span>
+                    {s.name} <span style={{ color: '#0072de' }}>[{t(s.road_type)}]</span>
                   </div>
                   <div className="type-caption">
                     {s.corridor_name} • {s.road_name} • ~{s.est_minutes_from_hub}m

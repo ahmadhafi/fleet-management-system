@@ -422,7 +422,7 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
                         <Users size={12} style={{ verticalAlign: 'middle' }} /> {run.passenger_count || 0}/{run.seat_capacity || 45} {t('Passengers')} • {run.distance_km || 0} km
                       </div>
                     </div>
-                    <StatusBadge label={run.trip_status} tone={isRunning ? 'blue' : isDone ? 'neutral' : 'amber'} />
+                    <StatusBadge label={t(run.trip_status)} tone={isRunning ? 'blue' : isDone ? 'neutral' : 'amber'} />
                   </div>
 
                   {/* Run controls */}

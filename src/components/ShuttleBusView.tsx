@@ -731,9 +731,10 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                   className="gf-btn gf-btn-secondary gf-btn-sm pressable"
                   disabled={checkingRoute}
                   onClick={() => {
+                    const myLocLabel = t('My Location');
                     setCheckStopId('');
-                    setCheckQuery('Lokasi Saya');
-                    runCheckDestination('', 'Lokasi Saya', { lat: myCoords.lat, lon: myCoords.lon });
+                    setCheckQuery(myLocLabel);
+                    runCheckDestination('', myLocLabel, { lat: myCoords.lat, lon: myCoords.lon });
                   }}
                 >
                   <LocateFixed size={14} /> {t('Lokasi Saya')}
@@ -760,7 +761,7 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                   <optgroup key={g.code} label={g.name}>
                     {g.stops.map((s) => (
                       <option key={s.id} value={s.id}>
-                        {s.name} — {s.road_name} ({s.road_type === 'TOLL_EXIT' ? 'Toll Exit' : 'Jalan Utama'})
+                        {s.name} — {s.road_name} ({s.road_type === 'TOLL_EXIT' ? t('Toll Exit') : t('Main Road')})
                       </option>
                     ))}
                   </optgroup>
@@ -853,7 +854,7 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                     <div style={{ fontSize: '11.5px', color: '#475569' }}>
                       {checkResult.recommendedBus.stop.road_name} •{' '}
                       {checkResult.recommendedBus.distanceKm > 0
-                        ? `~${checkResult.recommendedBus.distanceKm} km dari tujuan Anda`
+                        ? t(`~${checkResult.recommendedBus.distanceKm} km from your destination`)
                         : t('Tepat di titik jalan utama')}{' '}
                       • ~{checkResult.recommendedBus.estimatedMinutes} {t('min from SEIN-P')}
                     </div>
@@ -909,7 +910,7 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                             </span>
                             <span style={{ fontWeight: 700, fontSize: '12.5px' }}>{run.route_label}</span>
                           </div>
-                          <StatusBadge label={`${run.passenger_count || 0}/${run.seat_capacity || 45} Pax`} tone="blue" />
+                          <StatusBadge label={t(`${run.passenger_count || 0}/${run.seat_capacity || 45} Pax`)} tone="blue" />
                         </div>
                       ))}
                     </div>
@@ -943,7 +944,7 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                               <span style={{ color: '#0072de' }}>{alt.busCode}</span> • {alt.routeLabel}
                             </div>
                             <div style={{ fontSize: '11.5px', color: '#475569' }}>
-                              {alt.stop.name} ({alt.distanceKm > 0 ? `~${alt.distanceKm} km` : 'Titik Langsung'})
+                              {alt.stop.name} ({alt.distanceKm > 0 ? `~${alt.distanceKm} km` : t('Direct Stop')})
                             </div>
                           </div>
                           <button
@@ -1093,27 +1094,27 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                       <span style={{ fontWeight: 800, fontSize: '14.5px', color: '#0072de' }}>{w.departure_time} WIB</span>
                       {isOtCond ? (
                         <StatusBadge
-                          label={otReady ? 'OT Aktif' : 'OT / >7 Org'}
+                          label={otReady ? t('OT Active') : t('OT / >7 Pax')}
                           tone={otReady ? 'blue' : 'amber'}
                         />
                       ) : (
                         <StatusBadge
-                          label={w.status}
+                          label={t(w.status)}
                           tone={w.status === 'PUBLISHED' ? 'blue' : w.status === 'DRAFTED' ? 'amber' : 'neutral'}
                         />
                       )}
                     </div>
                     {w.shift_label && (
                       <div style={{ fontSize: '11px', fontWeight: 800, color: '#0f172a' }}>
-                        {w.shift_label}
+                        {t(w.shift_label)}
                       </div>
                     )}
                     <div className="type-caption" style={{ fontWeight: 600, lineHeight: 1.3 }}>
-                      {w.title}
+                      {t(w.title)}
                     </div>
                     {(w.ot_status_note || w.rule_note) && (
                       <div style={{ fontSize: '10.5px', color: isOtCond && !otReady ? '#92400e' : '#475569', lineHeight: 1.3 }}>
-                        {w.ot_status_note || w.rule_note}
+                        {t(w.ot_status_note || w.rule_note)}
                       </div>
                     )}
                     {myWaveOrder && (
@@ -1148,7 +1149,7 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                   <optgroup key={g.code} label={g.name}>
                     {g.stops.map((s) => (
                       <option key={s.id} value={s.id}>
-                        {s.name} — {s.road_name} [{s.road_type === 'TOLL_EXIT' ? 'Toll Exit' : 'Jalan Utama'}]
+                        {s.name} — {s.road_name} [{s.road_type === 'TOLL_EXIT' ? t('Toll Exit') : t('Main Road')}]
                       </option>
                     ))}
                   </optgroup>
@@ -1178,7 +1179,7 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                   <optgroup key={g.code} label={g.name}>
                     {g.stops.map((s) => (
                       <option key={s.id} value={s.id}>
-                        {s.name} — {s.road_name} [{s.road_type === 'TOLL_EXIT' ? 'Toll Exit' : 'Jalan Utama'}]
+                        {s.name} — {s.road_name} [{s.road_type === 'TOLL_EXIT' ? t('Toll Exit') : t('Main Road')}]
                       </option>
                     ))}
                   </optgroup>
@@ -1256,7 +1257,7 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
           </div>
         </form>
       ) : (
-        /* Tab 3: Digital Ticket & JADWAL KEBERANGKATAN BUS Board */
+        /* Tab 3: Digital Ticket & BUS DEPARTURE SCHEDULE Board */
         <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
           <div className="gf-card-flat" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -1292,15 +1293,15 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                             {order.assigned_bus_code || t('Awaiting Draft')}
                           </span>
                           <span style={{ fontWeight: 800, fontSize: '13.5px' }}>
-                            {wave.departure_time} WIB • {wave.direction === 'INBOUND' ? t('Berangkat') : t('Pulang')}
+                            {wave.departure_time} WIB • {wave.direction === 'INBOUND' ? t('To Work') : t('Go Home')}
                           </span>
                         </div>
-                        <StatusBadge label={order.status} tone={order.status === 'CANCELLED' ? 'red' : 'blue'} />
+                        <StatusBadge label={t(order.status)} tone={order.status === 'CANCELLED' ? 'red' : 'blue'} />
                       </div>
 
                       {order.assigned_route_label && (
                         <div style={{ fontSize: '12.5px', fontWeight: 800, color: '#005bb5' }}>
-                          {t('RUTE BUS')}: {order.assigned_route_label}
+                          {t('BUS ROUTE')}: {order.assigned_route_label}
                         </div>
                       )}
 
@@ -1333,13 +1334,13 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
             )}
           </div>
 
-          {/* JADWAL KEBERANGKATAN BUS Board */}
+          {/* BUS DEPARTURE SCHEDULE Board */}
           <div className="gf-card-flat" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
               <div>
-                <h2 className="type-title" style={{ fontSize: '15px', margin: 0 }}>JADWAL KEBERANGKATAN BUS</h2>
+                <h2 className="type-title" style={{ fontSize: '15px', margin: 0 }}>{t('BUS DEPARTURE SCHEDULE')}</h2>
                 <p className="type-caption" style={{ margin: '2px 0 0' }}>
-                  {boardWave ? `${boardWave.departure_time} WIB • ${boardWave.title}` : serviceDate}
+                  {boardWave ? `${boardWave.departure_time} WIB • ${t(boardWave.title)}` : serviceDate}
                 </p>
               </div>
               {boardWave && (
@@ -1362,7 +1363,7 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                   className={`gf-chip pressable ${boardWave?.id === w.id ? 'is-active' : ''}`}
                   onClick={() => setBoardWaveId(Number(w.id))}
                 >
-                  <Clock size={12} /> {w.departure_time} ({w.direction === 'INBOUND' ? t('Berangkat') : t('Pulang')}) • {w.runs?.length || 0} Bus
+                  <Clock size={12} /> {w.departure_time} ({w.direction === 'INBOUND' ? t('To Work') : t('Go Home')}) • {t(`${w.runs?.length || 0} Buses`)}
                 </button>
               ))}
             </div>
@@ -1380,7 +1381,7 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                 }}
               >
                 <div style={{ textAlign: 'center', fontWeight: 900, fontSize: '14px', letterSpacing: '0.03em' }}>
-                  JADWAL KEBERANGKATAN BUS
+                  {t('BUS DEPARTURE SCHEDULE')}
                 </div>
                 <div style={{ textAlign: 'center', fontWeight: 700, fontSize: '12px', color: '#dbeafe', marginBottom: '10px' }}>
                   {boardWave.service_date}, {boardWave.departure_time} WIB
@@ -1389,9 +1390,9 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                   <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
                     <thead>
                       <tr style={{ background: 'rgba(0, 114, 222, 0.5)' }}>
-                        <th style={{ border: '1px solid rgba(255,255,255,0.65)', padding: '7px 8px', textAlign: 'center', color: '#ffffff' }}>NO BUS</th>
-                        <th style={{ border: '1px solid rgba(255,255,255,0.65)', padding: '7px 8px', textAlign: 'center', color: '#ffffff' }}>RUTE BUS</th>
-                        <th style={{ border: '1px solid rgba(255,255,255,0.65)', padding: '7px 8px', textAlign: 'center', color: '#ffffff' }}>STATUS</th>
+                        <th style={{ border: '1px solid rgba(255,255,255,0.65)', padding: '7px 8px', textAlign: 'center', color: '#ffffff' }}>{t('BUS NO.')}</th>
+                        <th style={{ border: '1px solid rgba(255,255,255,0.65)', padding: '7px 8px', textAlign: 'center', color: '#ffffff' }}>{t('BUS ROUTE')}</th>
+                        <th style={{ border: '1px solid rgba(255,255,255,0.65)', padding: '7px 8px', textAlign: 'center', color: '#ffffff' }}>{t('STATUS')}</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -1403,12 +1404,12 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                           <td style={{ border: '1px solid rgba(255,255,255,0.45)', padding: '7px 8px', fontWeight: 800 }}>
                             {String(r.route_label || '').toUpperCase()}
                             <div style={{ fontSize: '10.5px', fontWeight: 600, color: '#cbd5e1', marginTop: '2px' }}>
-                              <Users size={11} style={{ verticalAlign: 'middle' }} /> {r.passenger_count || 0}/{r.seat_capacity || 45} Pax
+                              <Users size={11} style={{ verticalAlign: 'middle' }} /> {t(`${r.passenger_count || 0}/${r.seat_capacity || 45} Pax`)}
                               {r.driver_name ? ` • ${r.driver_name}` : ''}
                             </div>
                           </td>
                           <td style={{ border: '1px solid rgba(255,255,255,0.45)', padding: '7px 8px', textAlign: 'center', fontWeight: 700, fontSize: '11px' }}>
-                            {r.trip_status || r.status}
+                            {t(r.trip_status || r.status)}
                           </td>
                         </tr>
                       ))}

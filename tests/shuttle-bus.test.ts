@@ -558,4 +558,54 @@ describe('SEIN-P Shuttle Bus System & Separate Bus Driver GPS Tracking', () => {
     expect((db.prepare('SELECT COUNT(*) as c FROM shuttle_stops').get() as { c: number }).c).toBeGreaterThanOrEqual(26);
     expect((db.prepare('SELECT COUNT(*) as c FROM shuttle_buses').get() as { c: number }).c).toBe(14);
   });
+
+  it('enforces 100% pure language translation (EN <-> ID <-> KO) with zero mixed-language leakage across all Shuttle Bus & Shift 1/2 strings', async () => {
+    const { t } = await import('../src/utils/i18n.ts');
+    const { DEFAULT_SHUTTLE_WAVES } = await import('../src/utils/shuttleCatalog.ts');
+
+    // Direction labels & key UI strings must be pure English in EN, pure Indonesian in ID, pure Korean in KO
+    expect(t('Berangkat', 'en')).toBe('To Work');
+    expect(t('Pulang', 'en')).toBe('Go Home');
+    expect(t('To Work', 'id')).toBe('Berangkat');
+    expect(t('Go Home', 'id')).toBe('Pulang');
+    expect(t('To Work', 'ko')).toBe('출근');
+    expect(t('Go Home', 'ko')).toBe('퇴근');
+
+    expect(t('1 Kursi / Akun', 'en')).toBe('1 Seat / Account');
+    expect(t('1 Seat / Account', 'id')).toBe('1 Kursi / Akun');
+    expect(t('Cek Jurusan', 'en')).toBe('Check Route');
+    expect(t('Pesan 1 Kursi Bus Ini', 'en')).toBe('Book 1 Seat on This Bus');
+    expect(t('Aktifkan Jadwal OT (19:00)', 'en')).toBe('Enable OT Schedule (19:00)');
+    expect(t('Batas Gabung (< Org)', 'en')).toBe('Merge Threshold (< Pax)');
+    expect(t('JADWAL KEBERANGKATAN BUS', 'en')).toBe('BUS DEPARTURE SCHEDULE');
+    expect(t('BUS DEPARTURE SCHEDULE', 'id')).toBe('JADWAL KEBERANGKATAN BUS');
+    expect(t('Auto-Draft Schedule', 'id')).toBe('Susun Jadwal Otomatis');
+    expect(t('Parkir Liar (No Receipt)', 'en')).toBe('Unofficial Parking (No Receipt)');
+    expect(t('Unofficial Parking (No Receipt)', 'id')).toBe('Parkir Liar (Tanpa Struk)');
+
+    // Every Shift 1 & Shift 2 default wave title and ruleNote must translate cleanly to English without Indonesian words
+    const indonesianLeakRe = /\b(berangkat|pulang|kepulangan|tiba|maks|ujung|jaminan|jam|sebelum|pesanan|pemesan|digabung|satu arah|org|lembur|titik tujuan|aktif jika)\b/i;
+    for (const w of DEFAULT_SHUTTLE_WAVES) {
+      const enTitle = t(w.title, 'en');
+      const enRule = t(w.ruleNote, 'en');
+      expect(indonesianLeakRe.test(enTitle)).toBe(false);
+      expect(indonesianLeakRe.test(enRule)).toBe(false);
+      // Reverse back to Indonesian cleanly
+      expect(t(enTitle, 'id')).toBe(w.title);
+      expect(t(enRule, 'id')).toBe(w.ruleNote);
+    }
+
+    // Dynamic server OT & distance messages translate bidirectionally
+    const otWaitId = 'Menunggu jadwal OT atau > 7 pemesan per satu titik (maks saat ini: 3 org)';
+    const otWaitEn = t(otWaitId, 'en');
+    expect(otWaitEn).toBe('Waiting for OT schedule or > 7 passengers per stop (current max: 3 pax)');
+    expect(t(otWaitEn, 'id')).toBe(otWaitId);
+
+    const otAutoId = 'Aktif Otomatis (9 org > 7 pada satu titik)';
+    expect(t(otAutoId, 'en')).toBe('Auto-Active (9 pax > 7 at a single stop)');
+    expect(t('~2.4 km from your destination', 'id')).toBe('~2.4 km dari tujuan Anda');
+    expect(t('~2.4 km dari tujuan Anda', 'en')).toBe('~2.4 km from your destination');
+    expect(t('3 Orders', 'id')).toBe('3 Pesanan');
+    expect(t('5 Seats', 'id')).toBe('5 Kursi');
+  });
 });

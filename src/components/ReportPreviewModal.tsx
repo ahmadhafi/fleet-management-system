@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Printer, FileDown, X } from 'lucide-react';
 import { getStoredToken } from '../api';
+import { useAppLanguage } from '../utils/i18n';
 
 /**
  * Unified in-app report preview (Executive Report, Parking & Toll A4 Struk, etc.).
@@ -75,6 +76,7 @@ export async function saveBlobAsFile(blob: Blob, filename: string, mime?: string
 }
 
 export const ReportPreviewHost: React.FC = () => {
+  const { t } = useAppLanguage();
   const [req, setReq] = useState<ReportPreviewRequest | null>(null);
   const [notice, setNotice] = useState<string>('');
   const [downloading, setDownloading] = useState(false);
@@ -84,7 +86,7 @@ export const ReportPreviewHost: React.FC = () => {
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   const preparedHtml = req ? prepareReportHtmlForPreview(req.html) : '';
-  const title = req?.title || 'GalaxyFleet Report';
+  const title = req?.title ? t(req.title) : 'GalaxyFleet Report';
 
   const close = useCallback(() => {
     setReq(null);
@@ -104,7 +106,7 @@ export const ReportPreviewHost: React.FC = () => {
       }
     }
     if (nb && typeof nb.printHtml !== 'function') {
-      setNotice('Versi aplikasi Android ini belum mendukung cetak langsung. Gunakan "Download PDF" atau perbarui aplikasi ke versi terbaru.');
+      setNotice(t('This Android app version does not support direct printing yet. Use "Download PDF" or update to the latest version.'));
     }
     try {
       const w = iframeRef.current?.contentWindow;
@@ -119,9 +121,9 @@ export const ReportPreviewHost: React.FC = () => {
     try {
       window.print();
     } catch {
-      setNotice('Dialog cetak tidak tersedia di perangkat ini. Gunakan "Download PDF".');
+      setNotice(t('Print dialog is unavailable on this device. Please use "Download PDF".'));
     }
-  }, [preparedHtml, title]);
+  }, [preparedHtml, title, t]);
 
   const download = useCallback(async () => {
     if (!req?.pdfUrl) return;
@@ -134,13 +136,13 @@ export const ReportPreviewHost: React.FC = () => {
       const blob = await resp.blob();
       const filename = req.pdfFilename || 'GalaxyFleet_Report.pdf';
       const mode = await saveBlobAsFile(blob, filename, 'application/pdf');
-      if (mode === 'native') setNotice(`PDF tersimpan di folder Download: ${filename}`);
+      if (mode === 'native') setNotice(t(`PDF tersimpan di folder Download: ${filename}`));
     } catch {
-      setNotice('Gagal mengunduh PDF. Periksa koneksi lalu coba lagi.');
+      setNotice(t('Failed to download PDF. Please check your connection and try again.'));
     } finally {
       setDownloading(false);
     }
-  }, [req]);
+  }, [req, t]);
 
   // Open requests from anywhere in the app.
   useEffect(() => {

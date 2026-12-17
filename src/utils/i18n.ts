@@ -129,7 +129,7 @@ export const TRANSLATION_ITEMS: TranslationItem[] = [
   { en: 'Point-to-point', id: 'Point-to-point', ko: '편도 운행' },
   { en: 'Drop & pick up later', id: 'Drop & jemput nanti', ko: '하차 후 추후 픽업' },
   { en: 'Full business day', id: 'Seharian kerja', ko: '업무 시간 전일 대절' },
-  { en: 'Full Day (Seharian)', id: 'Full Day (Seharian)', ko: '종일 대절' },
+  { en: 'Full Day', id: 'Full Day (Seharian)', ko: '종일 대절' },
   { en: 'In 2h (Standard)', id: '2 Jam Lagi (Standar)', ko: '2시간 후 (기본)' },
   { en: 'In 4h', id: '4 Jam Lagi', ko: '4시간 후' },
   { en: 'Today Full Day', id: 'Hari Ini Seharian', ko: '오늘 종일 대절' },
@@ -191,7 +191,7 @@ export const TRANSLATION_ITEMS: TranslationItem[] = [
   { en: 'Group & Driver', id: 'Grup & Driver', ko: '그룹 및 기사' },
   { en: 'Department & Driver', id: 'Departemen & Pengemudi', ko: '부서 및 기사' },
   { en: '* Mandatory', id: '* Wajib', ko: '* 필수' },
-  { en: '* Wajib diisi', id: '* Wajib diisi', ko: '* 필수' },
+  { en: '* Required', id: '* Wajib diisi', ko: '* 필수' },
   { en: '✓ Filled', id: '✓ Terisi', ko: '✓ 입력됨' },
   { en: 'Done', id: 'Selesai', ko: '완료' },
   { en: 'Confirm', id: 'Konfirmasi', ko: '확인' },
@@ -1323,7 +1323,7 @@ export const TRANSLATION_ITEMS: TranslationItem[] = [
   { en: 'Charge EV hidden for non-EV', id: 'Charge EV hanya untuk mobil listrik', ko: 'EV 충전은 전기차 전용' },
   { en: 'Parking Receipt Type (Indonesia)', id: 'Jenis Parkir (Sesuai Kondisi Indonesia)', ko: '주차 유형 (인도네시아 기준)' },
   { en: 'Official Parking (Scan)', id: 'Struk Parkir Resmi (Scan)', ko: '공식 주차 영수증 (스캔)' },
-  { en: 'Parkir Liar (No Receipt)', id: 'Parkir Liar (Tanpa Struk)', ko: '비공식 주차 (영수증 없음)' },
+  { en: 'Unofficial Parking (No Receipt)', id: 'Parkir Liar (Tanpa Struk)', ko: '비공식 주차 (영수증 없음)' },
   { en: 'No paper receipt needed. Recorded as a verified digital voucher linked to this Trip Order so drivers never have to absorb unofficial parking costs out of pocket.', id: 'Tanpa perlu struk kertas. Tercatat sebagai voucher digital terverifikasi pada Trip Order ini agar driver tidak perlu menanggung biaya parkir liar sendiri.', ko: '종이 영수증이 필요 없습니다. 운전자가 비공식 주차비를 개인 부담하지 않도록 운행 주문에 연결된 디지털 전표로 기록됩니다.' },
   { en: 'Scan Receipt Photo / Document', id: 'Scan Foto Struk / Dokumen', ko: '영수증 사진 / 문서 스캔' },
   { en: 'Scan Format (B&W Crisp)', id: 'Format Scan (Hitam Putih Jelas)', ko: '스캔 형식 (선명한 흑백)' },
@@ -1350,12 +1350,12 @@ export const TRANSLATION_ITEMS: TranslationItem[] = [
   { en: 'All 6 Categories', id: 'Semua 6 Kategori', ko: '전체 6개 카테고리' },
   { en: 'All Funding Sources', id: 'Semua Sumber Dana', ko: '전체 지급 수단' },
   { en: 'All Statuses', id: 'Semua Status', ko: '전체 상태' },
-  { en: 'Ringkasan Pemakaian & Pengelompokan Struk', id: 'Ringkasan Pemakaian & Pengelompokan Struk', ko: '카테고리별 사용 요약 및 영수증 분류' },
-  { en: 'transaksi tercatat', id: 'transaksi tercatat', ko: '건 기록됨' },
-  { en: 'Transaksi', id: 'Transaksi', ko: '거래 수' },
-  { en: 'Total Pemakaian', id: 'Total Pemakaian', ko: '총 사용 금액' },
-  { en: 'struk', id: 'struk', ko: '영수증' },
-  { en: 'transaksi', id: 'transaksi', ko: '건' },
+  { en: 'Usage Summary & Receipt Grouping', id: 'Ringkasan Pemakaian & Pengelompokan Struk', ko: '카테고리별 사용 요약 및 영수증 분류' },
+  { en: 'recorded transactions', id: 'transaksi tercatat', ko: '건 기록됨' },
+  { en: 'Transactions', id: 'Transaksi', ko: '거래 수' },
+  { en: 'Total Usage', id: 'Total Pemakaian', ko: '총 사용 금액' },
+  { en: 'receipts', id: 'struk', ko: '영수증' },
+  { en: 'transactions', id: 'transaksi', ko: '건' },
   { en: 'No expense records match the selected filters.', id: 'Tidak ada data transaksi yang sesuai filter yang dipilih.', ko: '선택한 필터와 일치하는 비용 기록이 없습니다.' },
   { en: 'Digital Voucher', id: 'Voucher Digital', ko: '디지털 전표' },
   { en: 'Petty Cash verified & replenished!', id: 'Petty Cash terverifikasi & saldo dipulihkan!', ko: '소액현금 확인 및 보충 완료!' },
@@ -1422,8 +1422,10 @@ export const TRANSLATION_ITEMS: TranslationItem[] = [
   { en: 'Go Home commute started — route to your registered Home is live on your map.', id: 'Perjalanan Pulang dimulai — rute ke Rumah terdaftar tampil di peta.', ko: '퇴근 운행이 시작되었습니다 — 등록된 자택 경로가 지도에 표시됩니다.' },
   { en: 'Arrived at Samsung Factory (SEIN-P)', id: 'Tiba di Samsung Factory (SEIN-P)', ko: '삼성 공장(SEIN-P) 도착 완료' },
   { en: 'Arrived at Home & Offline', id: 'Tiba di Rumah & Offline', ko: '자택 도착 및 오프라인 전환' },
-  { en: 'Tol Berangkat (Home → SEIN-P)', id: 'Tol Berangkat (Home → SEIN-P)', ko: '출근 통행료 (자택 → SEIN-P)' },
-  { en: 'Tol Pulang (SEIN-P → Home)', id: 'Tol Pulang (SEIN-P → Home)', ko: '퇴근 통행료 (SEIN-P → 자택)' },
+  { en: 'Inbound Toll (Home → SEIN-P)', id: 'Tol Berangkat (Home → SEIN-P)', ko: '출근 통행료 (자택 → SEIN-P)' },
+  { en: 'Outbound Toll (SEIN-P → Home)', id: 'Tol Pulang (SEIN-P → Home)', ko: '퇴근 통행료 (SEIN-P → 자택)' },
+  { en: 'Inbound Toll', id: 'Tol Berangkat', ko: '출근 통행료' },
+  { en: 'Outbound Toll', id: 'Tol Pulang', ko: '퇴근 통행료' },
   { en: 'GPS Verified ✓', id: 'GPS Terverifikasi ✓', ko: 'GPS 검증됨 ✓' },
   { en: 'Outside Geofence (!)', id: 'Cek Radius GPS (!)', ko: 'GPS 반경 확인 (!)' },
   // Clean Concise UI Labels
@@ -1579,7 +1581,7 @@ export const TRANSLATION_ITEMS: TranslationItem[] = [
   { en: 'Assigned Fare (Rp)', id: 'Tarif Disetujui FM (Rp)', ko: 'FM 확정 요금 (Rp)' },
   { en: 'Submitted Fare', id: 'Nominal Diajukan', ko: '제출 금액' },
   { en: 'Fare Confirmed', id: 'Tarif Ditetapkan', ko: '요금 확정됨' },
-  { en: 'Parkir Liar (No Receipt)', id: 'Parkir Liar (Tanpa Struk)', ko: '비공식 주차 (영수증 없음)' },
+  { en: 'Unofficial Parking (No Receipt)', id: 'Parkir Liar (Tanpa Struk)', ko: '비공식 주차 (영수증 없음)' },
   { en: 'Official Parking', id: 'Parkir Resmi', ko: '공식 주차' },
   { en: 'Receipt photo is required for this category.', id: 'Foto struk wajib diunggah untuk kategori ini.', ko: '이 항목은 영수증 사진이 필수입니다.' },
   { en: 'Optional for Gas / EV / Maintenance', id: 'Opsional untuk BBM / EV / Servis', ko: '주유/충전/정비는 선택 사항' },
@@ -1598,7 +1600,7 @@ export const TRANSLATION_ITEMS: TranslationItem[] = [
   { en: 'Outlet / Place Name', id: 'Nama Toko / Lokasi Singgah', ko: '매장 / 정차 위치명' },
   { en: 'Storefront / Stop Photo (Optional)', id: 'Foto Lokasi / Toko (Opsional)', ko: '매장 / 정차 사진 (선택)' },
   { en: 'No Parking Cost', id: 'Tanpa Biaya Parkir', ko: '주차비 없음' },
-  { en: 'Parkir Liar / Parking', id: 'Ada Parkir Liar / Parkir', ko: '비공식/유료 주차 있음' },
+  { en: 'Unofficial Parking / Parking', id: 'Ada Parkir Liar / Parkir', ko: '비공식/유료 주차 있음' },
   { en: 'Confirm Stop', id: 'Konfirmasi Singgah', ko: '정차 확인' },
   { en: 'Passenger Confirmed', id: 'Dikonfirmasi Penumpang', ko: '탑승객 확인됨' },
   { en: 'GPS Only', id: 'GPS Saja', ko: 'GPS만 확인' },
@@ -1650,14 +1652,14 @@ export const TRANSLATION_ITEMS: TranslationItem[] = [
   { en: 'Emergency alert sent to Fleet Manager & Head of WS!', id: 'Peringatan darurat terkirim ke Fleet Manager & Head of WS!', ko: '차량 관리자 및 Head of WS에 긴급 알림이 전송되었습니다!' },
   { en: 'Thank you for your feedback!', id: 'Terima kasih atas penilaian Anda!', ko: '소중한 평가 감사합니다!' },
   { en: 'Daily pre-trip check saved!', id: 'Cek kendaraan harian tersimpan!', ko: '일일 운행 전 점검이 저장되었습니다!' },
-  { en: 'Free Ganjil-Genap (EV)', id: 'Bebas Ganjil-Genap (EV)', ko: '홀짝제 면제 (전기차 EV)' },
-  { en: 'Ganjil-Genap Exempt', id: 'Bebas Ganjil-Genap', ko: '홀짝제 면제' },
-  { en: 'Ganjil / Genap', id: 'Ganjil / Genap', ko: '홀수 / 짝수' },
-  { en: 'Ganjil (Odd)', id: 'Ganjil (Odd)', ko: '홀수 (Ganjil)' },
-  { en: 'Genap (Even)', id: 'Genap (Even)', ko: '짝수 (Genap)' },
+  { en: 'Odd-Even Exempt (EV)', id: 'Bebas Ganjil-Genap (EV)', ko: '홀짝제 면제 (전기차 EV)' },
+  { en: 'Odd-Even Exempt', id: 'Bebas Ganjil-Genap', ko: '홀짝제 면제' },
+  { en: 'Odd / Even', id: 'Ganjil / Genap', ko: '홀수 / 짝수' },
+  { en: 'Odd', id: 'Ganjil (Odd)', ko: '홀수 (Ganjil)' },
+  { en: 'Even', id: 'Genap (Even)', ko: '짝수 (Genap)' },
   { en: 'Auto from Plate', id: 'Otomatis dari Plat', ko: '번호판 자동 인식' },
-  { en: 'Ganjil Match', id: 'Sesuai Ganjil', ko: '홀수 일치' },
-  { en: 'Genap Match', id: 'Sesuai Genap', ko: '짝수 일치' },
+  { en: 'Odd Match', id: 'Sesuai Ganjil', ko: '홀수 일치' },
+  { en: 'Even Match', id: 'Sesuai Genap', ko: '짝수 일치' },
   { en: 'Download Android APK', id: 'Unduh Aplikasi Android (APK)', ko: 'Android APK 다운로드' },
   { en: 'Android APK (Background GPS & Loud Pop-Up)', id: 'Aplikasi Android APK (GPS Layar Mati & Alarm Pop-Up)', ko: 'Android APK (화면 꺼짐 GPS 및 대형 팝업 알림)' },
   { en: 'Keeps Driver GPS active even with screen off and rings loud pop-up alerts for all users.', id: 'Menjaga GPS Driver tetap menyala walau layar HP mati & membunyikan notifikasi pop-up nyaring.', ko: '화면이 꺼져도 기사 GPS를 유지하고 모든 사용자에게 강력한 팝업 알림을 울립니다.' },
@@ -1735,20 +1737,232 @@ export const TRANSLATION_ITEMS: TranslationItem[] = [
   { en: 'GPS Online', id: 'GPS Aktif', ko: 'GPS 온라인' },
   { en: 'GPS Standby', id: 'GPS Siaga', ko: 'GPS 대기' },
   { en: 'My Assigned Shuttle Runs', id: 'Jadwal Tugas Bus Saya', ko: '내 배정 셔틀 노선' },
-  { en: 'Berangkat', id: 'Berangkat', ko: '출근' },
-  { en: 'Pulang', id: 'Pulang', ko: '퇴근' },
-  { en: 'SEIN-P -> Pulang', id: 'Pulang', ko: '퇴근' },
-  { en: 'Berangkat -> SEIN-P', id: 'Berangkat', ko: '출근' },
-  { en: '1 Kursi / Akun', id: '1 Kursi / Akun', ko: '계정당 1석' },
-  { en: 'Cek Jurusan', id: 'Cek Jurusan', ko: '노선 추천' },
-  { en: 'Lokasi Saya', id: 'Lokasi Saya', ko: '내 위치' },
-  { en: 'Pesan 1 Kursi Bus Ini', id: 'Pesan 1 Kursi Bus Ini', ko: '이 버스 1석 예약' },
-  { en: 'Saran Bus untuk Anda Pesan', id: 'Saran Bus untuk Anda Pesan', ko: '추천 셔틀버스 노선' },
-  { en: 'Cari Bus dari Alamat', id: 'Cari Bus dari Alamat', ko: '주소로 버스 찾기' },
-  { en: 'Pilih Titik Ini', id: 'Pilih Titik Ini', ko: '이 정류장 선택' },
-  { en: 'Jadwal OT: AKTIF', id: 'Jadwal OT: AKTIF', ko: 'OT 일정: 활성' },
-  { en: 'Aktifkan Jadwal OT (19:00)', id: 'Aktifkan Jadwal OT (19:00)', ko: 'OT 일정 활성화 (19:00)' },
-  { en: 'Batas Gabung (< Org)', id: 'Batas Gabung (< Org)', ko: '노선 통합 기준 (< 명)' },
+  { en: 'To Work', id: 'Berangkat', ko: '출근' },
+  { en: 'Go Home', id: 'Pulang', ko: '퇴근' },
+  { en: '1 Seat / Account', id: '1 Kursi / Akun', ko: '계정당 1석' },
+  { en: 'Check Route', id: 'Cek Jurusan', ko: '노선 확인' },
+  { en: 'My Location', id: 'Lokasi Saya', ko: '내 위치' },
+  { en: 'Book 1 Seat on This Bus', id: 'Pesan 1 Kursi Bus Ini', ko: '이 버스 1석 예약' },
+  { en: 'Recommended Bus for You', id: 'Saran Bus untuk Anda Pesan', ko: '추천 셔틀버스 노선' },
+  { en: 'Find Bus by Address', id: 'Cari Bus dari Alamat', ko: '주소로 버스 찾기' },
+  { en: 'Select This Stop', id: 'Pilih Titik Ini', ko: '이 정류장 선택' },
+  { en: 'OT Schedule: ACTIVE', id: 'Jadwal OT: AKTIF', ko: 'OT 일정: 활성' },
+  { en: 'Enable OT Schedule (19:00)', id: 'Aktifkan Jadwal OT (19:00)', ko: 'OT 일정 활성화 (19:00)' },
+  { en: 'Merge Threshold (< Pax)', id: 'Batas Gabung (< Org)', ko: '노선 통합 기준 (< 명)' },
+  { en: 'OT Active', id: 'OT Aktif', ko: 'OT 활성' },
+  { en: 'OT / >7 Pax', id: 'OT / >7 Org', ko: 'OT / 7명 초과' },
+  { en: 'OT Schedule Active (PIC)', id: 'Jadwal OT Aktif (PIC)', ko: 'OT 일정 활성 (PIC)' },
+  { en: 'BUS DEPARTURE SCHEDULE', id: 'JADWAL KEBERANGKATAN BUS', ko: '셔틀버스 출발 시간표' },
+  { en: 'BUS NO.', id: 'NO BUS', ko: '버스 번호' },
+  { en: 'BUS ROUTE', id: 'RUTE BUS', ko: '버스 노선' },
+  { en: 'STATUS', id: 'STATUS', ko: '상태' },
+  { en: 'Main Road', id: 'Jalan Utama', ko: '간선도로' },
+  { en: 'Toll Exit', id: 'Pintu Tol', ko: '톨게이트' },
+  { en: 'Direct Stop', id: 'Titik Langsung', ko: '직접 정류장' },
+  { en: 'Check Home Area / Destination & Bus Route Suggestion', id: 'Cek Daerah Rumah / Tujuan & Saran Jurusan Bus', ko: '자택/목적지 확인 및 셔틀버스 노선 추천' },
+  { en: 'Type your housing complex, district, or landmark. The app automatically checks if a shuttle route passes nearby and recommends the best bus.', id: 'Ketik perumahan, kelurahan, atau landmark tujuan Anda. Aplikasi otomatis mengecek apakah jalur bus melewatinya dan menyarankan bus jurusan terdekat.', ko: '주거단지, 지역명 또는 랜드마크를 입력하세요. 셔틀 노선 경유 여부를 확인하고 가장 적합한 버스를 자동으로 추천합니다.' },
+  { en: 'Type destination, e.g. Grand Wisata, Summarecon Bekasi, Galaxy, Depsos...', id: 'Ketik tujuan, cth: Grand Wisata, Summarecon Bekasi, Galaxy, Depsos...', ko: '목적지 입력 (예: Grand Wisata, Summarecon Bekasi, Galaxy, Depsos...)' },
+  { en: 'Or pick an approved main-road pick-up / drop-off stop directly to check routes', id: 'Atau pilih langsung titik jemput / drop-off jalan utama untuk cek rute', ko: '또는 승인된 간선도로 정류장을 직접 선택하여 노선 확인' },
+  { en: 'Select approved main-road stop', id: 'Pilih titik jalan utama yang disetujui', ko: '승인된 간선도로 정류장 선택' },
+  { en: 'Directly Served by Shuttle Bus!', id: 'Dilalui Langsung oleh Bus Shuttle!', ko: '셔틀버스 직접 경유 정류장입니다!' },
+  { en: 'Your Area Is Near a Shuttle Bus Route!', id: 'Daerah Anda Dekat Jalur Bus Shuttle!', ko: '셔틀버스 노선 인근 지역입니다!' },
+  { en: 'Buses Stay on Main Roads — Nearest Main-Road Stop Recommended', id: 'Bus Tidak Masuk Jalan Kecil — Disarankan Titik Jalan Utama Terdekat', ko: '버스는 좁은 도로에 진입하지 않습니다 — 가장 가까운 간선도로 정류장 추천' },
+  { en: 'Outside Direct Shuttle Bus Coverage (>15 km)', id: 'Di Luar Jangkauan Langsung Jalur Bus (>15 km)', ko: '셔틀버스 직접 운행 범위 밖 (>15 km)' },
+  { en: 'Location not found — try typing a district or housing area in Bekasi, Cikarang, Karawang, or Jakarta.', id: 'Lokasi belum ditemukan — coba ketik nama kecamatan/perumahan di Bekasi, Cikarang, Karawang, atau Jakarta.', ko: '위치를 찾을 수 없습니다 — 브카시, 치카랑, 카라왕 또는 자카르타 지역명을 입력해 보세요.' },
+  { en: 'Detected Location', id: 'Lokasi Terdeteksi', ko: '감지된 위치' },
+  { en: 'Nearest Shuttle Stop (Alternative)', id: 'Titik Shuttle Terdekat (Alternatif)', ko: '가장 가까운 셔틀 정류장 (대안)' },
+  { en: 'Recommended Drop-Off Stop', id: 'Titik Turun Disarankan', ko: '추천 하차 정류장' },
+  { en: 'Recommended Pick-Up Stop', id: 'Titik Jemput Disarankan', ko: '추천 승차 정류장' },
+  { en: 'Directly on approved main-road stop', id: 'Tepat di titik jalan utama', ko: '승인된 간선도로 정류장 위치' },
+  { en: 'min from SEIN-P', id: 'menit dari SEIN-P', ko: '분 (SEIN-P 기준)' },
+  { en: 'Pick-Up / Drop-Off Stops Served by This Route', id: 'Titik Jemput / Turun yang Dilalui Jurusan Ini', ko: '이 노선이 경유하는 승하차 정류장' },
+  { en: 'Active Bus Schedules Today Passing This Stop', id: 'Jadwal Bus Aktif Hari Ini yang Melewati Titik Ini', ko: '오늘 이 정류장을 경유하는 활성 버스 일정' },
+  { en: 'Other Nearby Bus Routes & Main-Road Stops', id: 'Alternatif Bus / Titik Jalan Utama Lainnya', ko: '기타 인근 버스 노선 및 간선도로 정류장' },
+  { en: 'All Approved Pick-Up / Drop-Off Stops by Corridor', id: 'Daftar Semua Titik Jemput / Drop-Off per Koridor', ko: '노선별 전체 승하차 정류장 목록' },
+  { en: 'Tap any stop below to preview its bus route on the map and see which bus serves it.', id: 'Ketuk salah satu titik di bawah untuk melihat jalur bus di peta dan jurusan yang melaluinya.', ko: '아래 정류장을 누르면 지도에 버스 경로와 해당 노선이 표시됩니다.' },
+  { en: 'Pick-up & drop-off are strictly on main roads / toll exits. Maximum 1 seat per account.', id: 'Titik jemput & turun hanya di jalan utama / pintu tol. Maksimal 1 bangku per akun.', ko: '승하차는 간선도로/톨게이트 정류장에서만 가능합니다. 계정당 최대 1석.' },
+  { en: 'Maximum 1 seat per account', id: 'Maksimal 1 kursi per akun', ko: '계정당 최대 1석' },
+  { en: 'Please type your home / destination area or select a main-road stop first.', id: 'Ketik nama daerah rumah / tujuan Anda atau pilih titik jalan utama terlebih dahulu.', ko: '자택/목적지 지역명을 입력하거나 간선도로 정류장을 먼저 선택하세요.' },
+  { en: 'Shuttle order updated', id: 'Pesanan shuttle diperbarui', ko: '셔틀 예약이 수정되었습니다' },
+  { en: 'Awaiting PIC Draft', id: 'Menunggu Draft PIC', ko: 'PIC 배차 편성 대기' },
+  { en: 'Shuttle seat reserved', id: 'Kursi shuttle berhasil dipesan', ko: '셔틀 좌석이 예약되었습니다' },
+  { en: 'Queued for PIC auto-draft', id: 'Masuk antrean auto-draft PIC', ko: 'PIC 자동 편성 대기열 등록됨' },
+  { en: 'Shuttle order cancelled.', id: 'Pesanan shuttle dibatalkan.', ko: '셔틀 예약이 취소되었습니다.' },
+  { en: 'Loading Shuttle Bus corridors and schedules...', id: 'Memuat koridor dan jadwal Shuttle Bus...', ko: '셔틀버스 노선 및 시간표 불러오는 중...' },
+  { en: 'Ordered', id: 'Dipesan', ko: '예약됨' },
+  { en: 'e.g. Shift overtime line B', id: 'cth. Lembur shift line B', ko: '예: B라인 잔업 근무' },
+  { en: 'You have no Shuttle Bus seat reservation on this date yet.', id: 'Anda belum memiliki pesanan kursi Shuttle Bus pada tanggal ini.', ko: '이 날짜에 예약된 셔틀버스 좌석이 없습니다.' },
+  { en: 'Awaiting Draft', id: 'Menunggu Draft', ko: '편성 대기 중' },
+  { en: 'Show Bus Status', id: 'Lihat Status Bus', ko: '버스 상태 보기' },
+  { en: 'PIC has not drafted or published bus runs for this wave yet.', id: 'PIC belum menyusun atau mempublikasikan jadwal bus untuk gelombang ini.', ko: 'PIC가 아직 이 시간대의 버스 배차를 편성하거나 게시하지 않았습니다.' },
+  { en: 'Unable to load Shuttle Bus data.', id: 'Gagal memuat data Shuttle Bus.', ko: '셔틀버스 데이터를 불러올 수 없습니다.' },
+  { en: 'Unable to check destination route.', id: 'Gagal mengecek rute tujuan.', ko: '목적지 노선을 확인할 수 없습니다.' },
+  { en: 'Unable to save Shuttle Bus order.', id: 'Gagal menyimpan pesanan Shuttle Bus.', ko: '셔틀버스 예약을 저장할 수 없습니다.' },
+  { en: 'Failed to cancel shuttle order.', id: 'Gagal membatalkan pesanan shuttle.', ko: '셔틀 예약 취소에 실패했습니다.' },
+  { en: 'Failed to open schedule board PDF.', id: 'Gagal membuka PDF papan jadwal.', ko: '시간표 PDF를 열 수 없습니다.' },
+  // Shuttle PIC Admin Console & Bus Driver Console
+  { en: 'Auto-drafted optimal schedule', id: 'Jadwal optimal berhasil disusun otomatis', ko: '최적 배차 시간표 자동 생성 완료' },
+  { en: 'bus runs', id: 'armada bus', ko: '대 운행' },
+  { en: 'Manual schedule overrides saved cleanly.', id: 'Perubahan jadwal manual berhasil disimpan.', ko: '수동 배차 수정 사항이 저장되었습니다.' },
+  { en: 'Schedule published!', id: 'Jadwal berhasil dipublikasikan!', ko: '운행 시간표가 게시되었습니다!' },
+  { en: 'Notified', id: 'Notifikasi terkirim ke', ko: '알림 발송:' },
+  { en: 'bus drivers', id: 'supir bus', ko: '명의 버스 기사' },
+  { en: 'Poster PNG downloaded cleanly.', id: 'Poster PNG berhasil diunduh.', ko: '포스터 PNG 다운로드 완료.' },
+  { en: 'Manifest CSV exported.', id: 'Manifest CSV berhasil diekspor.', ko: '승객 명단 CSV 내보내기 완료.' },
+  { en: 'Bus Driver login created cleanly (isolated from Company Car drivers).', id: 'Akun Supir Bus berhasil dibuat (terpisah dari driver mobil operasional).', ko: '버스 기사 계정이 생성되었습니다 (사내 차량 기사와 분리됨).' },
+  { en: 'Bus Driver account updated.', id: 'Akun Supir Bus berhasil diperbarui.', ko: '버스 기사 계정이 업데이트되었습니다.' },
+  { en: 'Charter Bus added to registry.', id: 'Armada Bus Charter berhasil ditambahkan.', ko: '전세 버스가 등록되었습니다.' },
+  { en: 'Approved main-road stop registered.', id: 'Titik jalan utama berhasil didaftarkan.', ko: '승인된 간선도로 정류장이 등록되었습니다.' },
+  { en: 'Automated main-road route drafting, overtime consolidation, separate Bus Driver logins & live GPS', id: 'Penyusunan rute jalan utama otomatis, penggabungan lembur, login Supir Bus terpisah & GPS langsung', ko: '간선도로 노선 자동 편성, 잔업 통합 배차, 전용 버스 기사 로그인 및 실시간 GPS' },
+  { en: 'Loading Shuttle Bus operations...', id: 'Memuat operasional Shuttle Bus...', ko: '셔틀버스 운영 정보 불러오는 중...' },
+  { en: 'Add Wave', id: 'Tambah Gelombang', ko: '시간대 추가' },
+  { en: 'Create Wave', id: 'Buat Gelombang', ko: '시간대 생성' },
+  { en: 'Wave Title', id: 'Nama Gelombang', ko: '시간대 제목' },
+  { en: 'Board PDF / Print', id: 'Cetak / PDF Papan', ko: '배차판 PDF / 인쇄' },
+  { en: 'Manifest PDF', id: 'Manifest PDF', ko: '승객 명단 PDF' },
+  { en: 'Manifest CSV', id: 'Manifest CSV', ko: '승객 명단 CSV' },
+  { en: 'Drafted & Editable Bus Runs', id: 'Jadwal Armada Bus (Bisa Diedit)', ko: '편성 및 편집 가능한 버스 배차' },
+  { en: 'Add Bus Run', id: 'Tambah Bus', ko: '버스 추가' },
+  { en: 'Save Manual Changes', id: 'Simpan Perubahan Manual', ko: '수동 변경 저장' },
+  { en: 'No drafted bus runs yet. Click Auto-Draft Schedule or add a custom run.', id: 'Belum ada jadwal bus tersusun. Klik Susun Jadwal Otomatis atau tambah bus manual.', ko: '편성된 버스 운행이 없습니다. 자동 배차 생성을 누르거나 수동으로 추가하세요.' },
+  { en: 'Unassigned Driver', id: 'Supir Belum Ditugaskan', ko: '배정 기사 없음' },
+  { en: 'Unassigned', id: 'Belum Ditugaskan', ko: '미배정' },
+  { en: 'Shown on Map', id: 'Tampil di Peta', ko: '지도에 표시 중' },
+  { en: 'Preview Map', id: 'Lihat di Peta', ko: '지도 미리보기' },
+  { en: 'Live Shuttle Bus Fleet Telemetry', id: 'Telemetri GPS Langsung Armada Bus Shuttle', ko: '실시간 셔틀버스 GPS 현황' },
+  { en: 'No active Shuttle Bus telemetry yet.', id: 'Belum ada sinyal GPS Bus Shuttle yang aktif.', ko: '활성 셔틀버스 GPS 신호가 없습니다.' },
+  { en: 'Waiting for Bus Driver GPS...', id: 'Menunggu sinyal GPS Supir Bus...', ko: '버스 기사 GPS 신호 대기 중...' },
+  { en: 'Show All Buses', id: 'Tampilkan Semua Bus', ko: '모든 버스 보기' },
+  { en: 'Focus on Map', id: 'Fokus di Peta', ko: '지도에서 보기' },
+  { en: 'Dedicated DRV accounts with driver_kind=SHUTTLE_BUS; stays signed in and sends background GPS for their assigned charter bus.', id: 'Akun DRV khusus bus (SHUTTLE_BUS); tetap login otomatis dan mengirim GPS latar belakang untuk bus yang ditugaskan.', ko: '버스 전용 기사 계정(SHUTTLE_BUS); 자동 로그인 유지 및 배정 버스의 백그라운드 GPS 전송.' },
+  { en: 'Bus Driver Full Name (e.g. Pak Eko - Bus 36 XO)', id: 'Nama Lengkap Supir Bus (cth. Pak Eko - Bus 36 XO)', ko: '버스 기사 성명 (예: Pak Eko - Bus 36 XO)' },
+  { en: 'Username (e.g. bus_l93)', id: 'Username (cth. bus_l93)', ko: '아이디 (예: bus_l93)' },
+  { en: 'Phone Number', id: 'Nomor Telepon', ko: '전화번호' },
+  { en: 'Link Shuttle Bus', id: 'Hubungkan Armada Bus', ko: '셔틀버스 연결' },
+  { en: 'No Bus Driver logins created yet.', id: 'Belum ada akun login Supir Bus yang dibuat.', ko: '생성된 버스 기사 계정이 없습니다.' },
+  { en: 'Disable', id: 'Nonaktifkan', ko: '비활성화' },
+  { en: 'Enable', id: 'Aktifkan', ko: '활성화' },
+  { en: 'Charter Bus Fleet Registry', id: 'Daftar Armada Bus Charter', ko: '전세 버스 차량 등록부' },
+  { en: 'NO BUS Code (e.g. 42 XO)', id: 'Kode NO BUS (cth. 42 XO)', ko: '버스 번호 코드 (예: 42 XO)' },
+  { en: 'Vendor Name', id: 'Nama PO / Vendor', ko: '운수사명' },
+  { en: 'Plate (optional)', id: 'Nomor Polisi (opsional)', ko: '차량 번호판 (선택)' },
+  { en: 'Default RUTE BUS Label (e.g. CIKARANG - TAMBUN)', id: 'Label Default RUTE BUS (cth. CIKARANG - TAMBUN)', ko: '기본 버스 노선명 (예: CIKARANG - TAMBUN)' },
+  { en: 'Add Charter Bus', id: 'Tambah Bus Charter', ko: '전세 버스 추가' },
+  { en: 'No Driver Linked', id: 'Belum Ada Supir', ko: '연결된 기사 없음' },
+  { en: 'Disabled', id: 'Nonaktif', ko: '비활성' },
+  { en: 'Approved Main-Road & Toll-Exit Stops', id: 'Titik Jemput / Turun Jalan Utama & Pintu Tol', ko: '승인된 간선도로 및 톨게이트 정류장' },
+  { en: 'Only TOLL_EXIT and PRIMARY_ARTERIAL locations may be added. Narrow residential roads are strictly blocked.', id: 'Hanya titik Pintu Tol dan Jalan Utama Arteri yang boleh ditambahkan. Gang/jalan sempit diblokir sistem.', ko: '톨게이트(TOLL_EXIT)와 간선도로(PRIMARY_ARTERIAL)만 추가할 수 있습니다. 좁은 주택가 도로는 차단됩니다.' },
+  { en: 'Stop Name (e.g. Exit Tol Tambun)', id: 'Nama Titik (cth. Exit Tol Tambun)', ko: '정류장 이름 (예: Exit Tol Tambun)' },
+  { en: 'Main Road Name (e.g. Jl. Sultan Hasanudin)', id: 'Nama Jalan Utama (cth. Jl. Sultan Hasanudin)', ko: '간선도로명 (예: Jl. Sultan Hasanudin)' },
+  { en: 'Add Main-Road Stop', id: 'Tambah Titik Jalan Utama', ko: '간선도로 정류장 추가' },
+  { en: 'Shuttle Bus GPS sharing is ONLINE', id: 'GPS Shuttle Bus sedang ONLINE', ko: '셔틀버스 GPS 공유 활성화됨' },
+  { en: 'Shuttle Bus GPS sharing paused', id: 'GPS Shuttle Bus dijeda', ko: '셔틀버스 GPS 공유 일시 중지됨' },
+  { en: 'Shuttle Bus trip started! Passengers notified with live GPS.', id: 'Perjalanan Bus Shuttle dimulai! Penumpang menerima notifikasi & GPS langsung.', ko: '셔틀버스 운행이 시작되었습니다! 탑승객에게 실시간 GPS 알림이 전송되었습니다.' },
+  { en: 'Shuttle Bus run completed safely.', id: 'Perjalanan Bus Shuttle selesai dengan aman.', ko: '셔틀버스 운행이 안전하게 완료되었습니다.' },
+  { en: 'Shuttle Bus Driver Console', id: 'Konsol Supir Bus Shuttle', ko: '셔틀버스 기사 콘솔' },
+  { en: 'Stays signed in', id: 'Tetap login otomatis', ko: '자동 로그인 유지' },
+  { en: 'Next Approved Main-Road Stop', id: 'Titik Jalan Utama Berikutnya', ko: '다음 간선도로 정류장' },
+  { en: 'Loading assigned runs...', id: 'Memuat jadwal tugas bus...', ko: '배정 노선 불러오는 중...' },
+  { en: 'No published Shuttle Bus runs assigned to your bus yet.', id: 'Belum ada jadwal Bus Shuttle yang dipublikasikan untuk bus Anda.', ko: '배정된 게시 셔틀버스 운행 일정이 없습니다.' },
+  { en: '19:00 bus is waiting for OT schedule or > 7 passengers per single destination stop.', id: 'Bus 19:00 menunggu jadwal OT atau > 7 pemesan per satu titik tujuan.', ko: '19:00 버스는 OT 일정 또는 단일 목적지 7명 초과 예약을 대기 중입니다.' },
+  { en: 'Failed to toggle OT schedule status.', id: 'Gagal mengubah status Jadwal OT.', ko: 'OT 일정 상태 변경에 실패했습니다.' },
+  { en: 'Night OT Return (21:00)', id: 'Pulang OT Malam (21:00)', ko: '야간 OT 퇴근 (21:00)' },
+  { en: 'NO DRAFTED BUS SCHEDULE YET', id: 'BELUM ADA JADWAL BUS YANG DI-DRAFT', ko: '편성된 버스 시간표가 없습니다' },
+  // Shuttle Wave & Run Status Badges
+  { en: 'OPEN', id: 'TERBUKA', ko: '접수 중' },
+  { en: 'DRAFTED', id: 'DRAFT', ko: '임시 편성' },
+  { en: 'PUBLISHED', id: 'DIPUBLIKASIKAN', ko: '게시됨' },
+  { en: 'ORDERED', id: 'DIPESAN', ko: '예약됨' },
+  { en: 'ASSIGNED', id: 'DITUGASKAN', ko: '배차됨' },
+  { en: 'SCHEDULED', id: 'TERJADWAL', ko: '예정됨' },
+  { en: 'ONLINE GPS', id: 'GPS ONLINE', ko: 'GPS 온라인' },
+  { en: 'TOLL_EXIT', id: 'Pintu Tol', ko: '톨게이트' },
+  { en: 'PRIMARY_ARTERIAL', id: 'Jalan Utama', ko: '간선도로' },
+  { en: '+ Stop', id: '+ Titik', ko: '+ 정류장' },
+  // Shift 1 & Shift 2 Default Wave Titles & Rule Notes
+  { en: 'Shift 1 (07:00–16:10)', id: 'Shift 1 (07:00–16:10)', ko: '1교대 (07:00–16:10)' },
+  { en: 'Shift 2 Main Prod (20:00–05:00)', id: 'Shift 2 Main Prod (20:00–05:00)', ko: '2교대 Main Prod (20:00–05:00)' },
+  { en: 'Shift 2 SMD (22:00–07:00)', id: 'Shift 2 SMD (22:00–07:00)', ko: '2교대 SMD (22:00–07:00)' },
+  { en: 'Shift 1 OT', id: 'Shift 1 OT', ko: '1교대 OT' },
+  { en: 'Shift 1 To Work (Pick Up 04:30 • Arrive 06:30, Max 07:00)', id: 'Shift 1 Berangkat (Pick Up 04:30 • Tiba 06:30, Maks 07:00)', ko: '1교대 출근 (픽업 04:30 • 도착 06:30, 최대 07:00)' },
+  { en: 'Endpoint pick-up 04:30 WIB • Guaranteed arrival at SEIN-P 06:30 (max 07:00)', id: 'Pick up ujung 04:30 WIB • Jaminan tiba SEIN-P 06:30 (maks 07:00)', ko: '기점 픽업 04:30 WIB • SEIN-P 06:30 도착 보장 (최대 07:00)' },
+  { en: 'Shift 2 Main Prod To Work (Pick Up 18:00 • Shift 20:00–05:00)', id: 'Shift 2 Main Prod Berangkat (Pick Up 18:00 • Shift 20:00–05:00)', ko: '2교대 Main Prod 출근 (픽업 18:00 • 근무 20:00–05:00)' },
+  { en: 'Pick-up 2 hrs before 20:00 WIB shift • Target arrival 19:30', id: 'Pick up 2 jam sebelum shift 20:00 WIB • Target tiba 19:30', ko: '20:00 WIB 교대 2시간 전 픽업 • 목표 도착 19:30' },
+  { en: 'Shift 2 SMD To Work (Pick Up 20:00 • Shift 22:00–07:00)', id: 'Shift 2 SMD Berangkat (Pick Up 20:00 • Shift 22:00–07:00)', ko: '2교대 SMD 출근 (픽업 20:00 • 근무 22:00–07:00)' },
+  { en: 'Pick-up 2 hrs before 22:00 WIB shift • Target arrival 21:30', id: 'Pick up 2 jam sebelum shift 22:00 WIB • Target tiba 21:30', ko: '22:00 WIB 교대 2시간 전 픽업 • 목표 도착 21:30' },
+  { en: 'Shift 2 Main Prod Go Home (05:30 WIB)', id: 'Shift 2 Main Prod Pulang (05:30 WIB)', ko: '2교대 Main Prod 퇴근 (05:30 WIB)' },
+  { en: 'Shift 2 Main Prod Return • Order-based routes (<7 pax merged same direction)', id: 'Kepulangan Shift 2 Main Prod • Rute dari pesanan (<7 org digabung satu arah)', ko: '2교대 Main Prod 퇴근 • 예약 기반 노선 (7명 미만 동일 방향 통합)' },
+  { en: 'Shift 2 SMD Go Home (07:00 WIB)', id: 'Shift 2 SMD Pulang (07:00 WIB)', ko: '2교대 SMD 퇴근 (07:00 WIB)' },
+  { en: 'Shift 2 SMD Return • Order-based routes (<7 pax merged same direction)', id: 'Kepulangan Shift 2 SMD • Rute dari pesanan (<7 org digabung satu arah)', ko: '2교대 SMD 퇴근 • 예약 기반 노선 (7명 미만 동일 방향 통합)' },
+  { en: 'Shift 1 Normal Return (16:35 WIB)', id: 'Shift 1 Pulang Normal (16:35 WIB)', ko: '1교대 정상 퇴근 (16:35 WIB)' },
+  { en: 'Shift 1 normal schedule • Stops with < 7 pax merged same direction', id: 'Jadwal normal Shift 1 • Pemesan < 7 org per tujuan digabung satu arah', ko: '1교대 정상 시간표 • 목적지별 7명 미만 동일 방향 통합' },
+  { en: 'Shift 1 OT / Overtime Return (19:00 WIB)', id: 'Shift 1 Pulang OT / Lembur (19:00 WIB)', ko: '1교대 OT / 잔업 퇴근 (19:00 WIB)' },
+  { en: 'Active only if OT schedule is enabled or > 7 passengers book a single destination', id: 'Aktif jika jadwal OT atau pemesan > 7 org pada satu titik tujuan', ko: 'OT 일정 활성화 또는 단일 목적지 7명 초과 예약 시에만 운행' },
+  // Remaining App.tsx, ReceiptReportSheet & ReportPreviewModal keys
+  { en: 'Reset', id: 'Reset', ko: '초기화' },
+  { en: 'Loading...', id: 'Memuat...', ko: '불러오는 중...' },
+  { en: 'e.g. Executive Escort, VIP Airport Transfer...', id: 'cth. Pengawalan Eksekutif, Antar Jemput VIP Bandara...', ko: '예: 임원 의전, VIP 공항 픽업...' },
+  { en: 'Additional instructions for driver / Head of WS...', id: 'Instruksi tambahan untuk pengemudi / Head of WS...', ko: '기사 / Head of WS 추가 지시사항...' },
+  { en: 'e.g. Moved residence to Cikarang Selatan', id: 'cth. Pindah domisili ke Cikarang Selatan', ko: '예: 치카랑 남부로 이사' },
+  { en: 'e.g. Permanent home starting point', id: 'cth. Titik awal keberangkatan rumah tetap', ko: '예: 상시 자택 출발 지점' },
+  { en: 'Reason', id: 'Alasan', ko: '사유' },
+  { en: 'Parking & Toll Receipts (1-Page A4 PDF)', id: 'Struk Parkir & Tol (1 Halaman A4 PDF)', ko: '주차 및 통행료 영수증 (A4 1페이지 PDF)' },
+  { en: 'Parking & Toll Struk (1-Page A4 PDF)', id: 'Struk Parkir & Tol (1 Halaman A4 PDF)', ko: '주차 및 통행료 영수증 (A4 1페이지 PDF)' },
+  { en: 'Verified', id: 'Terverifikasi', ko: '검증됨' },
+  { en: 'Unofficial Parking', id: 'Parkir Liar', ko: '비공식 주차' },
+  { en: 'Unofficial Parking (No Receipt)', id: 'Parkir Liar (Tanpa Struk)', ko: '비공식 주차 (영수증 없음)' },
+  { en: 'Parking Without Receipt', id: 'Parkir Tanpa Struk', ko: '영수증 없는 주차' },
+  { en: 'Stop confirmed!', id: 'Singgah dikonfirmasi!', ko: '정차가 확인되었습니다!' },
+  { en: 'Standby / Non-Trip', id: 'Siaga / Non-Perjalanan', ko: '대기 / 비운행' },
+  { en: 'Unable to generate the report. Check your connection and try again.', id: 'Gagal membuat laporan. Periksa koneksi Anda dan coba lagi.', ko: '보고서를 생성할 수 없습니다. 연결을 확인 후 다시 시도하세요.' },
+  { en: 'Unable to download the PDF report. Check your connection and try again.', id: 'Gagal mengunduh laporan PDF. Periksa koneksi Anda dan coba lagi.', ko: 'PDF 보고서를 다운로드할 수 없습니다. 연결을 확인 후 다시 시도하세요.' },
+  { en: '1-Page A4 Receipt Reimbursement Summary (Parking & Tolls)', id: 'Ringkasan Reimburse Struk 1 Halaman A4 (Parkir & Tol)', ko: 'A4 1페이지 주차·통행료 영수증 정산 요약' },
+  { en: '1-Page A4 Reimburse Struk Summary (Parking & Tolls)', id: 'Ringkasan Reimburse Struk 1 Halaman A4 (Parkir & Tol)', ko: 'A4 1페이지 주차·통행료 영수증 정산 요약' },
+  { en: 'Preparing A4 PDF...', id: 'Menyiapkan PDF A4...', ko: 'A4 PDF 준비 중...' },
+  { en: 'Print / Save 1-Page A4 PDF', id: 'Cetak / Simpan 1 Halaman A4 PDF', ko: 'A4 1페이지 PDF 인쇄/저장' },
+  { en: 'Downloading...', id: 'Mengunduh...', ko: '다운로드 중...' },
+  { en: 'Download PDF', id: 'Unduh PDF', ko: 'PDF 다운로드' },
+  { en: 'Parking & Toll (Receipt Reimbursement)', id: 'Parkir & Tol (Reimburse Struk)', ko: '주차 및 통행료 (영수증 정산)' },
+  { en: 'All Drivers', id: 'Semua Pengemudi', ko: '전체 기사' },
+  { en: 'All Trips', id: 'Semua Perjalanan', ko: '전체 운행' },
+  { en: 'All Drivers • All Trips', id: 'Semua Driver • Semua Trip', ko: '전체 기사 • 전체 운행' },
+  { en: 'Digital Receipt Summary — Parking & Tolls', id: 'Struk Digital Transaksi Parkir & Tol', ko: '디지털 영수증 요약 — 주차 및 통행료' },
+  { en: 'Digital Receipt Summary — Operational Expenses', id: 'Struk Digital Transaksi Operasional', ko: '디지털 영수증 요약 — 운영 경비' },
+  { en: 'A4 Receipts', id: 'Struk A4', ko: 'A4 영수증' },
+  { en: 'Custom schedule', id: 'Jadwal khusus', ko: '사용자 지정 일정' },
+  { en: 'Only 1 destination can be scheduled', id: 'Cuma bisa jadwalin ke 1 tujuan', ko: '예약은 1개 목적지만 가능합니다' },
+  { en: 'Multi-stop active: add intermediate stops along your route.', id: 'Multi-tujuan aktif: Masukkan titik singgah pada rute perjalanan.', ko: '다중 경유 활성화됨: 경로에 경유지를 추가하세요.' },
+  { en: 'Trip Purpose is required.', id: 'Tujuan perjalanan (Purpose) wajib diisi.', ko: '운행 목적(Purpose)은 필수입니다.' },
+  { en: 'At least 1 passenger is required.', id: 'Minimal 1 penumpang wajib diisi.', ko: '최소 1명의 탑승자가 필요합니다.' },
+  { en: 'Trip Purpose is required. Please select or type your trip purpose before booking.', id: 'Tujuan perjalanan (Trip Purpose) wajib diisi. Silakan pilih atau ketik tujuan perjalanan Anda sebelum memesan.', ko: '운행 목적은 필수입니다. 예약 전에 운행 목적을 선택하거나 입력하세요.' },
+  { en: 'Passenger list is required. Enter at least 1 passenger nickname.', id: 'Data penumpang (Passengers) wajib diisi. Masukkan minimal 1 nama panggilan penumpang.', ko: '탑승자 정보는 필수입니다. 최소 1명의 탑승자 이름을 입력하세요.' },
+  { en: 'This Android app version does not support direct printing yet. Use "Download PDF" or update to the latest version.', id: 'Versi aplikasi Android ini belum mendukung cetak langsung. Gunakan "Download PDF" atau perbarui aplikasi ke versi terbaru.', ko: '이 Android 앱 버전은 직접 인쇄를 지원하지 않습니다. "PDF 다운로드"를 사용하거나 최신 버전으로 업데이트하세요.' },
+  { en: 'Print dialog is unavailable on this device. Please use "Download PDF".', id: 'Dialog cetak tidak tersedia di perangkat ini. Gunakan "Download PDF".', ko: '이 기기에서는 인쇄 대화상자를 사용할 수 없습니다. "PDF 다운로드"를 사용하세요.' },
+  { en: 'Failed to download PDF. Please check your connection and try again.', id: 'Gagal mengunduh PDF. Periksa koneksi lalu coba lagi.', ko: 'PDF 다운로드에 실패했습니다. 연결을 확인 후 다시 시도하세요.' },
+  { en: 'Weekly fuel, toll & parking top-up', id: 'Top-up mingguan BBM, tol & parkir', ko: '주간 주유·통행료·주차 충전' },
+  { en: 'Verify toll / parking fare', id: 'Verifikasi tarif tol / parkir', ko: '통행료 / 주차 요금 확인' },
+  { en: 'Approved for this week operations', id: 'Disetujui untuk operasional minggu ini', ko: '이번 주 운행 자금 승인됨' },
+  { en: 'Passenger buying drinks / short break', id: 'Penumpang beli minum / istirahat sebentar', ko: '탑승객 음료 구매 / 잠시 휴식' },
+  { en: 'Roadside Parking', id: 'Parkir Pinggir Jalan', ko: '노상 주차' },
+  { en: 'Shophouse Parking', id: 'Parkir Area Ruko', ko: '상가 주차' },
+  { en: 'Project Site Parking', id: 'Parkir Area Proyek', ko: '현장 주차' },
+  { en: 'Building Parking', id: 'Parkir Gedung', ko: '건물 주차장' },
+  { en: 'Mall Parking', id: 'Parkir Mall', ko: '쇼핑몰 주차장' },
+  { en: 'Airport Parking', id: 'Parkir Bandara', ko: '공항 주차장' },
+  { en: 'Car Wash', id: 'Cuci Mobil', ko: '세차' },
+  { en: 'Tire Air Refill', id: 'Tambah Angin', ko: '타이어 공기압 주입' },
+  { en: 'Tire Patch', id: 'Tambal Ban', ko: '타이어 펑크 수리' },
+  { en: 'Official Parking (Scan) & Unofficial Parking (No Receipt)', id: 'Parkir Resmi (Scan) & Parkir Liar (Tanpa Struk)', ko: '공식 주차(스캔) 및 비공식 주차(영수증 없음)' },
+  { en: 'Toll Road & E-Toll Transactions', id: 'Transaksi Jalan Tol & E-Toll', ko: '고속도로 통행료 및 E-Toll 결제' },
+  { en: 'Gasoline Vehicle Refueling', id: 'Pengisian BBM Kendaraan Bensin', ko: '가솔린 차량 주유' },
+  { en: 'Electric Vehicle (EV) Only', id: 'Khusus Mobil Listrik (Electric Vehicle)', ko: '전기차(EV) 전용' },
+  { en: 'Car Wash, Tire Air, Tire Patch, etc.', id: 'Cuci Mobil, Tambah Angin, Tambal Ban, dll.', ko: '세차, 공기압, 타이어 수리 등' },
+  { en: 'Routine Service, Workshop & Spare Parts', id: 'Servis Berkala, Bengkel & Suku Cadang', ko: '정기 점검, 정비소 및 부품' },
+  { en: 'Trip', id: 'Perjalanan', ko: '운행' },
+  { en: 'Parking', id: 'Parkir', ko: '주차' },
+  { en: 'Toll', id: 'Tol', ko: '통행료' },
+  { en: 'Fuel', id: 'Bensin', ko: '주유' },
+  { en: 'Maintenance & Service', id: 'Perawatan', ko: '차량 관리' },
 ];
 
 /**
@@ -1783,11 +1997,21 @@ for (const item of TRANSLATION_ITEMS) {
   registerEntry(item);
 }
 
-// Informal aliases map strictly forward to canonical entries without clobbering English reverse mappings
+// Informal & legacy aliases map strictly forward to canonical entries without clobbering English reverse mappings
 const PHRASE_ALIASES: Array<[string, string]> = [
   ['Perkiraan waktu jemput', 'Pickup time estimate'],
   ['Gak jadi', 'Cancel'],
   ['Jadwalin', 'Schedule'],
+  ['Parkir Liar (No Receipt)', 'Unofficial Parking (No Receipt)'],
+  ['Parkir Liar / Parking', 'Unofficial Parking / Parking'],
+  ['Parking & Toll Struk (1-Page A4 PDF)', 'Parking & Toll Receipts (1-Page A4 PDF)'],
+  ['1-Page A4 Reimburse Struk Summary (Parking & Tolls)', '1-Page A4 Receipt Reimbursement Summary (Parking & Tolls)'],
+  ['Free Ganjil-Genap (EV)', 'Odd-Even Exempt (EV)'],
+  ['Ganjil-Genap Exempt', 'Odd-Even Exempt'],
+  ['Ganjil Match', 'Odd Match'],
+  ['Genap Match', 'Even Match'],
+  ['SEIN-P -> Pulang', 'Go Home'],
+  ['Berangkat -> SEIN-P', 'To Work'],
 ];
 for (const [alias, canonicalEn] of PHRASE_ALIASES) {
   const canonical = TRANSLATION_MAP.get(canonicalEn);
@@ -2023,6 +2247,156 @@ const DYNAMIC_PATTERNS: Array<{
         ? `2. 도착 주행거리 수동 입력 (km) * — 최소: ${m[1]} km`
         : `2. Type End Odometer Manually (km) * — Min: ${m[1]} km`,
   },
+  // Shuttle Bus & Shift 1/2 / OT Bidirectional Dynamic Patterns
+  {
+    regex: /^~?([\d.,]+)\s*km\s+(?:dari tujuan Anda|from your destination)$/i,
+    render: (m, l) =>
+      l === 'id'
+        ? `~${m[1]} km dari tujuan Anda`
+        : l === 'ko'
+        ? `목적지에서 약 ${m[1]} km`
+        : `~${m[1]} km from your destination`,
+  },
+  {
+    regex: /^Menunggu jadwal OT atau > 7 pemesan per satu titik \(maks saat ini:\s*(\d+)\s*org\)$/i,
+    render: (m, l) =>
+      l === 'id'
+        ? `Menunggu jadwal OT atau > 7 pemesan per satu titik (maks saat ini: ${m[1]} org)`
+        : l === 'ko'
+        ? `OT 일정 또는 단일 정류장 7명 초과 대기 중 (현재 최대: ${m[1]}명)`
+        : `Waiting for OT schedule or > 7 passengers per stop (current max: ${m[1]} pax)`,
+  },
+  {
+    regex: /^Waiting for OT schedule or > 7 passengers per stop \(current max:\s*(\d+)\s*pax\)$/i,
+    render: (m, l) =>
+      l === 'id'
+        ? `Menunggu jadwal OT atau > 7 pemesan per satu titik (maks saat ini: ${m[1]} org)`
+        : l === 'ko'
+        ? `OT 일정 또는 단일 정류장 7명 초과 대기 중 (현재 최대: ${m[1]}명)`
+        : `Waiting for OT schedule or > 7 passengers per stop (current max: ${m[1]} pax)`,
+  },
+  {
+    regex: /^Aktif Otomatis \((\d+)\s*org > 7 pada satu titik\)$/i,
+    render: (m, l) =>
+      l === 'id'
+        ? `Aktif Otomatis (${m[1]} org > 7 pada satu titik)`
+        : l === 'ko'
+        ? `자동 활성화 (단일 정류장 ${m[1]}명 > 7명)`
+        : `Auto-Active (${m[1]} pax > 7 at a single stop)`,
+  },
+  {
+    regex: /^Auto-Active \((\d+)\s*pax > 7 at a single stop\)$/i,
+    render: (m, l) =>
+      l === 'id'
+        ? `Aktif Otomatis (${m[1]} org > 7 pada satu titik)`
+        : l === 'ko'
+        ? `자동 활성화 (단일 정류장 ${m[1]}명 > 7명)`
+        : `Auto-Active (${m[1]} pax > 7 at a single stop)`,
+  },
+  {
+    regex: /^Bus 19:00 hanya beroperasi jika jadwal OT aktif atau ada lebih dari 7 pemesan pada satu titik tujuan \(maks saat ini:\s*(\d+)\s*orang\)\.?$/i,
+    render: (m, l) =>
+      l === 'id'
+        ? `Bus 19:00 hanya beroperasi jika jadwal OT aktif atau ada lebih dari 7 pemesan pada satu titik tujuan (maks saat ini: ${m[1]} orang).`
+        : l === 'ko'
+        ? `19:00 버스는 OT 일정이 활성화되거나 단일 목적지 예약이 7명을 초과할 때만 운행합니다 (현재 최대: ${m[1]}명).`
+        : `19:00 bus only operates when OT schedule is active or > 7 passengers book a single destination stop (current max: ${m[1]} pax).`,
+  },
+  {
+    regex: /^Jadwal OT \((\d{2}:\d{2}) WIB\) diaktifkan\. Silakan klik Auto-Draft\.$/i,
+    render: (m, l) =>
+      l === 'id'
+        ? `Jadwal OT (${m[1]} WIB) diaktifkan. Silakan klik Auto-Draft.`
+        : l === 'ko'
+        ? `OT 일정(${m[1]} WIB)이 활성화되었습니다. 자동 배차 생성을 클릭하세요.`
+        : `OT Schedule (${m[1]} WIB) enabled. Click Auto-Draft Schedule.`,
+  },
+  {
+    regex: /^OT Schedule \((\d{2}:\d{2}) WIB\) enabled\. Click Auto-Draft Schedule\.$/i,
+    render: (m, l) =>
+      l === 'id'
+        ? `Jadwal OT (${m[1]} WIB) diaktifkan. Silakan klik Auto-Draft.`
+        : l === 'ko'
+        ? `OT 일정(${m[1]} WIB)이 활성화되었습니다. 자동 배차 생성을 클릭하세요.`
+        : `OT Schedule (${m[1]} WIB) enabled. Click Auto-Draft Schedule.`,
+  },
+  {
+    regex: /^Jadwal OT \((\d{2}:\d{2}) WIB\) dinonaktifkan \(hanya aktif jika > 7 orang per titik\)\.$/i,
+    render: (m, l) =>
+      l === 'id'
+        ? `Jadwal OT (${m[1]} WIB) dinonaktifkan (hanya aktif jika > 7 orang per titik).`
+        : l === 'ko'
+        ? `OT 일정(${m[1]} WIB)이 비활성화되었습니다 (정류장당 7명 초과 시에만 활성).`
+        : `OT Schedule (${m[1]} WIB) disabled (active only if > 7 pax per stop).`,
+  },
+  {
+    regex: /^OT Schedule \((\d{2}:\d{2}) WIB\) disabled \(active only if > 7 pax per stop\)\.$/i,
+    render: (m, l) =>
+      l === 'id'
+        ? `Jadwal OT (${m[1]} WIB) dinonaktifkan (hanya aktif jika > 7 orang per titik).`
+        : l === 'ko'
+        ? `OT 일정(${m[1]} WIB)이 비활성화되었습니다 (정류장당 7명 초과 시에만 활성).`
+        : `OT Schedule (${m[1]} WIB) disabled (active only if > 7 pax per stop).`,
+  },
+  {
+    regex: /^(\d+)\s+(?:Orders?|Pesanan)$/i,
+    render: (m, l) => (l === 'id' ? `${m[1]} Pesanan` : l === 'ko' ? `${m[1]}건 예약` : `${m[1]} ${Number(m[1]) === 1 ? 'Order' : 'Orders'}`),
+  },
+  {
+    regex: /^(\d+)\s+(?:Seats?|Kursi)$/i,
+    render: (m, l) => (l === 'id' ? `${m[1]} Kursi` : l === 'ko' ? `${m[1]}석` : `${m[1]} ${Number(m[1]) === 1 ? 'Seat' : 'Seats'}`),
+  },
+  {
+    regex: /^(\d+)\s+(?:Buses|Bus)$/i,
+    render: (m, l) => (l === 'id' ? `${m[1]} Bus` : l === 'ko' ? `버스 ${m[1]}대` : `${m[1]} ${Number(m[1]) === 1 ? 'Bus' : 'Buses'}`),
+  },
+  {
+    regex: /^(\d+)\/(\d+)\s+(?:Pax|Penumpang)$/i,
+    render: (m, l) => (l === 'id' ? `${m[1]}/${m[2]} Penumpang` : l === 'ko' ? `${m[1]}/${m[2]}명` : `${m[1]}/${m[2]} Pax`),
+  },
+  {
+    regex: /^Wave (\d{2}:\d{2}) WIB ready\.$/i,
+    render: (m, l) => (l === 'id' ? `Gelombang ${m[1]} WIB siap.` : l === 'ko' ? `${m[1]} WIB 시간대가 준비되었습니다.` : `Wave ${m[1]} WIB ready.`),
+  },
+  {
+    regex: /^Gelombang (\d{2}:\d{2}) WIB siap\.$/i,
+    render: (m, l) => (l === 'id' ? `Gelombang ${m[1]} WIB siap.` : l === 'ko' ? `${m[1]} WIB 시간대가 준비되었습니다.` : `Wave ${m[1]} WIB ready.`),
+  },
+  {
+    regex: /^Nama panggilan untuk Penumpang (\d+) wajib diisi\.$/i,
+    render: (m, l) =>
+      l === 'id'
+        ? `Nama panggilan untuk Penumpang ${m[1]} wajib diisi.`
+        : l === 'ko'
+        ? `탑승자 ${m[1]}의 이름을 입력해 주세요.`
+        : `Nickname for Passenger ${m[1]} is required.`,
+  },
+  {
+    regex: /^Total Dana Terpakai \(Used\)\s*:\s*(.+?)\s*•\s*(\d+)\s*Struk$/i,
+    render: (m, l) =>
+      l === 'id'
+        ? `Total Dana Terpakai : ${m[1]} • ${m[2]} Struk`
+        : l === 'ko'
+        ? `총 사용 금액 : ${m[1]} • 영수증 ${m[2]}건`
+        : `Total Funds Used: ${m[1]} • ${m[2]} Receipts`,
+  },
+  {
+    regex: /^PDF tersimpan di folder Download:\s*(.+)$/i,
+    render: (m, l) =>
+      l === 'id'
+        ? `PDF tersimpan di folder Download: ${m[1]}`
+        : l === 'ko'
+        ? `Download 폴더에 PDF 저장됨: ${m[1]}`
+        : `PDF saved to Downloads folder: ${m[1]}`,
+  },
+  {
+    regex: /^Drivers:\s*(\d+)$/i,
+    render: (m, l) => (l === 'id' ? `Pengemudi: ${m[1]}` : l === 'ko' ? `기사: ${m[1]}명` : `Drivers: ${m[1]}`),
+  },
+  {
+    regex: /^Periode:\s*(.+)$/i,
+    render: (m, l) => (l === 'id' ? `Periode: ${m[1]}` : l === 'ko' ? `기간: ${m[1]}` : `Period: ${m[1]}`),
+  },
 ];
 
 /**
@@ -2199,7 +2573,9 @@ function triggerGoogleTranslateCombo(lang: SupportedLang): boolean {
 const originalTextMap = new WeakMap<Node, string>();
 const translatedByWalkerMap = new WeakMap<Node, string>();
 const originalPlaceholderMap = new WeakMap<Element, string>();
+const translatedPlaceholderMap = new WeakMap<Element, string>();
 const originalTitleMap = new WeakMap<Element, string>();
+const translatedTitleMap = new WeakMap<Element, string>();
 let isTranslatingDom = false;
 
 /**
@@ -2270,28 +2646,42 @@ export function translateDomTree(root: Node = document.body, lang: SupportedLang
       inputs.forEach((el) => {
         const htmlEl = el as HTMLInputElement | HTMLTextAreaElement;
         if (htmlEl.closest?.('.notranslate, [translate="no"]')) return;
+        const curr = htmlEl.placeholder || '';
         let orig = originalPlaceholderMap.get(htmlEl);
-        if (orig === undefined) {
-          orig = htmlEl.placeholder || '';
+        const prevTrans = translatedPlaceholderMap.get(htmlEl);
+        if (orig === undefined || (curr !== prevTrans && curr !== orig)) {
+          orig = curr;
           originalPlaceholderMap.set(htmlEl, orig);
+          translatedPlaceholderMap.delete(htmlEl);
         }
         const translated = t(orig, lang);
-        if (htmlEl.placeholder !== translated) {
-          htmlEl.placeholder = translated;
+        if (translated !== orig) {
+          if (htmlEl.placeholder !== translated) htmlEl.placeholder = translated;
+          translatedPlaceholderMap.set(htmlEl, translated);
+        } else if (prevTrans !== undefined && curr === prevTrans) {
+          htmlEl.placeholder = orig;
+          translatedPlaceholderMap.delete(htmlEl);
         }
       });
 
       const titled = (root as Element).querySelectorAll?.('[title]') || [];
       titled.forEach((el) => {
         if (el.closest?.('.notranslate, [translate="no"]')) return;
+        const curr = el.getAttribute('title') || '';
         let orig = originalTitleMap.get(el);
-        if (orig === undefined) {
-          orig = el.getAttribute('title') || '';
+        const prevTrans = translatedTitleMap.get(el);
+        if (orig === undefined || (curr !== prevTrans && curr !== orig)) {
+          orig = curr;
           originalTitleMap.set(el, orig);
+          translatedTitleMap.delete(el);
         }
         const translated = t(orig, lang);
-        if (el.getAttribute('title') !== translated) {
-          el.setAttribute('title', translated);
+        if (translated !== orig) {
+          if (el.getAttribute('title') !== translated) el.setAttribute('title', translated);
+          translatedTitleMap.set(el, translated);
+        } else if (prevTrans !== undefined && curr === prevTrans) {
+          el.setAttribute('title', orig);
+          translatedTitleMap.delete(el);
         }
       });
     }

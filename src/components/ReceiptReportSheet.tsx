@@ -353,25 +353,29 @@ export const ReceiptReportSheet: React.FC<ReceiptReportSheetProps> = ({
 
   const docSubtitleRight =
     selectedCategory === 'PARKING_TOLL'
-      ? 'Struk Digital Transaksi Parkir & Tol'
+      ? t('Digital Receipt Summary — Parking & Tolls')
       : selectedCategory === 'ALL'
-      ? 'Struk Digital Transaksi Operasional'
-      : `Struk Digital Transaksi ${CATEGORY_SHORT_ID[selectedCategory as ReceiptCategoryDef['id']] || selectedCategory}`;
+      ? t('Digital Receipt Summary — Operational Expenses')
+      : `${t('Digital Receipt Summary — Operational Expenses').split(' — ')[0]} — ${
+          lang === 'id'
+            ? CATEGORY_SHORT_ID[selectedCategory as ReceiptCategoryDef['id']] || selectedCategory
+            : t(selectedCategory)
+        }`;
 
   const scopeSummary = useMemo(() => {
     const parts: string[] = [];
     if (selectedDriver !== 'ALL') {
       const d = availableDrivers.find((x) => x.id === selectedDriver);
-      if (d) parts.push(`Driver: ${d.name}`);
+      if (d) parts.push(`${t('Driver')}: ${d.name}`);
     } else {
-      parts.push(`Drivers: ${summaryByDriver.length}`);
+      parts.push(t(`Drivers: ${summaryByDriver.length}`));
     }
     if (selectedTrip !== 'ALL') {
-      parts.push(selectedTrip === 'UNLINKED' ? 'Standby / Non-Trip' : `Trip #${selectedTrip}`);
+      parts.push(selectedTrip === 'UNLINKED' ? t('Standby / Non-Trip') : `Trip #${selectedTrip}`);
     }
-    if (selectedMonth !== 'ALL') parts.push(`Periode: ${selectedMonth}`);
-    return parts.join(' • ') || 'Semua Driver • Semua Trip';
-  }, [selectedDriver, availableDrivers, summaryByDriver.length, selectedTrip, selectedMonth]);
+    if (selectedMonth !== 'ALL') parts.push(t(`Periode: ${selectedMonth}`));
+    return parts.join(' • ') || t('All Drivers • All Trips');
+  }, [selectedDriver, availableDrivers, summaryByDriver.length, selectedTrip, selectedMonth, t]);
 
   return (
     <div id="receipt-grouped-report" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
@@ -704,27 +708,27 @@ export const ReceiptReportSheet: React.FC<ReceiptReportSheetProps> = ({
                   >
                     <tbody>
                       <tr>
-                        <td style={{ width: '36%', fontWeight: 700, color: '#1e293b', padding: '1px 2px 1px 0', whiteSpace: 'nowrap' }}>Kategori</td>
+                        <td style={{ width: '36%', fontWeight: 700, color: '#1e293b', padding: '1px 2px 1px 0', whiteSpace: 'nowrap' }}>{t('Category')}</td>
                         <td style={{ width: '8px', fontWeight: 700, textAlign: 'center' }}>:</td>
-                        <td style={{ fontWeight: 700 }}>{isNoReceipt ? 'Parkir Liar' : catShort}</td>
+                        <td style={{ fontWeight: 700 }}>{isNoReceipt ? t('Unofficial Parking') : t(catShort)}</td>
                       </tr>
                       <tr>
-                        <td style={{ fontWeight: 700, color: '#1e293b', padding: '1px 2px 1px 0' }}>Driver</td>
+                        <td style={{ fontWeight: 700, color: '#1e293b', padding: '1px 2px 1px 0' }}>{t('Driver')}</td>
                         <td style={{ fontWeight: 700, textAlign: 'center' }}>:</td>
                         <td>{ex.driver_name || ex.submitted_by_name || '-'}</td>
                       </tr>
                       <tr>
-                        <td style={{ fontWeight: 700, color: '#1e293b', padding: '1px 2px 1px 0' }}>Trip</td>
+                        <td style={{ fontWeight: 700, color: '#1e293b', padding: '1px 2px 1px 0' }}>{t('Trip')}</td>
                         <td style={{ fontWeight: 700, textAlign: 'center' }}>:</td>
                         <td style={{ wordBreak: 'break-word' }}>{tripText}</td>
                       </tr>
                       <tr>
-                        <td style={{ fontWeight: 700, color: '#1e293b', padding: '1px 2px 1px 0' }}>Keterangan</td>
+                        <td style={{ fontWeight: 700, color: '#1e293b', padding: '1px 2px 1px 0' }}>{t('Description')}</td>
                         <td style={{ fontWeight: 700, textAlign: 'center' }}>:</td>
-                        <td style={{ wordBreak: 'break-word' }}>{ex.description || (isNoReceipt ? 'Parkir Tanpa Struk' : catShort)}</td>
+                        <td style={{ wordBreak: 'break-word' }}>{ex.description || (isNoReceipt ? t('Parking Without Receipt') : t(catShort))}</td>
                       </tr>
                       <tr>
-                        <td style={{ fontWeight: 700, color: '#1e293b', padding: '3px 2px 1px 0', borderTop: '1px solid #cbd5e1' }}>Tarif</td>
+                        <td style={{ fontWeight: 700, color: '#1e293b', padding: '3px 2px 1px 0', borderTop: '1px solid #cbd5e1' }}>{t('Amount')}</td>
                         <td style={{ fontWeight: 700, textAlign: 'center', paddingTop: '3px', borderTop: '1px solid #cbd5e1' }}>:</td>
                         <td className="mono" style={{ fontWeight: 800, fontSize: '11px', paddingTop: '3px', borderTop: '1px solid #cbd5e1' }}>
                           {formatRp(ex._effectiveAmount)}
@@ -834,10 +838,10 @@ export const ReceiptReportSheet: React.FC<ReceiptReportSheetProps> = ({
           }}
         >
           <span className="mono" style={{ fontSize: '16px', fontWeight: 900, color: '#0f172a' }}>
-            Total Transaksi : {formatRp(grandTotal)}
+            {t('Total Usage')} : {formatRp(grandTotal)}
           </span>
           <span className="mono" style={{ fontSize: '11.5px', fontWeight: 700, color: '#334155' }}>
-            Total Dana Terpakai (Used) : {formatRp(grandTotal)} • {filteredExpenses.length} Struk
+            {t(`Total Dana Terpakai (Used) : ${formatRp(grandTotal)} • ${filteredExpenses.length} Struk`)}
           </span>
         </div>
       </div>

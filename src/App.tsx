@@ -74,7 +74,7 @@ import {
 } from './components/MapView';
 import { LanguageSwitcher } from './components/LanguageSwitcher';
 import { DisplayModeToggle } from './components/DisplayModeToggle';
-import { useAppLanguage, startDomTranslationObserver, translateDomTree, translateNotificationText, type SupportedLang } from './utils/i18n';
+import { useAppLanguage, t as translatePhrase, startDomTranslationObserver, translateDomTree, translateNotificationText, type SupportedLang } from './utils/i18n';
 import { evaluateGanjilGenap, resolveEffectivePlateParity } from './utils/ganjilGenap';
 import { computeDriverActiveLeg, fetchBestRoadRoute, haversineMeters, type DriverActiveLeg } from './utils/roadRouting';
 import { SamsungBusLogo } from './components/SamsungBusLogo';
@@ -332,32 +332,32 @@ function getSlotWindow(dateOrIso: string | Date): string {
 }
 
 function getScheduleSlotBrief(isoOrDateStr: string, targetLang?: SupportedLang): string {
+  const lang = targetLang || 'en';
   try {
     const d = new Date(isoOrDateStr);
-    if (Number.isNaN(d.getTime())) return 'Jadwal khusus';
-    const lang = targetLang || 'id';
+    if (Number.isNaN(d.getTime())) return translatePhrase('Custom schedule', lang);
     const locale = lang === 'en' ? 'en-US' : lang === 'ko' ? 'ko-KR' : 'id-ID';
     const dayName = d.toLocaleDateString(locale, { weekday: 'short' });
     const dateNum = d.toLocaleDateString(locale, { day: 'numeric', month: 'short' });
     const slot = getSlotWindow(d);
-    return `${dayName}, ${dateNum} at ${slot}`;
+    return `${dayName}, ${dateNum} • ${slot}`;
   } catch {
-    return 'Jadwal khusus';
+    return translatePhrase('Custom schedule', lang);
   }
 }
 
 export function getScheduleSlotDisplay(isoOrDateStr: string, targetLang?: SupportedLang): string {
+  const lang = targetLang || 'en';
   try {
     const d = new Date(isoOrDateStr);
-    if (Number.isNaN(d.getTime())) return 'Jadwal khusus';
-    const lang = targetLang || 'id';
+    if (Number.isNaN(d.getTime())) return translatePhrase('Custom schedule', lang);
     const locale = lang === 'en' ? 'en-US' : lang === 'ko' ? 'ko-KR' : 'id-ID';
     const dayName = d.toLocaleDateString(locale, { weekday: 'long' });
     const dateNum = d.toLocaleDateString(locale, { day: 'numeric', month: 'long', year: 'numeric' });
     const slot = getSlotWindow(d);
     return `${dayName}, ${dateNum} • ${slot}`;
   } catch {
-    return 'Jadwal khusus';
+    return translatePhrase('Custom schedule', lang);
   }
 }
 
