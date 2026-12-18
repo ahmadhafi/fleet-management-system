@@ -16,7 +16,7 @@
     "db:seed": "tsx scripts/seed-demo.ts",
     "cpanel:refresh": "git pull origin main && mkdir -p tmp && touch tmp/restart.txt",
     "test": "vitest run",
-    "lint": "oxlint"
+    "lint": "oxlint src tests scripts"
   },
   "dependencies": {
     "@libsql/client": "^0.18.0",
