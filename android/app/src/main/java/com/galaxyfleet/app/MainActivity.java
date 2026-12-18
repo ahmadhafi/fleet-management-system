@@ -10,6 +10,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -28,6 +29,7 @@ import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.GeolocationPermissions;
 import android.webkit.JavascriptInterface;
+import android.webkit.PermissionRequest;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -60,6 +62,7 @@ import java.util.Locale;
 public class MainActivity extends AppCompatActivity {
     private static final int REQ_RUNTIME_PERMS = 2001;
     private static final int REQ_BG_LOCATION = 2002;
+    private static final int REQ_WEB_CAMERA = 2003;
 
     private WebView webView;
     private WebView activePrintWebView;
@@ -69,6 +72,7 @@ public class MainActivity extends AppCompatActivity {
 
     private ValueCallback<Uri[]> pendingFileCallback;
     private Uri pendingCameraPhotoUri;
+    private PermissionRequest pendingWebPermissionRequest;
     private boolean fsiDialogShown = false;
 
     private final ActivityResultLauncher<Intent> fileChooserLauncher = registerForActivityResult(
@@ -356,6 +360,71 @@ public class MainActivity extends AppCompatActivity {
             }
 
             @Override
+            public Bitmap getDefaultVideoPoster() {
+                return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
+            }
+
+            @Override
+            public void onPermissionRequest(final PermissionRequest request) {
+                runOnUiThread(() -> {
+                    if (request == null) return;
+                    Uri originUri = request.getOrigin();
+                    String host = (originUri != null && originUri.getHost() != null)
+                            ? originUri.getHost().toLowerCase(Locale.ROOT)
+                            : "";
+                    String serverHost = Uri.parse(Prefs.getServerUrl(MainActivity.this)).getHost();
+                    boolean trustedOrigin = host.equalsIgnoreCase(serverHost)
+                            || host.endsWith(".galaxyfleet.web.id")
+                            || host.equals("galaxyfleet.web.id")
+                            || "localhost".equals(host)
+                            || "127.0.0.1".equals(host);
+                    if (!trustedOrigin) {
+                        request.deny();
+                        return;
+                    }
+
+                    boolean wantsCamera = false;
+                    String[] resources = request.getResources();
+                    if (resources != null) {
+                        for (String r : resources) {
+                            if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(r)) {
+                                wantsCamera = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!wantsCamera) {
+                        request.deny();
+                        return;
+                    }
+
+                    if (ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                        request.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE});
+                    } else {
+                        if (pendingWebPermissionRequest != null) {
+                            try {
+                                pendingWebPermissionRequest.deny();
+                            } catch (Throwable ignored) {}
+                        }
+                        pendingWebPermissionRequest = request;
+                        ActivityCompat.requestPermissions(
+                                MainActivity.this,
+                                new String[]{Manifest.permission.CAMERA},
+                                REQ_WEB_CAMERA
+                        );
+                    }
+                });
+            }
+
+            @Override
+            public void onPermissionRequestCanceled(PermissionRequest request) {
+                if (pendingWebPermissionRequest == request) {
+                    pendingWebPermissionRequest = null;
+                }
+                super.onPermissionRequestCanceled(request);
+            }
+
+            @Override
             public boolean onShowFileChooser(WebView wv, ValueCallback<Uri[]> filePathCallback, FileChooserParams fileChooserParams) {
                 if (pendingFileCallback != null) {
                     pendingFileCallback.onReceiveValue(null);
@@ -631,6 +700,23 @@ public class MainActivity extends AppCompatActivity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_WEB_CAMERA) {
+            PermissionRequest req = pendingWebPermissionRequest;
+            pendingWebPermissionRequest = null;
+            if (req != null) {
+                boolean granted = grantResults != null
+                        && grantResults.length > 0
+                        && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+                try {
+                    if (granted) {
+                        req.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE});
+                    } else {
+                        req.deny();
+                    }
+                } catch (Throwable ignored) {}
+            }
+            return;
+        }
         if (requestCode == REQ_RUNTIME_PERMS || requestCode == REQ_BG_LOCATION) {
             if (!Prefs.getAuthToken(this).isEmpty()) {
                 startOrSyncService();
@@ -848,6 +934,18 @@ public class MainActivity extends AppCompatActivity {
         @JavascriptInterface
         public void openBatterySettings() {
             runOnUiThread(MainActivity.this::openBatteryOptimizationPrompt);
+        }
+
+        @JavascriptInterface
+        public void openAppSettings() {
+            runOnUiThread(() -> {
+                try {
+                    Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                    intent.setData(Uri.parse("package:" + getPackageName()));
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(intent);
+                } catch (Throwable ignored) {}
+            });
         }
 
         @JavascriptInterface

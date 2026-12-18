@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Maximize2, Printer, X } from 'lucide-react';
 import { generateQrMatrix } from '../utils/qrCode';
+import { useAppLanguage } from '../utils/i18n';
 
 export function buildQrSvgMarkup(value: string, size = 320): string {
   const matrix = generateQrMatrix(value);
@@ -20,9 +22,10 @@ export function buildQrSvgMarkup(value: string, size = 320): string {
 
 export function buildPrintableRouteQrHtml(input: {
   routeQrCode: string;
-  corridorCode: string;
-  corridorName: string;
+  routeCode: string;
+  routeName: string;
   busCode?: string | null;
+  corridorName?: string | null;
   stopNames?: string[];
 }): string {
   const esc = (s: unknown) =>
@@ -37,7 +40,7 @@ export function buildPrintableRouteQrHtml(input: {
 <html lang="id">
 <head>
   <meta charset="UTF-8" />
-  <title>GalaxyFleet Route Boarding QR - ${esc(input.corridorName)}</title>
+  <title>GalaxyFleet Route Boarding QR - ${esc(input.routeName)}</title>
   <style>
     * { box-sizing: border-box; }
     body { margin: 0; padding: 24px; font-family: 'Segoe UI', Arial, sans-serif; background: #f8fafc; color: #0f172a; display: flex; justify-content: center; }
@@ -62,20 +65,20 @@ export function buildPrintableRouteQrHtml(input: {
   <div class="poster">
     <div class="header">
       <div class="brand">GALAXYFLEET • SEIN-P SHUTTLE BUS</div>
-      <div class="title">${esc(input.corridorName)}</div>
-      <div class="sub">FIXED ROUTE BOARDING QR${input.busCode ? ` • ${esc(input.busCode)}` : ''}</div>
+      <div class="title">${esc(input.routeName)}</div>
+      <div class="sub">FIXED ROUTE BOARDING QR${input.busCode ? ` • BUS ${esc(input.busCode)}` : ''}${input.corridorName ? ` • ${esc(input.corridorName)}` : ''}</div>
     </div>
     <div class="body">
       <div class="qr-wrap">${svg}</div>
       <div class="code-pill">${esc(input.routeQrCode)}</div>
       <div class="instructions">
         <strong>Penumpang / Passengers:</strong><br/>
-        Buka aplikasi <strong>GalaxyFleet</strong> &rarr; menu <strong>Shuttle Bus</strong> &rarr; tekan <strong>Scan QR Bus Rute</strong> saat naik bus.<br/>
+        Buka aplikasi <strong>GalaxyFleet</strong> &rarr; menu <strong>Shuttle Bus</strong> &rarr; tekan <strong>Scan QR Rute Bus</strong> saat naik bus.<br/>
         <em>Open GalaxyFleet &rarr; Shuttle Bus &rarr; tap Scan Bus Route QR when boarding.</em>
       </div>
       ${stopsText ? `<div class="stops"><strong>Titik Utama / Main-Road Stops:</strong><br/>${esc(stopsText)}</div>` : ''}
     </div>
-    <div class="footer">FIXED PERMANENT QR FOR ROUTE ${esc(input.corridorCode)} • PRINT &amp; DISPLAY AT BUS DOOR</div>
+    <div class="footer">FIXED PERMANENT QR FOR ROUTE ${esc(input.routeCode)} • PRINT &amp; DISPLAY AT BUS DOOR</div>
   </div>
 </body>
 </html>`;
@@ -100,6 +103,7 @@ export const QrCodeSvg: React.FC<QrCodeSvgProps> = ({
   modalSubtitle,
   onPrint,
 }) => {
+  const { t } = useAppLanguage();
   const [expanded, setExpanded] = useState(false);
   const matrix = useMemo(() => generateQrMatrix(value), [value]);
   const n = matrix.length;
@@ -136,13 +140,125 @@ export const QrCodeSvg: React.FC<QrCodeSvgProps> = ({
     return renderSvg(size);
   }
 
+  const modalNode =
+    expanded && typeof document !== 'undefined'
+      ? createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            onClick={() => setExpanded(false)}
+            style={{
+              position: 'fixed',
+              inset: 0,
+              zIndex: 99999,
+              background: 'rgba(15, 23, 42, 0.82)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: '16px',
+            }}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                width: '100%',
+                maxWidth: '380px',
+                background: '#ffffff',
+                color: '#0f172a',
+                borderRadius: '16px',
+                padding: '20px',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                gap: '12px',
+                boxShadow: '0 20px 50px rgba(0,0,0,0.4)',
+              }}
+            >
+              <div style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontWeight: 900, fontSize: '15px', color: '#0072de' }}>
+                    {modalTitle || label || 'QR Code'}
+                  </div>
+                  {modalSubtitle && (
+                    <div style={{ fontSize: '12px', color: '#475569', fontWeight: 600 }}>{modalSubtitle}</div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  aria-label={t('Close')}
+                  onClick={() => setExpanded(false)}
+                  style={{
+                    border: '1px solid #cbd5e1',
+                    background: '#f8fafc',
+                    color: '#0f172a',
+                    borderRadius: '8px',
+                    width: '32px',
+                    height: '32px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: 'pointer',
+                    flexShrink: 0,
+                  }}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              <div style={{ padding: '10px', background: '#ffffff', borderRadius: '12px', border: '2px solid #0072de' }}>
+                {renderSvg(260)}
+              </div>
+
+              <div
+                style={{
+                  fontFamily: 'monospace',
+                  fontWeight: 900,
+                  fontSize: '15px',
+                  color: '#005bb5',
+                  background: '#ebf5ff',
+                  border: '1px solid #93c5fd',
+                  borderRadius: '8px',
+                  padding: '6px 12px',
+                  textAlign: 'center',
+                  wordBreak: 'break-all',
+                }}
+              >
+                {value}
+              </div>
+
+              <div style={{ display: 'flex', gap: '8px', width: '100%', justifyContent: 'center', flexWrap: 'wrap' }}>
+                {onPrint && (
+                  <button
+                    type="button"
+                    className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                    onClick={() => {
+                      onPrint();
+                    }}
+                  >
+                    <Printer size={14} /> {t('Print Route QR')}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                  onClick={() => setExpanded(false)}
+                >
+                  {t('Close')}
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )
+      : null;
+
   return (
     <>
       <button
         type="button"
         onClick={() => setExpanded(true)}
-        title="Tap to expand QR"
-        aria-label={label ? `Expand ${label}` : `Expand QR Code ${value}`}
+        title={t('Tap to expand QR')}
+        aria-label={label ? `${t('Tap to expand QR')}: ${label}` : `${t('Tap to expand QR')}: ${value}`}
         style={{
           position: 'relative',
           padding: 0,
@@ -173,114 +289,7 @@ export const QrCodeSvg: React.FC<QrCodeSvgProps> = ({
           <Maximize2 size={10} />
         </span>
       </button>
-
-      {expanded && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          onClick={() => setExpanded(false)}
-          style={{
-            position: 'fixed',
-            inset: 0,
-            zIndex: 9999,
-            background: 'rgba(15, 23, 42, 0.78)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: '16px',
-          }}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              width: '100%',
-              maxWidth: '380px',
-              background: '#ffffff',
-              color: '#0f172a',
-              borderRadius: '16px',
-              padding: '20px',
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              gap: '12px',
-              boxShadow: '0 20px 50px rgba(0,0,0,0.35)',
-            }}
-          >
-            <div style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-              <div style={{ minWidth: 0 }}>
-                <div style={{ fontWeight: 900, fontSize: '15px', color: '#0072de' }}>
-                  {modalTitle || label || 'QR Code'}
-                </div>
-                {modalSubtitle && (
-                  <div style={{ fontSize: '12px', color: '#475569', fontWeight: 600 }}>{modalSubtitle}</div>
-                )}
-              </div>
-              <button
-                type="button"
-                aria-label="Close expanded QR"
-                onClick={() => setExpanded(false)}
-                style={{
-                  border: '1px solid #cbd5e1',
-                  background: '#f8fafc',
-                  color: '#0f172a',
-                  borderRadius: '8px',
-                  width: '32px',
-                  height: '32px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  cursor: 'pointer',
-                  flexShrink: 0,
-                }}
-              >
-                <X size={16} />
-              </button>
-            </div>
-
-            <div style={{ padding: '10px', background: '#ffffff', borderRadius: '12px', border: '2px solid #0072de' }}>
-              {renderSvg(260)}
-            </div>
-
-            <div
-              style={{
-                fontFamily: 'monospace',
-                fontWeight: 900,
-                fontSize: '15px',
-                color: '#005bb5',
-                background: '#ebf5ff',
-                border: '1px solid #93c5fd',
-                borderRadius: '8px',
-                padding: '6px 12px',
-                textAlign: 'center',
-                wordBreak: 'break-all',
-              }}
-            >
-              {value}
-            </div>
-
-            <div style={{ display: 'flex', gap: '8px', width: '100%', justifyContent: 'center' }}>
-              {onPrint && (
-                <button
-                  type="button"
-                  className="gf-btn gf-btn-primary gf-btn-sm pressable"
-                  onClick={() => {
-                    onPrint();
-                  }}
-                >
-                  <Printer size={14} /> Print QR Poster
-                </button>
-              )}
-              <button
-                type="button"
-                className="gf-btn gf-btn-secondary gf-btn-sm pressable"
-                onClick={() => setExpanded(false)}
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {modalNode}
     </>
   );
 };

@@ -1787,10 +1787,12 @@ describe('Shuttle Bus Hardening (Paket A/B), Fleet Manager Batch Approval, PO, B
     expect(qrsRes.status).toBe(200);
     const routeQrs = qrsRes.body.routeQrs || [];
     expect(routeQrs.length).toBeGreaterThanOrEqual(5);
-    const cakungQr = routeQrs.find((q: any) => String(q.corridor_code).includes('CAKUNG'));
-    const otherQr = routeQrs.find((q: any) => q.corridor_code !== cakungQr.corridor_code);
+    const cakungQr = routeQrs.find((q: any) => String(q.route_code).includes('CAKUNG'));
     expect(cakungQr).toBeTruthy();
-    expect(cakungQr.route_qr_code).toBe(`GF-ROUTE:${cakungQr.corridor_code}`);
+    const otherQr = routeQrs.find((q: any) => q.corridor_code !== cakungQr.corridor_code);
+    expect(otherQr).toBeTruthy();
+    expect(cakungQr.route_qr_code).toBe(`GF-ROUTE:${cakungQr.route_code}`);
+    expect(cakungQr.route_qr_code).toBe('GF-ROUTE:CAKUNG');
 
     // Book a Cakung stop for empToken on a fresh date
     const qrDate = '2027-01-20';
@@ -1799,7 +1801,10 @@ describe('Shuttle Bus Hardening (Paket A/B), Fleet Manager Batch Approval, PO, B
       .set('Authorization', `Bearer ${empToken}`);
     const hub = catRes.body.stops.find((s: any) => Number(s.is_hub) === 1);
     const cakungStop = catRes.body.stops.find(
-      (s: any) => !s.is_hub && String(s.corridor_code).toUpperCase() === String(cakungQr.corridor_code).toUpperCase()
+      (s: any) =>
+        !s.is_hub &&
+        (String(s.sub_route_code || '').toUpperCase() === String(cakungQr.route_code).toUpperCase() ||
+          String(s.name || '').toUpperCase().includes('CAKUNG'))
     );
     expect(cakungStop).toBeTruthy();
 
@@ -1840,6 +1845,14 @@ describe('Shuttle Bus Hardening (Paket A/B), Fleet Manager Batch Approval, PO, B
       .send({ route_qr_code: cakungQr.route_qr_code, service_date: qrDate });
     expect(dupScan.status).toBe(200);
     expect(dupScan.body.alreadyBoarded).toBe(true);
+
+    // 4. Legacy macro-corridor QR remains accepted (backward compatible)
+    const legacyScan = await request(app)
+      .post('/api/shuttle/passenger/scan-route-qr')
+      .set('Authorization', `Bearer ${empToken}`)
+      .send({ route_qr_code: `GF-ROUTE:${cakungQr.corridor_code}`, service_date: qrDate });
+    expect(legacyScan.status).toBe(200);
+    expect(legacyScan.body.alreadyBoarded).toBe(true);
   });
 });
 

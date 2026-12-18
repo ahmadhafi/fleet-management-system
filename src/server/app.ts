@@ -14834,8 +14834,8 @@ ${REPORT_PAGE_TOOLBAR_SCRIPT}
   });
 
   const appRoot = resolveAppRoot();
-  const LATEST_APK_VERSION_CODE = 10;
-  const LATEST_APK_VERSION_NAME = '1.7.0';
+  const LATEST_APK_VERSION_CODE = 11;
+  const LATEST_APK_VERSION_NAME = '1.8.0';
   const resolveApkPath = (): string | null => {
     const candidates = [
       path.join(appRoot, 'dist', 'GalaxyFleet.apk'),
@@ -14904,7 +14904,7 @@ ${REPORT_PAGE_TOOLBAR_SCRIPT}
       notifySoundUrl: '/api/app/sound/notify.wav',
       urgentSoundUrl: '/api/app/sound/urgent.wav',
       releaseNotes:
-        'Rilis v1.7.0: Dukungan penuh Shuttle Bus Driver Fleksibel (GPS layar mati mengikuti armada aktif), QR Code Boarding & scanner kamera, geofencing otomatis + notifikasi bus mendekat, broadcast keterlambatan/mogok bus, auto-waitlist, backup database SQLite 1-klik, dan pemuatan aplikasi lebih cepat.',
+        'Rilis v1.8.0: Perbaikan izin kamera langsung (WebView Camera Permission) untuk Scan QR Rute Bus & Tiket Penumpang, dukungan foto QR cadangan, QR tetap per rute (mis. Cakung, Blok M, Jatinegara) siap cetak & perbesar layar penuh, serta AI penggabungan rute.',
     });
   });
 

@@ -1,3 +1,4 @@
+import { QrCameraScanner } from './QrCameraScanner';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -15,7 +16,6 @@ import {
   Search,
   Ticket,
   Users,
-  X,
   XCircle,
 } from 'lucide-react';
 import { apiRequest, getStoredToken } from '../api';
@@ -91,7 +91,6 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
   const [routeScanManualCode, setRouteScanManualCode] = useState<string>('');
   const [routeScanError, setRouteScanError] = useState<string>('');
   const [routeScanBusy, setRouteScanBusy] = useState<boolean>(false);
-  const routeScanVideoRef = useRef<HTMLVideoElement | null>(null);
 
   const hubStop = useMemo(() => stops.find((s) => Number(s.is_hub) === 1 || s.code === 'SEIN_P') || null, [stops]);
   const nonHubStops = useMemo(() => stops.filter((s) => Number(s.is_hub) !== 1 && Number(s.is_active) === 1), [stops]);
@@ -196,8 +195,8 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
         setBanner({
           type: 'success',
           text: res.alreadyBoarded
-            ? `${t('Already Boarded')} • ${res.corridor?.name || ''}`
-            : `${t('Boarding Confirmed')} • ${res.corridor?.name || ''}${res.order?.assigned_bus_code ? ` (${res.order.assigned_bus_code})` : ''}`,
+            ? `${t('Already Boarded')} • ${res.route?.name || res.corridor?.name || ''}`
+            : `${t('Boarding Confirmed')} • ${res.route?.name || res.corridor?.name || ''}${res.order?.assigned_bus_code ? ` (${res.order.assigned_bus_code})` : ''}`,
         });
         await loadShuttleData(true);
       } catch (err: any) {
@@ -210,59 +209,6 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
     },
     [serviceDate, loadShuttleData, t]
   );
-
-  useEffect(() => {
-    if (!routeScanOpen) return;
-    let cancelled = false;
-    let stream: MediaStream | null = null;
-    let scanTimer: number | null = null;
-
-    const startCamera = async () => {
-      try {
-        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-          setRouteScanError(t('Camera access unavailable on this browser. Type the Route QR code manually below.'));
-          return;
-        }
-        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
-        if (cancelled) {
-          stream.getTracks().forEach((tr) => tr.stop());
-          return;
-        }
-        if (routeScanVideoRef.current) {
-          routeScanVideoRef.current.srcObject = stream;
-          await routeScanVideoRef.current.play().catch(() => {});
-        }
-        const DetectorCtor = (window as any).BarcodeDetector;
-        if (!DetectorCtor) {
-          setRouteScanError(t('Live QR auto-detect is not supported on this browser; type the GF-ROUTE code shown on the bus.'));
-          return;
-        }
-        const detector = new DetectorCtor({ formats: ['qr_code'] });
-        let handled = false;
-        scanTimer = window.setInterval(async () => {
-          if (cancelled || handled || !routeScanVideoRef.current || routeScanVideoRef.current.readyState < 2) return;
-          try {
-            const codes = await detector.detect(routeScanVideoRef.current);
-            const raw = codes?.[0]?.rawValue ? String(codes[0].rawValue).trim() : '';
-            if (raw && !handled) {
-              handled = true;
-              setRouteScanManualCode(raw);
-              await handlePassengerScanRouteQr(raw, routeScanOrderId);
-            }
-          } catch {}
-        }, 450);
-      } catch (err: any) {
-        setRouteScanError(err?.message || t('Unable to open camera for QR scanning.'));
-      }
-    };
-    startCamera();
-
-    return () => {
-      cancelled = true;
-      if (scanTimer !== null) window.clearInterval(scanTimer);
-      if (stream) stream.getTracks().forEach((tr) => tr.stop());
-    };
-  }, [routeScanOpen, routeScanOrderId, handlePassengerScanRouteQr, t]);
 
   const activeTrackedOrder = useMemo(
     () => trackedOrders.find((x) => Number(x.order_id) === Number(trackedOrderId)) || trackedOrders[0] || null,
@@ -1709,66 +1655,24 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
             </div>
 
             {routeScanOpen && (
-              <div
+              <QrCameraScanner
                 id="shuttle-passenger-route-qr-scanner"
-                style={{
-                  padding: '12px',
-                  borderRadius: '12px',
-                  background: '#0f172a',
-                  color: '#ffffff',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '8px',
+                inputId="shuttle-passenger-route-qr-input"
+                submitId="shuttle-passenger-route-qr-submit"
+                title={t('Scan Fixed Route QR displayed on Bus / Driver')}
+                manualPlaceholder={t('Or type Route QR (e.g. GF-ROUTE:CAKUNG)')}
+                submitLabel={t('Confirm Boarding')}
+                manualValue={routeScanManualCode}
+                onManualChange={setRouteScanManualCode}
+                busy={routeScanBusy}
+                externalError={routeScanError}
+                onDetected={(raw) => handlePassengerScanRouteQr(raw, routeScanOrderId)}
+                onClose={() => {
+                  setRouteScanOpen(false);
+                  setRouteScanOrderId(null);
+                  setRouteScanError('');
                 }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-                  <div style={{ fontSize: '12.5px', fontWeight: 800, display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <QrCode size={14} color="#93c5fd" />
-                    <span>{t('Scan Fixed Route QR displayed on Bus / Driver')}</span>
-                  </div>
-                  <button
-                    type="button"
-                    className="gf-btn gf-btn-secondary gf-btn-sm pressable"
-                    style={{ minHeight: '26px', padding: '0 8px' }}
-                    onClick={() => {
-                      setRouteScanOpen(false);
-                      setRouteScanOrderId(null);
-                      setRouteScanError('');
-                    }}
-                  >
-                    <X size={13} /> {t('Close')}
-                  </button>
-                </div>
-                <video
-                  ref={routeScanVideoRef}
-                  muted
-                  playsInline
-                  style={{ width: '100%', maxHeight: '220px', borderRadius: '8px', background: '#000000', objectFit: 'cover' }}
-                />
-                {routeScanError && (
-                  <div style={{ fontSize: '11.5px', color: '#fcd34d', fontWeight: 700 }}>{routeScanError}</div>
-                )}
-                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
-                  <input
-                    id="shuttle-passenger-route-qr-input"
-                    type="text"
-                    className="gf-input"
-                    style={{ flex: '1 1 160px', height: '32px', fontSize: '12px' }}
-                    placeholder={t('Or type Route QR (e.g. GF-ROUTE:BEKASI_BARAT_CAKUNG)')}
-                    value={routeScanManualCode}
-                    onChange={(e) => setRouteScanManualCode(e.target.value)}
-                  />
-                  <button
-                    id="shuttle-passenger-route-qr-submit"
-                    type="button"
-                    className="gf-btn gf-btn-primary gf-btn-sm pressable"
-                    disabled={routeScanBusy || !routeScanManualCode.trim()}
-                    onClick={() => handlePassengerScanRouteQr(routeScanManualCode.trim(), routeScanOrderId)}
-                  >
-                    <CheckCircle2 size={13} /> {t('Confirm Boarding')}
-                  </button>
-                </div>
-              </div>
+              />
             )}
 
             {allMyOrders.length === 0 ? (

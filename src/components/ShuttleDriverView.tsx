@@ -12,7 +12,6 @@ import {
   RefreshCw,
   User,
   Users,
-  X,
 } from 'lucide-react';
 import { apiRequest, getStoredToken } from '../api';
 import { useAppLanguage } from '../utils/i18n';
@@ -21,6 +20,7 @@ import { LanguageSwitcher } from './LanguageSwitcher';
 import { MapView, type ShuttleMapOverlay, type ShuttleStopMapPin } from './MapView';
 import { openPrintableHtmlDocument } from './ReceiptReportSheet';
 import { QrCodeSvg, buildPrintableRouteQrHtml } from './QrCodeSvg';
+import { QrCameraScanner } from './QrCameraScanner';
 import { SamsungBusLogo } from './SamsungBusLogo';
 import { EmptyState, StatusBadge } from './ui';
 
@@ -59,8 +59,6 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
   const [mapExpanded, setMapExpanded] = useState<boolean>(false);
   const [ticketScanCode, setTicketScanCode] = useState<string>('');
   const [qrScannerRunId, setQrScannerRunId] = useState<number | null>(null);
-  const [qrScannerError, setQrScannerError] = useState<string>('');
-  const qrVideoRef = useRef<HTMLVideoElement | null>(null);
   const [incidentOpenRunId, setIncidentOpenRunId] = useState<number | null>(null);
   const [incidentForm, setIncidentForm] = useState<{
     incident_status: 'DELAYED' | 'BREAKDOWN' | 'RESOLVED';
@@ -74,7 +72,7 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
     replacement_plate: '',
   });
   const [banner, setBanner] = useState<{ type: 'success' | 'info' | 'danger'; text: string } | null>(null);
-  const [routeQrs, setRouteQrs] = useState<Array<{ corridor_code: string; corridor_name: string; route_qr_code: string; stop_names: string[] }>>([]);
+  const [routeQrs, setRouteQrs] = useState<Array<{ route_code: string; route_name: string; default_bus_code?: string | null; corridor_code: string; corridor_name: string; route_qr_code: string; stop_names: string[] }>>([]);
   const [selectedRouteQrCode, setSelectedRouteQrCode] = useState<string>('');
   const sseDebounceRef = useRef<number | null>(null);
 
@@ -95,13 +93,13 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
         setIsFlexiblePoolDriver(Boolean(res.is_flexible_pool_driver));
         setRuns(nextRuns);
         setRouteQrs(nextQrs);
-        const preferredCorr =
-          nextRuns.find((r) => r.trip_status === 'IN_PROGRESS')?.corridor_code ||
-          nextRuns[0]?.corridor_code ||
-          nextBus?.default_corridor_code ||
-          nextQrs[0]?.corridor_code ||
-          '';
-        setSelectedRouteQrCode((prev) => prev || String(preferredCorr || ''));
+        const activeRun = nextRuns.find((r) => r.trip_status === 'IN_PROGRESS') || nextRuns[0];
+        const busCodeHint = String(activeRun?.bus_code || nextBus?.bus_code || '').toUpperCase();
+        const matchedQr =
+          nextQrs.find((q: any) => busCodeHint && String(q.default_bus_code || '').toUpperCase() === busCodeHint) ||
+          nextQrs.find((q: any) => activeRun?.corridor_code && q.corridor_code === activeRun.corridor_code) ||
+          nextQrs[0];
+        setSelectedRouteQrCode((prev) => prev || String(matchedQr?.route_code || ''));
         const anyInProgress = nextRuns.some((r) => r.trip_status === 'IN_PROGRESS');
         onActiveTripStateChange?.(anyInProgress);
         if (nextRuns.length > 0) {
@@ -296,62 +294,6 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
       setBusy(false);
     }
   };
-
-  useEffect(() => {
-    if (!qrScannerRunId) return;
-    let cancelled = false;
-    let stream: MediaStream | null = null;
-    let scanTimer: number | null = null;
-    setQrScannerError('');
-
-    const startCamera = async () => {
-      try {
-        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-          setQrScannerError(t('Camera access unavailable on this browser. Type ticket code manually.'));
-          return;
-        }
-        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
-        if (cancelled) {
-          stream.getTracks().forEach((tr) => tr.stop());
-          return;
-        }
-        if (qrVideoRef.current) {
-          qrVideoRef.current.srcObject = stream;
-          await qrVideoRef.current.play().catch(() => {});
-        }
-        const DetectorCtor = (window as any).BarcodeDetector;
-        if (!DetectorCtor) {
-          setQrScannerError(t('Live QR auto-detect is not supported on this browser; type the GF-SHT code shown below the QR.'));
-          return;
-        }
-        const detector = new DetectorCtor({ formats: ['qr_code'] });
-        let handled = false;
-        scanTimer = window.setInterval(async () => {
-          if (cancelled || handled || !qrVideoRef.current || qrVideoRef.current.readyState < 2) return;
-          try {
-            const codes = await detector.detect(qrVideoRef.current);
-            const raw = codes?.[0]?.rawValue ? String(codes[0].rawValue).trim() : '';
-            if (raw && !handled) {
-              handled = true;
-              const targetRunId = qrScannerRunId;
-              setQrScannerRunId(null);
-              setTicketScanCode(raw);
-              await handleMarkAttendance(targetRunId, { ticket_code: raw, attendance_status: 'BOARDED' });
-            }
-          } catch {}
-        }, 450);
-      } catch (err: any) {
-        setQrScannerError(err?.message || t('Unable to open camera for QR scanning.'));
-      }
-    };
-    startCamera();
-
-    return () => {
-      cancelled = true;
-      if (scanTimer !== null) window.clearInterval(scanTimer);
-      if (stream) stream.getTracks().forEach((tr) => tr.stop());
-    };
-  }, [qrScannerRunId]);
 
   const handleCompleteRun = async (runId: number) => {
     setBusy(true);
@@ -614,18 +556,19 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
       {/* Fixed Route Boarding QR Card (Permanent per route — Driver prints or expands for passengers to scan) */}
       {routeQrs.length > 0 && (() => {
         const activeQrObj =
-          routeQrs.find((q) => String(q.corridor_code).toUpperCase() === String(selectedRouteQrCode).toUpperCase()) ||
+          routeQrs.find((q) => String(q.route_code).toUpperCase() === String(selectedRouteQrCode).toUpperCase()) ||
           routeQrs[0];
         const printPoster = () => {
           openPrintableHtmlDocument(
             buildPrintableRouteQrHtml({
               routeQrCode: activeQrObj.route_qr_code,
-              corridorCode: activeQrObj.corridor_code,
+              routeCode: activeQrObj.route_code,
+              routeName: activeQrObj.route_name,
               corridorName: activeQrObj.corridor_name,
-              busCode: bus?.bus_code || null,
+              busCode: activeQrObj.default_bus_code || bus?.bus_code || null,
               stopNames: activeQrObj.stop_names || [],
             }),
-            { title: `Route QR - ${activeQrObj.corridor_name}` }
+            { title: `Route QR - ${activeQrObj.route_name}` }
           );
         };
         return (
@@ -654,12 +597,12 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
                 aria-label={t('Select Route QR')}
                 className="gf-select"
                 style={{ height: '32px', fontSize: '12px', fontWeight: 700, minWidth: '185px', width: 'auto' }}
-                value={activeQrObj.corridor_code}
+                value={activeQrObj.route_code}
                 onChange={(e) => setSelectedRouteQrCode(e.target.value)}
               >
                 {routeQrs.map((q) => (
-                  <option key={q.corridor_code} value={q.corridor_code}>
-                    {q.corridor_name}
+                  <option key={q.route_code} value={q.route_code}>
+                    {q.route_name}
                   </option>
                 ))}
               </select>
@@ -669,14 +612,14 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
               <QrCodeSvg
                 value={activeQrObj.route_qr_code}
                 size={88}
-                label={`Route QR ${activeQrObj.corridor_name}`}
-                modalTitle={activeQrObj.corridor_name}
+                label={`Route QR ${activeQrObj.route_name}`}
+                modalTitle={activeQrObj.route_name}
                 modalSubtitle={t('Passengers scan this fixed Route QR when boarding')}
                 onPrint={printPoster}
               />
               <div style={{ flex: 1, minWidth: '180px', display: 'flex', flexDirection: 'column', gap: '5px' }}>
                 <div style={{ fontWeight: 900, fontSize: '14px', color: 'var(--color-text-primary)' }}>
-                  {activeQrObj.corridor_name}
+                  {activeQrObj.route_name}
                 </div>
                 <div
                   style={{
@@ -941,41 +884,22 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
                   )}
 
                   {qrScannerRunId === Number(run.id) && (
-                    <div
+                    <QrCameraScanner
                       id="shuttle-qr-scanner-panel"
-                      style={{
-                        padding: '10px',
-                        borderRadius: '10px',
-                        background: '#0f172a',
-                        color: '#ffffff',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: '8px',
+                      title={t('Point camera at Passenger QR Boarding Pass')}
+                      manualPlaceholder={t('GF-SHT ticket code')}
+                      submitLabel={t('Check-In Ticket')}
+                      manualValue={ticketScanCode}
+                      onManualChange={setTicketScanCode}
+                      busy={busy}
+                      onClose={() => setQrScannerRunId(null)}
+                      onDetected={async (raw) => {
+                        const targetRunId = Number(run.id);
+                        setQrScannerRunId(null);
+                        setTicketScanCode(raw);
+                        await handleMarkAttendance(targetRunId, { ticket_code: raw, attendance_status: 'BOARDED' });
                       }}
-                    >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <strong style={{ fontSize: '12.5px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                          <QrCode size={14} color="#93c5fd" /> {t('Point camera at Passenger QR Boarding Pass')}
-                        </strong>
-                        <button
-                          type="button"
-                          className="gf-btn gf-btn-secondary gf-btn-sm pressable"
-                          style={{ minHeight: '26px', padding: '0 8px' }}
-                          onClick={() => setQrScannerRunId(null)}
-                        >
-                          <X size={13} /> {t('Close')}
-                        </button>
-                      </div>
-                      <video
-                        ref={qrVideoRef}
-                        muted
-                        playsInline
-                        style={{ width: '100%', maxHeight: '220px', borderRadius: '8px', background: '#000000', objectFit: 'cover' }}
-                      />
-                      {qrScannerError && (
-                        <div style={{ fontSize: '11.5px', color: '#fcd34d', fontWeight: 700 }}>{qrScannerError}</div>
-                      )}
-                    </div>
+                    />
                   )}
 
                   {/* Stop-by-Stop Passenger Manifest with 1-Tap Boarded / No-Show */}

@@ -679,9 +679,9 @@ export function App() {
   const [pushSubscribed, setPushSubscribed] = useState<boolean>(false);
   const [showInstallGuideModal, setShowInstallGuideModal] = useState<boolean>(false);
   const [latestApkMeta, setLatestApkMeta] = useState<{ versionCode: number; versionName: string; downloadUrl: string }>({
-    versionCode: 10,
-    versionName: '1.7.0',
-    downloadUrl: '/api/app/download-apk?v=1.7.0&c=10',
+    versionCode: 11,
+    versionName: '1.8.0',
+    downloadUrl: '/api/app/download-apk?v=1.8.0&c=11',
   });
   const [activeAlarmRinging, setActiveAlarmRinging] = useState<boolean>(false);
   const lastAppFocusAtRef = useRef<number>(Date.now());

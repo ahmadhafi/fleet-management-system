@@ -159,6 +159,8 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
     driver_sim_expiry: '',
   });
 
+  const [routeQrs, setRouteQrs] = useState<any[]>([]);
+
   // New Main-Road Stop form
   const [stopForm, setStopForm] = useState({
     corridor_code: 'CIKARANG_TAMBUN',
@@ -180,13 +182,15 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
     async (silent = false) => {
       if (!silent) setLoading(true);
       try {
-        const [catRes, waveRes, drvRes, liveRes, batchRes] = await Promise.all([
+        const [catRes, waveRes, drvRes, liveRes, batchRes, qrRes] = await Promise.all([
           apiRequest('/api/shuttle/catalog'),
           apiRequest(`/api/shuttle/waves?service_date=${encodeURIComponent(serviceDate)}`),
           apiRequest('/api/shuttle/bus-drivers').catch(() => ({ busDrivers: [] })),
           apiRequest(`/api/shuttle/live-positions?service_date=${encodeURIComponent(serviceDate)}`).catch(() => ({ buses: [] })),
           apiRequest('/api/shuttle/batch-approvals?status=PENDING_FM_APPROVAL').catch(() => ({ batches: [] })),
+          apiRequest('/api/shuttle/route-qrs').catch(() => ({ routeQrs: [] })),
         ]);
+        setRouteQrs(qrRes.routeQrs || []);
         setCorridors(catRes.corridors || []);
         setStops(catRes.stops || []);
         setBuses(catRes.buses || []);
@@ -2828,27 +2832,24 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
               </p>
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: '10px', alignItems: 'stretch' }}>
-              {corridors
-                .filter((c) => String(c.code || '').toUpperCase() !== 'HUB')
-                .map((c) => {
-                  const qrVal = `GF-ROUTE:${String(c.code).toUpperCase()}`;
-                  const corrStops = stops
-                    .filter((s) => !s.is_hub && String(s.corridor_code || '').toUpperCase() === String(c.code).toUpperCase())
-                    .map((s) => s.short_label || s.name);
+              {routeQrs.map((c: any) => {
+                  const qrVal = String(c.route_qr_code);
                   const printPoster = () => {
                     openPrintableHtmlDocument(
                       buildPrintableRouteQrHtml({
                         routeQrCode: qrVal,
-                        corridorCode: String(c.code).toUpperCase(),
-                        corridorName: c.name,
-                        stopNames: corrStops,
+                        routeCode: c.route_code,
+                        routeName: c.route_name,
+                        corridorName: c.corridor_name,
+                        busCode: c.default_bus_code || null,
+                        stopNames: c.stop_names || [],
                       }),
-                      { title: `Route QR - ${c.name}` }
+                      { title: `Route QR - ${c.route_name}` }
                     );
                   };
                   return (
                     <div
-                      key={c.code}
+                      key={c.route_code}
                       style={{
                         padding: '10px',
                         borderRadius: '10px',
@@ -2863,13 +2864,13 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                       <QrCodeSvg
                         value={qrVal}
                         size={72}
-                        label={`Route QR ${c.name}`}
-                        modalTitle={c.name}
+                        label={`Route QR ${c.route_name}`}
+                        modalTitle={c.route_name}
                         modalSubtitle={t('Fixed Route Boarding QR')}
                         onPrint={printPoster}
                       />
                       <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                        <div style={{ fontWeight: 900, fontSize: '13px', color: 'var(--color-text-primary)' }}>{c.name}</div>
+                        <div style={{ fontWeight: 900, fontSize: '13px', color: 'var(--color-text-primary)' }}>{c.route_name}</div>
                         <div style={{ fontFamily: 'monospace', fontSize: '11px', fontWeight: 800, color: '#0072de', wordBreak: 'break-all' }}>
                           {qrVal}
                         </div>

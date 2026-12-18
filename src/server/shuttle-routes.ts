@@ -1222,13 +1222,20 @@ export function registerShuttleRoutes(app: Express): void {
       const allOrders = ordersByWave.get(wid) || [];
 
       const myOrders = allOrders.filter((o) => Number(o.user_id) === user.id);
-      const isMyBusDriver = user.role === 'DRV' && user.shuttle_bus_id;
-      const busDriverOrders = isMyBusDriver
-        ? allOrders.filter((o) => {
-            const run = runs.find((r: any) => Number(r.id) === Number(o.assigned_run_id));
-            return run && Number(run.bus_id) === Number(user.shuttle_bus_id);
-          })
-        : [];
+      const busDriverOrders =
+        user.role === 'DRV'
+          ? allOrders.filter((o) => {
+              const run = runs.find((r: any) => Number(r.id) === Number(o.assigned_run_id));
+              if (!run) return false;
+              if (run.run_driver_user_id != null) {
+                return Number(run.run_driver_user_id) === Number(user.id);
+              }
+              return (
+                Boolean(user.shuttle_bus_id && Number(run.bus_id) === Number(user.shuttle_bus_id)) ||
+                Number(run.driver_user_id) === Number(user.id)
+              );
+            })
+          : [];
 
       // Demand summary per stop
       const stopDemandMap = new Map<number, { stop_id: number; stop_name: string; short_label: string; corridor_code: string; pax: number }>();
@@ -1306,7 +1313,7 @@ export function registerShuttleRoutes(app: Express): void {
         stop_demand: stopDemandList,
         runs,
         my_orders: myOrders,
-        orders: privileged ? allOrders : isMyBusDriver ? busDriverOrders : myOrders,
+        orders: privileged ? allOrders : user.role === 'DRV' ? busDriverOrders : myOrders,
       };
     });
 
@@ -1888,7 +1895,7 @@ export function registerShuttleRoutes(app: Express): void {
     const rateCards = db.prepare('SELECT * FROM shuttle_rate_cards WHERE is_active = 1').all() as ShuttleRateCardLite[];
     const busMapAll = new Map<number, any>(buses.map((b: any) => [Number(b.id), b]));
     const orders = db
-      .prepare("SELECT * FROM shuttle_orders WHERE wave_id = ? AND status != 'CANCELLED' ORDER BY id ASC")
+      .prepare("SELECT * FROM shuttle_orders WHERE wave_id = ? AND status NOT IN ('CANCELLED', 'WAITLISTED') ORDER BY id ASC")
       .all(waveId) as ShuttleOrderRecord[];
 
     // 19:00 OT wave rule: operates only when OT schedule is active OR >7 passengers booked for a single destination stop
@@ -1902,9 +1909,9 @@ export function registerShuttleRoutes(app: Express): void {
       const maxStopDemand = Math.max(0, ...Array.from(stopPax.values()));
       if (maxStopDemand <= 7) {
         runInTransaction(db, () => {
-          db.prepare("UPDATE shuttle_orders SET assigned_run_id = NULL, status = 'ORDERED' WHERE wave_id = ? AND status != 'CANCELLED'").run(
-            waveId
-          );
+          db.prepare(
+            "UPDATE shuttle_orders SET assigned_run_id = NULL, status = 'ORDERED' WHERE wave_id = ? AND status NOT IN ('CANCELLED', 'WAITLISTED')"
+          ).run(waveId);
           db.prepare('DELETE FROM shuttle_schedule_runs WHERE wave_id = ?').run(waveId);
           db.prepare("UPDATE shuttle_waves SET status = 'OPEN', batch_approval_status = 'DRAFT' WHERE id = ?").run(waveId);
         });
@@ -1961,9 +1968,9 @@ export function registerShuttleRoutes(app: Express): void {
     );
 
     runInTransaction(db, () => {
-      db.prepare("UPDATE shuttle_orders SET assigned_run_id = NULL, status = 'ORDERED' WHERE wave_id = ? AND status != 'CANCELLED'").run(
-        waveId
-      );
+      db.prepare(
+        "UPDATE shuttle_orders SET assigned_run_id = NULL, status = 'ORDERED' WHERE wave_id = ? AND status NOT IN ('CANCELLED', 'WAITLISTED')"
+      ).run(waveId);
       db.prepare('DELETE FROM shuttle_schedule_runs WHERE wave_id = ?').run(waveId);
 
       const insRun = db.prepare(
@@ -1973,7 +1980,14 @@ export function registerShuttleRoutes(app: Express): void {
           is_extra_bus, unit_rate_idr, fm_run_status, status, trip_status
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 'DRAFT', 'SCHEDULED')`
       );
-      const assignOrder = db.prepare("UPDATE shuttle_orders SET assigned_run_id = ?, status = 'ASSIGNED', updated_at = datetime('now') WHERE id = ?");
+      const assignOrder = db.prepare(
+        `UPDATE shuttle_orders
+         SET assigned_run_id = ?,
+             status = CASE WHEN attendance_status = 'BOARDED' THEN 'BOARDED' ELSE 'ASSIGNED' END,
+             waitlist_position = NULL,
+             updated_at = datetime('now')
+         WHERE id = ?`
+      );
 
       for (const dr of enrichedDrafts) {
         const runRes = insRun.run(
@@ -2176,9 +2190,9 @@ export function registerShuttleRoutes(app: Express): void {
 
     runInTransaction(db, () => {
       if (lockedExisting.length === 0) {
-        db.prepare("UPDATE shuttle_orders SET assigned_run_id = NULL, status = 'ORDERED' WHERE wave_id = ? AND status != 'CANCELLED'").run(
-          waveId
-        );
+        db.prepare(
+          "UPDATE shuttle_orders SET assigned_run_id = NULL, status = 'ORDERED' WHERE wave_id = ? AND status NOT IN ('CANCELLED', 'WAITLISTED')"
+        ).run(waveId);
         db.prepare('DELETE FROM shuttle_schedule_runs WHERE wave_id = ?').run(waveId);
       } else {
         // Keep locked runs and their assigned orders intact; only replace SCHEDULED runs
@@ -2188,9 +2202,9 @@ export function registerShuttleRoutes(app: Express): void {
             .all(waveId) as Array<{ id: number }>
         ).map((x) => x.id);
         for (const urId of unlockedRunIds) {
-          db.prepare("UPDATE shuttle_orders SET assigned_run_id = NULL, status = 'ORDERED' WHERE assigned_run_id = ? AND status != 'CANCELLED'").run(
-            urId
-          );
+          db.prepare(
+            "UPDATE shuttle_orders SET assigned_run_id = NULL, status = 'ORDERED' WHERE assigned_run_id = ? AND status NOT IN ('CANCELLED', 'WAITLISTED')"
+          ).run(urId);
           db.prepare('DELETE FROM shuttle_schedule_runs WHERE id = ?').run(urId);
         }
       }
@@ -2202,7 +2216,14 @@ export function registerShuttleRoutes(app: Express): void {
           is_extra_bus, replacement_plate, replacement_note, unit_rate_idr, fm_run_status, status, trip_status
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, 'SCHEDULED')`
       );
-      const assignOrder = db.prepare("UPDATE shuttle_orders SET assigned_run_id = ?, status = 'ASSIGNED', updated_at = datetime('now') WHERE id = ? AND wave_id = ?");
+      const assignOrder = db.prepare(
+        `UPDATE shuttle_orders
+         SET assigned_run_id = ?,
+             status = CASE WHEN attendance_status = 'BOARDED' THEN 'BOARDED' ELSE 'ASSIGNED' END,
+             waitlist_position = NULL,
+             updated_at = datetime('now')
+         WHERE id = ? AND wave_id = ?`
+      );
 
       for (const p of prepared) {
         const runStatus = wave.status === 'PUBLISHED' ? 'PUBLISHED' : 'DRAFT';
@@ -3451,22 +3472,93 @@ export function registerShuttleRoutes(app: Express): void {
     res.json({ run: updated, notifiedPassengers: passengers.length });
   });
 
-  // 12b. Fixed Permanent Route QR Directory & Passenger Scan-to-Board (Passenger scans Driver's printed/displayed Fixed Route QR)
+  // 12b. Fixed Permanent Route QR Directory & Passenger Scan-to-Board (Each individual route like CAKUNG, BLOK M, JATINEGARA has its own permanent QR)
+  const slugifyRouteCode = (val: unknown): string =>
+    String(val || '')
+      .toUpperCase()
+      .replace(/[^A-Z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '');
+
+  const buildFixedRouteQrList = (
+    corridors: ShuttleCorridorRecord[],
+    stops: ShuttleStopRecord[],
+    buses: any[]
+  ) => {
+    const corridorByCode = new Map<string, ShuttleCorridorRecord>(
+      corridors.map((c) => [String(c.code || '').toUpperCase(), c])
+    );
+    const seenRouteCodes = new Set<string>();
+    const list: Array<{
+      route_code: string;
+      route_name: string;
+      default_bus_code: string | null;
+      corridor_code: string;
+      corridor_name: string;
+      route_qr_code: string;
+      stop_count: number;
+      stop_names: string[];
+    }> = [];
+
+    for (const b of buses) {
+      if (Number(b.is_active ?? 1) !== 1) continue;
+      const routeName = String(b.default_route_label || '').trim().toUpperCase();
+      const rawSubCode = String(b.default_sub_route_code || '').trim().toUpperCase();
+      const routeCode = slugifyRouteCode(rawSubCode || routeName);
+      if (!routeCode || seenRouteCodes.has(routeCode)) continue;
+      seenRouteCodes.add(routeCode);
+
+      const corrCode = String(b.default_corridor_code || 'HUB').toUpperCase();
+      const corr = corridorByCode.get(corrCode);
+      const subStops = stops.filter(
+        (s) =>
+          !s.is_hub &&
+          (slugifyRouteCode((s as any).sub_route_code) === routeCode ||
+            slugifyRouteCode((s as any).sub_route_label) === routeCode)
+      );
+      const fallbackCorrStops =
+        subStops.length > 0
+          ? subStops
+          : stops.filter((s) => !s.is_hub && String(s.corridor_code || '').toUpperCase() === corrCode);
+
+      list.push({
+        route_code: routeCode,
+        route_name: routeName || routeCode,
+        default_bus_code: b.bus_code ? String(b.bus_code).trim() : null,
+        corridor_code: corrCode,
+        corridor_name: corr?.name || routeName || corrCode,
+        route_qr_code: `GF-ROUTE:${routeCode}`,
+        stop_count: fallbackCorrStops.length,
+        stop_names: fallbackCorrStops.map((s) => s.short_label || s.name),
+      });
+    }
+
+    // Ensure any corridor without a dedicated bus row still gets a fixed Route QR entry
+    for (const c of corridors) {
+      const cCode = String(c.code || '').toUpperCase();
+      if (cCode === 'HUB' || seenRouteCodes.has(cCode)) continue;
+      const hasBusInCorridor = list.some((item) => item.corridor_code === cCode);
+      if (hasBusInCorridor) continue;
+      seenRouteCodes.add(cCode);
+      const corrStops = stops.filter((s) => !s.is_hub && String(s.corridor_code || '').toUpperCase() === cCode);
+      list.push({
+        route_code: cCode,
+        route_name: c.name,
+        default_bus_code: null,
+        corridor_code: cCode,
+        corridor_name: c.name,
+        route_qr_code: `GF-ROUTE:${cCode}`,
+        stop_count: corrStops.length,
+        stop_names: corrStops.map((s) => s.short_label || s.name),
+      });
+    }
+
+    return list;
+  };
+
   app.get('/api/shuttle/route-qrs', requireAuth, (_req: Request, res: Response) => {
     const db = getDb();
-    const { corridors, stops } = loadShuttleCatalogRows(db);
-    const routeQrs = corridors
-      .filter((c) => String(c.code || '').toUpperCase() !== 'HUB')
-      .map((c) => {
-        const corridorStops = stops.filter((s) => !s.is_hub && String(s.corridor_code || '').toUpperCase() === String(c.code).toUpperCase());
-        return {
-          corridor_code: c.code,
-          corridor_name: c.name,
-          route_qr_code: `GF-ROUTE:${String(c.code).toUpperCase()}`,
-          stop_count: corridorStops.length,
-          stop_names: corridorStops.map((s) => s.short_label || s.name),
-        };
-      });
+    const { corridors, stops, buses } = loadShuttleCatalogRows(db);
+    const routeQrs = buildFixedRouteQrList(corridors, stops, buses);
     res.json({ routeQrs });
   });
 
@@ -3482,33 +3574,54 @@ export function registerShuttleRoutes(app: Express): void {
       return;
     }
 
-    const { corridors, stops } = loadShuttleCatalogRows(db);
+    const { corridors, stops, buses } = loadShuttleCatalogRows(db);
     const stopMap = new Map<number, ShuttleStopRecord>(stops.map((s) => [Number(s.id), s]));
+    const routeQrList = buildFixedRouteQrList(corridors, stops, buses);
+    const nonHubCorridors = corridors.filter((c) => String(c.code || '').toUpperCase() !== 'HUB');
 
-    // Normalize scanned QR: accepts "GF-ROUTE:BEKASI_BARAT_CAKUNG", "BEKASI_BARAT_CAKUNG", or keyword like "CAKUNG"
+    // Normalize scanned QR: accepts "GF-ROUTE:CAKUNG", "CAKUNG", "GF-ROUTE:BEKASI_BARAT_CAKUNG", etc.
     const normalized = rawQr
       .toUpperCase()
       .replace(/^GF-ROUTE:/, '')
       .trim();
-    const compactNorm = normalized.replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '');
+    const compactNorm = slugifyRouteCode(normalized);
 
-    const nonHubCorridors = corridors.filter((c) => String(c.code || '').toUpperCase() !== 'HUB');
-    let matchedCorridor = nonHubCorridors.find(
-      (c) => String(c.code).toUpperCase() === normalized || String(c.code).toUpperCase() === compactNorm
-    );
-    if (!matchedCorridor) {
-      matchedCorridor = nonHubCorridors.find((c) => {
-        const hay = `${c.code} ${c.name}`.toUpperCase();
-        return hay.includes(normalized) || (compactNorm.length >= 3 && hay.includes(compactNorm));
-      });
+    // 1. Exact individual route match first (e.g. GF-ROUTE:CAKUNG, GF-ROUTE:BLOK_M)
+    let matchedRoute =
+      routeQrList.find((r) => r.route_code === normalized || r.route_code === compactNorm) ||
+      routeQrList.find((r) => slugifyRouteCode(r.route_name) === compactNorm);
+
+    // 2. Exact macro-corridor match (backward-compatible with corridor-level QRs like GF-ROUTE:BEKASI_BARAT_CAKUNG)
+    let matchedCorridorOnly: ShuttleCorridorRecord | undefined;
+    if (!matchedRoute) {
+      matchedCorridorOnly = nonHubCorridors.find(
+        (c) => String(c.code).toUpperCase() === normalized || String(c.code).toUpperCase() === compactNorm
+      );
     }
-    if (!matchedCorridor) {
+
+    // 3. Fuzzy keyword fallback across individual routes, then corridors
+    if (!matchedRoute && !matchedCorridorOnly && compactNorm.length >= 3) {
+      matchedRoute = routeQrList.find((r) => {
+        const hay = `${r.route_code} ${r.route_name} ${r.default_bus_code || ''}`.toUpperCase();
+        return hay.includes(normalized) || slugifyRouteCode(hay).includes(compactNorm);
+      });
+      if (!matchedRoute) {
+        matchedCorridorOnly = nonHubCorridors.find((c) => {
+          const hay = `${c.code} ${c.name}`.toUpperCase();
+          return hay.includes(normalized) || slugifyRouteCode(hay).includes(compactNorm);
+        });
+      }
+    }
+
+    if (!matchedRoute && !matchedCorridorOnly) {
       res.status(404).json({ error: `Route QR "${rawQr}" is not recognized. Please scan an official GalaxyFleet Route QR.` });
       return;
     }
 
-    const scannedCode = String(matchedCorridor.code).toUpperCase();
-    const scannedQrCode = `GF-ROUTE:${scannedCode}`;
+    const scannedRouteCode = matchedRoute ? matchedRoute.route_code : String(matchedCorridorOnly!.code).toUpperCase();
+    const scannedRouteName = matchedRoute ? matchedRoute.route_name : matchedCorridorOnly!.name;
+    const scannedCorridorCode = matchedRoute ? matchedRoute.corridor_code : String(matchedCorridorOnly!.code).toUpperCase();
+    const scannedQrCode = `GF-ROUTE:${scannedRouteCode}`;
 
     // Load passenger's active bookings for the service date (or specific order_id)
     const activeOrders = (
@@ -3551,33 +3664,86 @@ export function registerShuttleRoutes(app: Express): void {
       return;
     }
 
-    const orderMatchesCorridor = (o: any): boolean => {
-      if (String(o.assigned_corridor_code || '').toUpperCase() === scannedCode) return true;
+    const orderMatchesScannedQr = (o: any): boolean => {
       const targetStopId = o.direction === 'OUTBOUND' ? Number(o.dropoff_stop_id) : Number(o.pickup_stop_id);
-      const targetStopCorridor = String(stopMap.get(targetStopId)?.corridor_code || '').toUpperCase();
-      if (targetStopCorridor === scannedCode) return true;
-      // Support merged routes: check if any stop on the assigned run belongs to the scanned corridor
+      const targetStop = stopMap.get(targetStopId) as any;
       const runStopIds = parseJsonArray<number>(o.assigned_stop_ids_json, []);
+
+      if (matchedRoute) {
+        const targetSubCode = slugifyRouteCode(targetStop?.sub_route_code);
+        const targetSubLabel = slugifyRouteCode(targetStop?.sub_route_label);
+        const routeNameSlug = slugifyRouteCode(matchedRoute.route_name);
+
+        // If passenger is assigned to a specific run, verify THAT run serves the scanned route (supports AI-merged runs too!)
+        if (o.assigned_run_id) {
+          const assignedLabelSlug = slugifyRouteCode(o.assigned_route_label);
+          if (
+            matchedRoute.default_bus_code &&
+            slugifyRouteCode(o.assigned_bus_code) === slugifyRouteCode(matchedRoute.default_bus_code)
+          ) {
+            return true;
+          }
+          if (
+            assignedLabelSlug &&
+            (assignedLabelSlug.includes(matchedRoute.route_code) ||
+              (routeNameSlug.length >= 3 && assignedLabelSlug.includes(routeNameSlug)))
+          ) {
+            return true;
+          }
+          for (const sid of runStopIds) {
+            const st = stopMap.get(Number(sid)) as any;
+            if (!st || st.is_hub) continue;
+            if (
+              slugifyRouteCode(st.sub_route_code) === matchedRoute.route_code ||
+              slugifyRouteCode(st.sub_route_label) === matchedRoute.route_code
+            ) {
+              return true;
+            }
+          }
+          return false;
+        }
+
+        // Not yet assigned to a run -> verify passenger's booked stop belongs to the scanned route
+        if (targetSubCode === matchedRoute.route_code || targetSubLabel === matchedRoute.route_code) {
+          return true;
+        }
+        if (
+          !targetSubCode &&
+          String(targetStop?.corridor_code || '').toUpperCase() === matchedRoute.corridor_code
+        ) {
+          return true;
+        }
+        return false;
+      }
+
+      // Corridor-level QR compatibility (e.g. GF-ROUTE:BEKASI_BARAT_CAKUNG)
+      if (String(o.assigned_corridor_code || '').toUpperCase() === scannedCorridorCode) return true;
+      const targetStopCorridor = String(targetStop?.corridor_code || '').toUpperCase();
+      if (targetStopCorridor === scannedCorridorCode) return true;
       for (const sid of runStopIds) {
         const st = stopMap.get(Number(sid));
-        if (st && !st.is_hub && String(st.corridor_code || '').toUpperCase() === scannedCode) return true;
+        if (st && !st.is_hub && String(st.corridor_code || '').toUpperCase() === scannedCorridorCode) return true;
       }
       return false;
     };
 
     const matchedOrder =
-      activeOrders.find((o) => orderMatchesCorridor(o) && String(o.attendance_status || 'PENDING').toUpperCase() !== 'BOARDED') ||
-      activeOrders.find((o) => orderMatchesCorridor(o));
+      activeOrders.find((o) => orderMatchesScannedQr(o) && String(o.attendance_status || 'PENDING').toUpperCase() !== 'BOARDED') ||
+      activeOrders.find((o) => orderMatchesScannedQr(o));
 
     if (!matchedOrder) {
       const first = activeOrders[0];
+      const bookedStopLabel = first.direction === 'INBOUND' ? first.pickup_stop_name : first.dropoff_stop_name;
+      const bookedLabel = first.assigned_route_label || bookedStopLabel;
       res.status(409).json({
-        error: `Wrong bus route! You scanned ${matchedCorridor.name}, but your booking is for ${first.assigned_route_label || first.dropoff_stop_name} (${first.assigned_bus_code || 'Assigned Bus'}).`,
+        error: `Wrong bus route! You scanned ${scannedRouteName}, but your booking is for ${bookedLabel} (${first.assigned_bus_code || 'Assigned Bus'}).`,
         wrongRoute: true,
-        scannedCorridorCode: scannedCode,
-        scannedCorridorName: matchedCorridor.name,
+        scannedRouteCode,
+        scannedRouteName,
+        scannedCorridorCode,
+        scannedCorridorName: scannedRouteName,
         bookedBusCode: first.assigned_bus_code || null,
-        bookedRouteLabel: first.assigned_route_label || first.dropoff_stop_name || null,
+        bookedRouteLabel: bookedLabel || null,
       });
       return;
     }
@@ -3592,7 +3758,8 @@ export function registerShuttleRoutes(app: Express): void {
 
       recordAudit(db, user, 'SHUTTLE_PASSENGER_BOARDED_BY_ROUTE_QR', 'SHUTTLE_ORDER', Number(matchedOrder.id), null, {
         route_qr_code: scannedQrCode,
-        corridor_code: scannedCode,
+        route_code: scannedRouteCode,
+        corridor_code: scannedCorridorCode,
         run_id: matchedOrder.assigned_run_id || null,
       });
       liveEvents.emit('update', {
@@ -3615,9 +3782,15 @@ export function registerShuttleRoutes(app: Express): void {
       success: true,
       alreadyBoarded,
       order: updatedOrder,
+      route: {
+        code: scannedRouteCode,
+        name: scannedRouteName,
+        corridor_code: scannedCorridorCode,
+        route_qr_code: scannedQrCode,
+      },
       corridor: {
-        code: scannedCode,
-        name: matchedCorridor.name,
+        code: scannedRouteCode,
+        name: scannedRouteName,
         route_qr_code: scannedQrCode,
       },
     });
