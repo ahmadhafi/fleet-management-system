@@ -1065,5 +1065,216 @@ describe('Shuttle Bus Hardening (Paket A/B), Fleet Manager Batch Approval, PO, B
     expect(typeof anRes.body.summary.noShowRatePct).toBe('number');
     expect(Array.isArray(anRes.body.downsizeRecommendations)).toBe(true);
   });
+
+  it('supports FM/Admin editable bus & route capacity, flexible non-fixed bus driver placement, and passenger live tracking of their booked bus', async () => {
+    const flexDate = '2026-12-29';
+
+    // 1. FM edits master charter bus capacity & route label directly
+    const catRes = await request(app).get('/api/shuttle/catalog').set('Authorization', `Bearer ${fmToken}`);
+    expect(catRes.status).toBe(200);
+    const busA = catRes.body.buses[0];
+    const busB = catRes.body.buses[1];
+    const hubStop = catRes.body.stops.find((s: any) => Number(s.is_hub) === 1);
+    const nonHubStops = catRes.body.stops.filter((s: any) => Number(s.is_hub) !== 1);
+    const stop1 = nonHubStops[0];
+    const stop2 = nonHubStops.find((s: any) => s.corridor_code !== stop1.corridor_code) || nonHubStops[1];
+
+    const patchBusFm = await request(app)
+      .patch(`/api/shuttle/buses/${busA.id}`)
+      .set('Authorization', `Bearer ${fmToken}`)
+      .send({
+        bus_category: 'MEDIUM_BUS',
+        seat_capacity: 32,
+        default_route_label: 'CIKARANG - TAMBUN FLEX',
+      });
+    expect(patchBusFm.status).toBe(200);
+    expect(patchBusFm.body.bus.seat_capacity).toBe(32);
+    expect(patchBusFm.body.bus.bus_category).toBe('MEDIUM_BUS');
+    expect(patchBusFm.body.bus.default_route_label).toBe('CIKARANG - TAMBUN FLEX');
+
+    // Employee must NOT be allowed to edit bus capacity
+    const patchBusEmp = await request(app)
+      .patch(`/api/shuttle/buses/${busA.id}`)
+      .set('Authorization', `Bearer ${empToken}`)
+      .send({ seat_capacity: 55 });
+    expect(patchBusEmp.status).toBe(403);
+
+    // 2. Create a Flexible Pool Bus Driver (NOT fixed to any 1 bus: shuttle_bus_id = null)
+    const createFlexDrv = await request(app)
+      .post('/api/shuttle/bus-drivers')
+      .set('Authorization', `Bearer ${fmToken}`)
+      .send({
+        nickname: 'Pak Budi Fleksibel',
+        group_username: 'bus_flex_budi',
+        password: 'password123',
+        contact_number: '+6281299001122',
+        shuttle_bus_id: null,
+      });
+    expect(createFlexDrv.status).toBe(201);
+    expect(createFlexDrv.body.busDriver.shuttle_bus_id).toBeNull();
+    const flexDriverId = Number(createFlexDrv.body.busDriver.id);
+
+    const flexLogin = await request(app)
+      .post('/api/auth/login')
+      .send({ group_username: 'bus_flex_budi', password: 'password123' });
+    expect(flexLogin.status).toBe(200);
+    const flexDriverToken = flexLogin.body.token;
+
+    // 3. Employees book seats on two stops for the 16:35 Pulang wave on flexDate
+    const wavesRes = await request(app)
+      .get('/api/shuttle/waves')
+      .query({ service_date: flexDate })
+      .set('Authorization', `Bearer ${empToken}`);
+    expect(wavesRes.status).toBe(200);
+    const wave1635 = wavesRes.body.waves.find((w: any) => w.departure_time === '16:35' && w.direction === 'OUTBOUND');
+    expect(wave1635).toBeTruthy();
+
+    const ordEmp1 = await request(app)
+      .post('/api/shuttle/orders')
+      .set('Authorization', `Bearer ${empToken}`)
+      .send({
+        wave_id: wave1635.id,
+        service_date: flexDate,
+        departure_time: '16:35',
+        direction: 'OUTBOUND',
+        pickup_stop_id: hubStop.id,
+        dropoff_stop_id: stop1.id,
+      });
+    expect(ordEmp1.status).toBe(201);
+    const emp1OrderId = Number(ordEmp1.body.order.id);
+
+    const ordEmp2 = await request(app)
+      .post('/api/shuttle/orders')
+      .set('Authorization', `Bearer ${empSaraToken}`)
+      .send({
+        wave_id: wave1635.id,
+        service_date: flexDate,
+        departure_time: '16:35',
+        direction: 'OUTBOUND',
+        pickup_stop_id: hubStop.id,
+        dropoff_stop_id: stop2.id,
+      });
+    expect(ordEmp2.status).toBe(201);
+    const emp2OrderId = Number(ordEmp2.body.order.id);
+
+    // 4. Admin creates 2 runs in the wave with custom per-route capacity & flexible driver placement
+    const putRuns = await request(app)
+      .put(`/api/shuttle/waves/${wave1635.id}/runs`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        runs: [
+          {
+            bus_id: busA.id,
+            bus_code: busA.bus_code,
+            route_label: 'CIKARANG FLEX ROUTE',
+            corridor_code: 'CIKARANG_TAMBUN',
+            seat_capacity: 28,
+            driver_user_id: flexDriverId,
+            stop_ids: [stop1.id],
+            order_ids: [emp1OrderId],
+          },
+          {
+            bus_id: busB.id,
+            bus_code: busB.bus_code,
+            route_label: 'BEKASI FLEX ROUTE',
+            corridor_code: 'BEKASI_TIMUR_BARAT',
+            seat_capacity: 50,
+            driver_user_id: null,
+            stop_ids: [stop2.id],
+            order_ids: [emp2OrderId],
+          },
+        ],
+      });
+    expect(putRuns.status).toBe(200);
+    expect(putRuns.body.runs.length).toBe(2);
+    const run1 = putRuns.body.runs.find((r: any) => Number(r.bus_id) === Number(busA.id));
+    const run2 = putRuns.body.runs.find((r: any) => Number(r.bus_id) === Number(busB.id));
+    expect(run1.seat_capacity).toBe(28);
+    expect(Number(run1.driver_user_id)).toBe(flexDriverId);
+    expect(run1.driver_name).toBe('Pak Budi Fleksibel');
+    expect(run2.seat_capacity).toBe(50);
+
+    // 5. FM quick-edits run1 capacity to 36 via PATCH /api/shuttle/runs/:runId
+    const patchRunCap = await request(app)
+      .patch(`/api/shuttle/runs/${run1.id}`)
+      .set('Authorization', `Bearer ${fmToken}`)
+      .send({ seat_capacity: 36 });
+    expect(patchRunCap.status).toBe(200);
+    expect(patchRunCap.body.run.seat_capacity).toBe(36);
+
+    // Duplicate flexible driver in the same wave must be blocked (409)
+    const dupDrvPatch = await request(app)
+      .patch(`/api/shuttle/runs/${run2.id}`)
+      .set('Authorization', `Bearer ${fmToken}`)
+      .send({ driver_user_id: flexDriverId });
+    expect(dupDrvPatch.status).toBe(409);
+
+    // Publish wave (FM auto-approves & notifies flexible driver)
+    const pubRes = await request(app)
+      .post(`/api/shuttle/waves/${wave1635.id}/publish`)
+      .set('Authorization', `Bearer ${fmToken}`);
+    expect(pubRes.status).toBe(200);
+
+    // 6. Flexible Pool Driver sees their assigned run even though shuttle_bus_id is NULL, plus availableBuses
+    const flexMyRuns = await request(app)
+      .get('/api/shuttle/driver/my-runs')
+      .query({ service_date: flexDate })
+      .set('Authorization', `Bearer ${flexDriverToken}`);
+    expect(flexMyRuns.status).toBe(200);
+    expect(flexMyRuns.body.is_flexible_pool_driver).toBe(true);
+    expect(flexMyRuns.body.availableBuses.length).toBeGreaterThanOrEqual(2);
+    expect(flexMyRuns.body.runs.some((r: any) => Number(r.id) === Number(run1.id))).toBe(true);
+    expect(flexMyRuns.body.bus.id).toBe(busA.id);
+
+    // Flexible driver starts run1 and pushes live GPS via /api/driver/location (auto-resolves to run1's bus!)
+    const startFlex = await request(app)
+      .post(`/api/shuttle/runs/${run1.id}/start`)
+      .set('Authorization', `Bearer ${flexDriverToken}`)
+      .send({ latitude: -6.2865, longitude: 107.136 });
+    expect(startFlex.status).toBe(200);
+    expect(startFlex.body.run.trip_status).toBe('IN_PROGRESS');
+
+    const gpsPush = await request(app)
+      .post('/api/driver/location')
+      .set('Authorization', `Bearer ${flexDriverToken}`)
+      .send({ latitude: -6.275, longitude: 107.118, accuracy: 8 });
+    expect(gpsPush.status).toBe(201);
+    expect(Number(gpsPush.body.shuttle_bus_id)).toBe(Number(busA.id));
+
+    // 7. Booked passenger tracks their exact booked bus live via GET /api/shuttle/my-bus-tracking
+    const trackRes = await request(app)
+      .get('/api/shuttle/my-bus-tracking')
+      .query({ service_date: flexDate })
+      .set('Authorization', `Bearer ${empToken}`);
+    expect(trackRes.status).toBe(200);
+    expect(trackRes.body.tracked_orders.length).toBeGreaterThanOrEqual(1);
+    const tracked = trackRes.body.tracked_orders.find((x: any) => Number(x.order_id) === emp1OrderId);
+    expect(tracked).toBeTruthy();
+    expect(tracked.assigned_run.bus_code).toBe(busA.bus_code);
+    expect(tracked.assigned_run.seat_capacity).toBe(36);
+    expect(tracked.assigned_run.driver_name).toBe('Pak Budi Fleksibel');
+    expect(tracked.assigned_run.trip_status).toBe('IN_PROGRESS');
+    expect(tracked.live_gps.gps_status).toBe('LIVE');
+    expect(tracked.live_gps.lat).toBeCloseTo(-6.275, 3);
+    expect(tracked.live_gps.lon).toBeCloseTo(107.118, 3);
+    expect(tracked.live_gps.distance_to_my_stop_km).toBeGreaterThan(0);
+    expect(tracked.live_gps.eta_to_my_stop_minutes).toBeGreaterThanOrEqual(1);
+
+    // 8. Flexible driver switches active bus cleanly via POST /api/shuttle/driver/switch-bus
+    const switchBusRes = await request(app)
+      .post('/api/shuttle/driver/switch-bus')
+      .set('Authorization', `Bearer ${flexDriverToken}`)
+      .send({ shuttle_bus_id: busB.id });
+    expect(switchBusRes.status).toBe(200);
+    expect(Number(switchBusRes.body.shuttle_bus_id)).toBe(Number(busB.id));
+
+    // Switch back to Flexible Pool (null)
+    const switchPoolRes = await request(app)
+      .post('/api/shuttle/driver/switch-bus')
+      .set('Authorization', `Bearer ${flexDriverToken}`)
+      .send({ shuttle_bus_id: null });
+    expect(switchPoolRes.status).toBe(200);
+    expect(switchPoolRes.body.shuttle_bus_id).toBeNull();
+  });
 });
 

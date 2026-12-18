@@ -334,14 +334,17 @@ function hydrateRunsForWave(db: AppDatabase, waveId: number): Array<Record<strin
       `SELECT r.*,
               sb.vendor_id, sb.vendor_name, sb.bus_category, sb.registration_plate,
               sb.replacement_plate as bus_default_replacement_plate,
-              sb.driver_user_id, sb.is_online as bus_is_online,
+              r.driver_user_id as run_driver_user_id,
+              sb.driver_user_id as bus_default_driver_user_id,
+              COALESCE(r.driver_user_id, sb.driver_user_id) as driver_user_id,
+              sb.is_online as bus_is_online,
               sb.last_lat as bus_last_lat, sb.last_lon as bus_last_lon,
               sb.last_gps_at as bus_last_gps_at,
               u.nickname as driver_name,
               COALESCE(NULLIF(TRIM(u.contact_number), ''), '') as driver_phone
        FROM shuttle_schedule_runs r
        LEFT JOIN shuttle_buses sb ON sb.id = r.bus_id
-       LEFT JOIN users u ON u.id = sb.driver_user_id
+       LEFT JOIN users u ON u.id = COALESCE(r.driver_user_id, sb.driver_user_id)
        WHERE r.wave_id = ?
        ORDER BY r.id ASC`
     )
@@ -383,6 +386,7 @@ function hydrateRunsForWave(db: AppDatabase, waveId: number): Array<Record<strin
       no_show_count: counts.no_show,
       estimated_rate_idr: estRate,
       effective_plate: r.replacement_plate || r.bus_default_replacement_plate || r.registration_plate || null,
+      is_flexible_driver_override: Boolean(r.run_driver_user_id && Number(r.run_driver_user_id) !== Number(r.bus_default_driver_user_id || 0)),
     };
   });
 }
@@ -672,6 +676,7 @@ export function registerShuttleRoutes(app: Express): void {
       seat_capacity,
       registration_plate,
       default_route_label,
+      default_corridor_code,
       stnk_expiry,
       kir_expiry,
       driver_sim_expiry,
@@ -692,7 +697,7 @@ export function registerShuttleRoutes(app: Express): void {
     db.prepare(
       `UPDATE shuttle_buses
        SET bus_code = ?, vendor_name = ?, vendor_id = ?, bus_category = ?, seat_capacity = ?,
-           registration_plate = ?, default_route_label = ?,
+           registration_plate = ?, default_route_label = ?, default_corridor_code = ?,
            stnk_expiry = ?, kir_expiry = ?, driver_sim_expiry = ?,
            replacement_plate = ?, replacement_note = ?,
            is_active = ?, updated_at = datetime('now')
@@ -705,6 +710,7 @@ export function registerShuttleRoutes(app: Express): void {
       nextCap,
       registration_plate !== undefined ? String(registration_plate).trim().toUpperCase() || null : existing.registration_plate ?? null,
       default_route_label !== undefined ? String(default_route_label).trim().toUpperCase() || null : existing.default_route_label ?? null,
+      default_corridor_code !== undefined ? String(default_corridor_code).trim() || null : existing.default_corridor_code ?? null,
       stnk_expiry !== undefined ? String(stnk_expiry).trim() || null : existing.stnk_expiry ?? null,
       kir_expiry !== undefined ? String(kir_expiry).trim() || null : existing.kir_expiry ?? null,
       driver_sim_expiry !== undefined ? String(driver_sim_expiry).trim() || null : existing.driver_sim_expiry ?? null,
@@ -1852,8 +1858,9 @@ export function registerShuttleRoutes(app: Express): void {
     const busByCode = new Map<string, any>(buses.map((b: any) => [b.bus_code.toUpperCase(), b]));
     const hubStop = stops.find((s) => Number(s.is_hub) === 1 || s.code === 'SEIN_P');
 
-    // A4: Reject duplicate physical bus_id within the same departure wave
+    // A4: Reject duplicate physical bus_id or duplicate flexible driver_user_id within the same departure wave
     const seenBusIds = new Set<number>();
+    const seenDriverIds = new Set<number>();
     for (const item of incomingRuns) {
       const busObj =
         (item.bus_id ? busMap.get(Number(item.bus_id)) : undefined) ||
@@ -1869,6 +1876,27 @@ export function registerShuttleRoutes(app: Express): void {
         }
         seenBusIds.add(bid);
       }
+      const explicitDrvId =
+        item.run_driver_user_id !== undefined
+          ? item.run_driver_user_id
+            ? Number(item.run_driver_user_id)
+            : null
+          : item.driver_user_id !== undefined
+          ? item.driver_user_id
+            ? Number(item.driver_user_id)
+            : null
+          : null;
+      const effDrvId = explicitDrvId || (busObj?.driver_user_id ? Number(busObj.driver_user_id) : null);
+      if (effDrvId && effDrvId > 0) {
+        if (seenDriverIds.has(effDrvId)) {
+          res.status(400).json({
+            error: 'Supir bus yang sama ditugaskan pada dua bus berbeda di jam keberangkatan yang sama. Pilih supir berbeda.',
+            duplicateDriverId: effDrvId,
+          });
+          return;
+        }
+        seenDriverIds.add(effDrvId);
+      }
     }
 
     const lockedIdSet = new Set<number>(lockedExisting.map((lr) => Number(lr.id)));
@@ -1881,7 +1909,17 @@ export function registerShuttleRoutes(app: Express): void {
           (item.bus_code ? busByCode.get(String(item.bus_code).trim().toUpperCase()) : undefined);
         const busId = busObj ? busObj.id : item.bus_id ? Number(item.bus_id) : null;
         const busCode = String(busObj?.bus_code || item.bus_code || 'EXTRA-BUS').trim();
-        const seatCap = Number(item.seat_capacity || busObj?.seat_capacity || 45);
+        const seatCap = Math.max(8, Math.min(80, Math.round(Number(item.seat_capacity || busObj?.seat_capacity || 45))));
+        const runDriverUserId =
+          item.run_driver_user_id !== undefined
+            ? item.run_driver_user_id
+              ? Number(item.run_driver_user_id)
+              : null
+            : item.driver_user_id !== undefined
+            ? item.driver_user_id
+              ? Number(item.driver_user_id)
+              : null
+            : null;
         const rawStopIds: number[] = Array.isArray(item.stop_ids) ? item.stop_ids.map(Number).filter(Boolean) : [];
         const nonHubStops = rawStopIds.map((id) => stopMap.get(id)).filter((s): s is ShuttleStopRecord => Boolean(s && !s.is_hub));
         const orderedStops = sortCorridorStopsForDirection(nonHubStops, hubStop, wave.direction);
@@ -1893,7 +1931,7 @@ export function registerShuttleRoutes(app: Express): void {
         const rateRes = resolveRunRateFromCards({
           vendorId: busObj?.vendor_id ? Number(busObj.vendor_id) : null,
           corridorCode: corrCode,
-          busCategory: busObj?.bus_category || (seatCap <= 32 ? 'MEDIUM_BUS' : 'BIG_BUS'),
+          busCategory: seatCap <= 32 ? 'MEDIUM_BUS' : busObj?.bus_category || 'BIG_BUS',
           departureTime: wave.departure_time,
           shiftCode: wave.shift_code,
           rateCards,
@@ -1906,6 +1944,7 @@ export function registerShuttleRoutes(app: Express): void {
           routeLabel: String(item.route_label || busObj?.default_route_label || 'CUSTOM ROUTE').trim().toUpperCase(),
           corridorCode: corrCode,
           seatCapacity: seatCap,
+          driverUserId: runDriverUserId,
           stopIds: orderedStops.map((s) => s.id),
           geometry: routed.geometry,
           distanceKm: routed.distanceKm,
@@ -1943,9 +1982,9 @@ export function registerShuttleRoutes(app: Express): void {
       const insRun = db.prepare(
         `INSERT INTO shuttle_schedule_runs (
           wave_id, bus_id, bus_code, route_label, corridor_code, direction,
-          seat_capacity, stop_ids_json, geometry_json, distance_km, duration_min,
+          seat_capacity, driver_user_id, stop_ids_json, geometry_json, distance_km, duration_min,
           is_extra_bus, replacement_plate, replacement_note, unit_rate_idr, fm_run_status, status, trip_status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, 'SCHEDULED')`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, 'SCHEDULED')`
       );
       const assignOrder = db.prepare("UPDATE shuttle_orders SET assigned_run_id = ?, status = 'ASSIGNED', updated_at = datetime('now') WHERE id = ? AND wave_id = ?");
 
@@ -1959,6 +1998,7 @@ export function registerShuttleRoutes(app: Express): void {
           p.corridorCode,
           wave.direction,
           p.seatCapacity,
+          p.driverUserId,
           JSON.stringify(p.stopIds),
           JSON.stringify(p.geometry),
           p.distanceKm,
@@ -2000,6 +2040,80 @@ export function registerShuttleRoutes(app: Express): void {
 
     liveEvents.emit('update', { type: 'SHUTTLE_RUNS_UPDATED', waveId });
     res.json({ wave_id: waveId, runs, adjacentConflicts });
+  });
+
+  // Direct Quick-Update for FM & Admin: edit per-run seat_capacity & flexible driver_user_id placement without rebuilding the wave
+  app.patch('/api/shuttle/runs/:runId', requireAuth, requireRoles(['ADM', 'FM']), (req: Request, res: Response) => {
+    const db = getDb();
+    const runId = Number(req.params.runId);
+    const existing = db
+      .prepare(
+        `SELECT r.*, w.service_date, w.departure_time
+         FROM shuttle_schedule_runs r
+         JOIN shuttle_waves w ON w.id = r.wave_id
+         WHERE r.id = ?`
+      )
+      .get(runId) as any;
+    if (!existing) {
+      res.status(404).json({ error: 'Shuttle run not found' });
+      return;
+    }
+
+    const b = req.body ?? {};
+    const nextCap =
+      b.seat_capacity !== undefined
+        ? Math.max(8, Math.min(80, Math.round(Number(b.seat_capacity))))
+        : Number(existing.seat_capacity || 45);
+    const nextRouteLabel = b.route_label !== undefined ? String(b.route_label).trim().toUpperCase() : existing.route_label;
+    const nextDriverId =
+      b.driver_user_id !== undefined ? (b.driver_user_id ? Number(b.driver_user_id) : null) : existing.driver_user_id ?? null;
+
+    if (nextDriverId) {
+      const drv = db
+        .prepare("SELECT id, nickname FROM users WHERE id = ? AND role = 'DRV' AND COALESCE(driver_kind, 'COMPANY_CAR') = 'SHUTTLE_BUS' AND is_active = 1")
+        .get(nextDriverId) as { id: number; nickname: string } | undefined;
+      if (!drv) {
+        res.status(400).json({ error: 'Selected driver is not an active Shuttle Bus driver account' });
+        return;
+      }
+      // Prevent assigning same driver to two runs on the same wave
+      const dupDrv = db
+        .prepare(
+          `SELECT r.id, r.bus_code FROM shuttle_schedule_runs r
+           LEFT JOIN shuttle_buses sb ON sb.id = r.bus_id
+           WHERE r.wave_id = ? AND r.id != ? AND COALESCE(r.driver_user_id, sb.driver_user_id) = ?`
+        )
+        .get(existing.wave_id, runId, nextDriverId) as { id: number; bus_code: string } | undefined;
+      if (dupDrv) {
+        res.status(409).json({
+          error: `Supir ${drv.nickname} sudah ditugaskan pada bus ${dupDrv.bus_code} di gelombang ini.`,
+        });
+        return;
+      }
+    }
+
+    db.prepare(
+      `UPDATE shuttle_schedule_runs
+       SET seat_capacity = ?, route_label = ?, driver_user_id = ?, updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(nextCap, nextRouteLabel, nextDriverId, runId);
+
+    // If run is already published and a flexible driver was newly assigned, notify them immediately
+    if (existing.status === 'PUBLISHED' && nextDriverId && Number(nextDriverId) !== Number(existing.driver_user_id || 0)) {
+      sendUserNotification(db, {
+        userId: nextDriverId,
+        triggerType: 'DISPATCH_ORDER',
+        title: `Penempatan Fleksibel Bus ${existing.bus_code} • ${existing.departure_time} WIB`,
+        body: `Anda ditugaskan mengemudikan Bus ${existing.bus_code} (${nextRouteLabel}, ${nextCap} kursi) pada ${existing.service_date} ${existing.departure_time} WIB.`,
+        relatedEntityType: 'SHUTTLE_RUN',
+        relatedEntityId: runId,
+      });
+    }
+
+    const hydrated = hydrateRunsForWave(db, Number(existing.wave_id)).find((r: any) => Number(r.id) === runId);
+    recordAudit(db, req.user, 'SHUTTLE_RUN_UPDATED', 'SHUTTLE_RUN', runId, existing, hydrated);
+    liveEvents.emit('update', { type: 'SHUTTLE_RUN_UPDATED', runId, waveId: existing.wave_id });
+    res.json({ run: hydrated });
   });
 
   // B3: Temporary Substitute / Replacement Bus Plate Logging on a specific Run
@@ -2302,46 +2416,146 @@ export function registerShuttleRoutes(app: Express): void {
     });
   });
 
-  // 12. Dedicated Bus Driver Endpoints (My Assigned Bus, Live GPS Status, Start/Reach-Stop/Complete)
+  const haversineKmLocal = (lat1: number, lon1: number, lat2: number, lon2: number): number => {
+    const toRad = (deg: number) => (deg * Math.PI) / 180;
+    const dLat = toRad(lat2 - lat1);
+    const dLon = toRad(lon2 - lon1);
+    const a =
+      Math.sin(dLat / 2) ** 2 +
+      Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+    return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  };
+
+  const canDriverOperateShuttleRun = (db: AppDatabase, user: Express.Request['user'], run: any): boolean => {
+    if (!user) return false;
+    if (user.role === 'ADM' || user.role === 'FM') return true;
+    if (user.role !== 'DRV') return false;
+    // Explicit flexible run assignment takes precedence
+    if (run.driver_user_id != null) {
+      return Number(run.driver_user_id) === Number(user.id);
+    }
+    // Otherwise check driver's currently selected active bus OR default bus assignment
+    if (user.shuttle_bus_id && Number(run.bus_id) === Number(user.shuttle_bus_id)) {
+      return true;
+    }
+    if (run.bus_id) {
+      const bus = db.prepare('SELECT driver_user_id FROM shuttle_buses WHERE id = ?').get(run.bus_id) as { driver_user_id: number | null } | undefined;
+      if (bus?.driver_user_id && Number(bus.driver_user_id) === Number(user.id)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  // 12. Dedicated Bus Driver Endpoints (Flexible Bus Placement, My Assigned Runs, Live GPS Status, Start/Reach-Stop/Complete)
   app.get('/api/shuttle/driver/my-runs', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), (req: Request, res: Response) => {
     const db = getDb();
     const user = req.user!;
-    const targetBusId = req.query.bus_id ? Number(req.query.bus_id) : user.shuttle_bus_id ? Number(user.shuttle_bus_id) : null;
+    const explicitBusId = req.query.bus_id ? Number(req.query.bus_id) : null;
     const serviceDate = req.query.service_date ? String(req.query.service_date).trim() : null;
 
-    const myBus = targetBusId
-      ? (db.prepare('SELECT * FROM shuttle_buses WHERE id = ?').get(targetBusId) as ShuttleBusRecord | undefined)
-      : (db.prepare('SELECT * FROM shuttle_buses WHERE driver_user_id = ? LIMIT 1').get(user.id) as ShuttleBusRecord | undefined);
+    const availableBuses = db
+      .prepare(
+        `SELECT id, bus_code, vendor_name, bus_category, seat_capacity, registration_plate, replacement_plate,
+                default_route_label, default_corridor_code, driver_user_id, is_online, last_lat, last_lon, last_gps_at
+         FROM shuttle_buses
+         WHERE is_active = 1
+         ORDER BY id ASC`
+      )
+      .all() as Array<ShuttleBusRecord & { replacement_plate?: string | null }>;
 
-    if (!myBus) {
-      res.json({ bus: null, runs: [] });
-      return;
-    }
+    // Driver's default / currently selected bus (optional for Flexible Pool Drivers)
+    const linkedBus = explicitBusId
+      ? (db.prepare('SELECT * FROM shuttle_buses WHERE id = ?').get(explicitBusId) as ShuttleBusRecord | undefined)
+      : user.shuttle_bus_id
+      ? (db.prepare('SELECT * FROM shuttle_buses WHERE id = ?').get(Number(user.shuttle_bus_id)) as ShuttleBusRecord | undefined)
+      : (db.prepare('SELECT * FROM shuttle_buses WHERE driver_user_id = ? LIMIT 1').get(user.id) as ShuttleBusRecord | undefined);
 
     const { stops } = loadShuttleCatalogRows(db);
     const stopById = new Map<number, ShuttleStopRecord>(stops.map((s) => [s.id, s]));
 
-    const runRows = serviceDate
-      ? (db
-          .prepare(
-            `SELECT r.*, w.service_date, w.departure_time, w.title as wave_title
-             FROM shuttle_schedule_runs r
-             JOIN shuttle_waves w ON w.id = r.wave_id
-             WHERE r.bus_id = ? AND w.service_date = ? AND r.status = 'PUBLISHED'
-             ORDER BY w.departure_time ASC, r.id ASC`
-          )
-          .all(myBus.id, serviceDate) as Array<any>)
-      : (db
-          .prepare(
-            `SELECT r.*, w.service_date, w.departure_time, w.title as wave_title
-             FROM shuttle_schedule_runs r
-             JOIN shuttle_waves w ON w.id = r.wave_id
-             WHERE r.bus_id = ? AND r.status = 'PUBLISHED'
-             ORDER BY CASE WHEN r.trip_status = 'IN_PROGRESS' THEN 0 WHEN r.trip_status = 'SCHEDULED' THEN 1 ELSE 2 END,
-                      w.service_date DESC, w.departure_time ASC, r.id ASC
-             LIMIT 25`
-          )
-          .all(myBus.id) as Array<any>);
+    const busIdsOwnedByDriver = new Set<number>();
+    if (linkedBus?.id) busIdsOwnedByDriver.add(Number(linkedBus.id));
+    for (const b of availableBuses) {
+      if (b.driver_user_id && Number(b.driver_user_id) === Number(user.id)) {
+        busIdsOwnedByDriver.add(Number(b.id));
+      }
+    }
+
+    let runRows: Array<any> = [];
+    if (explicitBusId) {
+      runRows = serviceDate
+        ? (db
+            .prepare(
+              `SELECT r.*, w.service_date, w.departure_time, w.title as wave_title, w.shift_code,
+                      sb.vendor_name, sb.bus_category, sb.registration_plate, sb.replacement_plate as bus_replacement_plate,
+                      sb.is_online as bus_is_online, sb.last_lat as bus_last_lat, sb.last_lon as bus_last_lon, sb.last_gps_at as bus_last_gps_at
+               FROM shuttle_schedule_runs r
+               JOIN shuttle_waves w ON w.id = r.wave_id
+               LEFT JOIN shuttle_buses sb ON sb.id = r.bus_id
+               WHERE r.bus_id = ? AND w.service_date = ? AND r.status = 'PUBLISHED'
+               ORDER BY w.departure_time ASC, r.id ASC`
+            )
+            .all(explicitBusId, serviceDate) as Array<any>)
+        : (db
+            .prepare(
+              `SELECT r.*, w.service_date, w.departure_time, w.title as wave_title, w.shift_code,
+                      sb.vendor_name, sb.bus_category, sb.registration_plate, sb.replacement_plate as bus_replacement_plate,
+                      sb.is_online as bus_is_online, sb.last_lat as bus_last_lat, sb.last_lon as bus_last_lon, sb.last_gps_at as bus_last_gps_at
+               FROM shuttle_schedule_runs r
+               JOIN shuttle_waves w ON w.id = r.wave_id
+               LEFT JOIN shuttle_buses sb ON sb.id = r.bus_id
+               WHERE r.bus_id = ? AND r.status = 'PUBLISHED'
+               ORDER BY CASE WHEN r.trip_status = 'IN_PROGRESS' THEN 0 WHEN r.trip_status = 'SCHEDULED' THEN 1 ELSE 2 END,
+                        w.service_date DESC, w.departure_time ASC, r.id ASC
+               LIMIT 25`
+            )
+            .all(explicitBusId) as Array<any>);
+    } else {
+      // Flexible driver placement: show all runs explicitly assigned to this driver
+      // PLUS runs on the driver's currently linked bus that have NO explicit override to another driver.
+      const busIdList = Array.from(busIdsOwnedByDriver);
+      const busClause =
+        busIdList.length > 0
+          ? `(r.driver_user_id = ? OR (r.driver_user_id IS NULL AND r.bus_id IN (${busIdList.map(() => '?').join(',')})))`
+          : `(r.driver_user_id = ?)`;
+      const baseParams: any[] = [user.id, ...busIdList];
+
+      runRows = serviceDate
+        ? (db
+            .prepare(
+              `SELECT r.*, w.service_date, w.departure_time, w.title as wave_title, w.shift_code,
+                      sb.vendor_name, sb.bus_category, sb.registration_plate, sb.replacement_plate as bus_replacement_plate,
+                      sb.is_online as bus_is_online, sb.last_lat as bus_last_lat, sb.last_lon as bus_last_lon, sb.last_gps_at as bus_last_gps_at
+               FROM shuttle_schedule_runs r
+               JOIN shuttle_waves w ON w.id = r.wave_id
+               LEFT JOIN shuttle_buses sb ON sb.id = r.bus_id
+               WHERE ${busClause} AND w.service_date = ? AND r.status = 'PUBLISHED'
+               ORDER BY w.departure_time ASC, r.id ASC`
+            )
+            .all(...baseParams, serviceDate) as Array<any>)
+        : (db
+            .prepare(
+              `SELECT r.*, w.service_date, w.departure_time, w.title as wave_title, w.shift_code,
+                      sb.vendor_name, sb.bus_category, sb.registration_plate, sb.replacement_plate as bus_replacement_plate,
+                      sb.is_online as bus_is_online, sb.last_lat as bus_last_lat, sb.last_lon as bus_last_lon, sb.last_gps_at as bus_last_gps_at
+               FROM shuttle_schedule_runs r
+               JOIN shuttle_waves w ON w.id = r.wave_id
+               LEFT JOIN shuttle_buses sb ON sb.id = r.bus_id
+               WHERE ${busClause} AND r.status = 'PUBLISHED'
+               ORDER BY CASE WHEN r.trip_status = 'IN_PROGRESS' THEN 0 WHEN r.trip_status = 'SCHEDULED' THEN 1 ELSE 2 END,
+                        w.service_date DESC, w.departure_time ASC, r.id ASC
+               LIMIT 25`
+            )
+            .all(...baseParams) as Array<any>);
+    }
+
+    // Resolve active operating bus: explicit -> linkedBus -> active/next flexibly assigned run's bus
+    let activeBus: ShuttleBusRecord | null = linkedBus || null;
+    const primaryRun = runRows.find((r) => r.trip_status === 'IN_PROGRESS') || runRows.find((r) => r.trip_status === 'SCHEDULED') || runRows[0];
+    if (!activeBus && primaryRun?.bus_id) {
+      activeBus = (db.prepare('SELECT * FROM shuttle_buses WHERE id = ?').get(Number(primaryRun.bus_id)) as ShuttleBusRecord | undefined) || null;
+    }
 
     const runs = runRows.map((r) => {
       const stopIds = parseJsonArray<number>(r.stop_ids_json, []);
@@ -2376,6 +2590,8 @@ export function registerShuttleRoutes(app: Express): void {
 
       return {
         ...r,
+        effective_plate: r.replacement_plate || r.bus_replacement_plate || r.registration_plate || null,
+        is_flexible_assignment: r.driver_user_id != null && Number(r.driver_user_id) === Number(user.id),
         stop_ids: stopIds,
         reached_stop_ids: reachedStopIds,
         geometry: parseJsonArray<[number, number]>(r.geometry_json, []),
@@ -2385,15 +2601,68 @@ export function registerShuttleRoutes(app: Express): void {
       };
     });
 
-    res.json({ bus: myBus, runs });
+    res.json({
+      bus: activeBus,
+      linked_bus_id: user.shuttle_bus_id ? Number(user.shuttle_bus_id) : null,
+      is_flexible_pool_driver: !user.shuttle_bus_id,
+      runs,
+      availableBuses,
+    });
+  });
+
+  // Flexible Bus Driver Placement: switch active operating bus (or return to Flexible Pool mode with null)
+  app.post('/api/shuttle/driver/switch-bus', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), (req: Request, res: Response) => {
+    const db = getDb();
+    const user = req.user!;
+    const targetUserId =
+      (user.role === 'ADM' || user.role === 'FM') && req.body?.driver_user_id
+        ? Number(req.body.driver_user_id)
+        : Number(user.id);
+    const nextBusId =
+      req.body?.shuttle_bus_id === null || req.body?.shuttle_bus_id === '' || req.body?.shuttle_bus_id === undefined
+        ? null
+        : Number(req.body.shuttle_bus_id);
+
+    let bus: any = null;
+    if (nextBusId !== null) {
+      bus = db.prepare('SELECT * FROM shuttle_buses WHERE id = ? AND is_active = 1').get(nextBusId);
+      if (!bus) {
+        res.status(404).json({ error: 'Selected shuttle bus not found or inactive' });
+        return;
+      }
+    }
+
+    db.prepare('UPDATE users SET shuttle_bus_id = ? WHERE id = ?').run(nextBusId, targetUserId);
+    recordAudit(db, user, 'SHUTTLE_DRIVER_SWITCH_BUS', 'USER', targetUserId, { prev_bus_id: user.shuttle_bus_id || null }, { shuttle_bus_id: nextBusId });
+    liveEvents.emit('update', { type: 'SHUTTLE_DRIVER_SWITCH_BUS', userId: targetUserId, busId: nextBusId });
+    res.json({ success: true, shuttle_bus_id: nextBusId, bus });
   });
 
   app.post('/api/shuttle/driver/status', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), (req: Request, res: Response) => {
     const db = getDb();
     const user = req.user!;
-    const busId = req.body?.shuttle_bus_id ? Number(req.body.shuttle_bus_id) : user.shuttle_bus_id ? Number(user.shuttle_bus_id) : null;
+    let busId = req.body?.shuttle_bus_id ? Number(req.body.shuttle_bus_id) : null;
     if (!busId) {
-      res.status(400).json({ error: 'No shuttle bus linked to this driver account' });
+      // Check active flexible run assigned to this driver first
+      const activeRun = db
+        .prepare(
+          `SELECT bus_id FROM shuttle_schedule_runs
+           WHERE driver_user_id = ? AND status = 'PUBLISHED' AND trip_status IN ('IN_PROGRESS', 'SCHEDULED') AND bus_id IS NOT NULL
+           ORDER BY CASE WHEN trip_status = 'IN_PROGRESS' THEN 0 ELSE 1 END, id DESC
+           LIMIT 1`
+        )
+        .get(user.id) as { bus_id: number } | undefined;
+      busId = activeRun?.bus_id ? Number(activeRun.bus_id) : null;
+    }
+    if (!busId && user.shuttle_bus_id) {
+      busId = Number(user.shuttle_bus_id);
+    }
+    if (!busId) {
+      const defaultBus = db.prepare('SELECT id FROM shuttle_buses WHERE driver_user_id = ? LIMIT 1').get(user.id) as { id: number } | undefined;
+      busId = defaultBus?.id ? Number(defaultBus.id) : null;
+    }
+    if (!busId) {
+      res.status(400).json({ error: 'Pilih armada bus aktif terlebih dahulu atau tunggu penugasan rute fleksibel dari FM/Admin.' });
       return;
     }
     const isOnline = req.body?.is_online ? 1 : 0;
@@ -2424,8 +2693,8 @@ export function registerShuttleRoutes(app: Express): void {
       res.status(404).json({ error: 'Shuttle run not found' });
       return;
     }
-    if (req.user!.role === 'DRV' && req.user!.shuttle_bus_id && Number(run.bus_id) !== Number(req.user!.shuttle_bus_id)) {
-      res.status(403).json({ error: 'You can only start runs assigned to your shuttle bus' });
+    if (!canDriverOperateShuttleRun(db, req.user, run)) {
+      res.status(403).json({ error: 'You can only start runs assigned to you or your active shuttle bus' });
       return;
     }
 
@@ -2477,6 +2746,10 @@ export function registerShuttleRoutes(app: Express): void {
       res.status(404).json({ error: 'Shuttle run not found' });
       return;
     }
+    if (!canDriverOperateShuttleRun(db, req.user, run)) {
+      res.status(403).json({ error: 'You can only update stops for runs assigned to you or your active shuttle bus' });
+      return;
+    }
     if (!stopId) {
       res.status(400).json({ error: 'stop_id is required' });
       return;
@@ -2512,7 +2785,7 @@ export function registerShuttleRoutes(app: Express): void {
       res.status(404).json({ error: 'Shuttle run not found' });
       return;
     }
-    if (req.user!.role === 'DRV' && req.user!.shuttle_bus_id && Number(run.bus_id) !== Number(req.user!.shuttle_bus_id)) {
+    if (!canDriverOperateShuttleRun(db, req.user, run)) {
       res.status(403).json({ error: 'You can only check in passengers for your assigned bus run' });
       return;
     }
@@ -2559,6 +2832,10 @@ export function registerShuttleRoutes(app: Express): void {
       .get(runId) as any;
     if (!run) {
       res.status(404).json({ error: 'Shuttle run not found' });
+      return;
+    }
+    if (!canDriverOperateShuttleRun(db, req.user, run)) {
+      res.status(403).json({ error: 'You can only complete runs assigned to you or your active shuttle bus' });
       return;
     }
     const nowIso = new Date().toISOString();
@@ -2618,19 +2895,23 @@ export function registerShuttleRoutes(app: Express): void {
     const rows = db
       .prepare(
         `SELECT sb.*,
+                COALESCE(r.driver_user_id, sb.driver_user_id) as effective_driver_user_id,
+                r.driver_user_id as run_driver_user_id,
                 u.nickname as driver_name,
                 u.group_username as driver_username,
                 COALESCE(NULLIF(TRIM(u.contact_number), ''), '') as driver_phone,
                 r.id as active_run_id,
+                r.seat_capacity as active_seat_capacity,
+                r.replacement_plate as run_replacement_plate,
                 r.route_label as active_route_label,
                 r.trip_status as active_trip_status,
                 r.stop_ids_json as active_stop_ids_json,
                 w.departure_time as active_departure_time,
                 w.direction as active_direction
          FROM shuttle_buses sb
-         LEFT JOIN users u ON u.id = sb.driver_user_id
          LEFT JOIN shuttle_schedule_runs r ON r.bus_id = sb.id AND r.status = 'PUBLISHED' AND r.trip_status IN ('IN_PROGRESS', 'SCHEDULED')
          LEFT JOIN shuttle_waves w ON w.id = r.wave_id AND w.service_date = ?
+         LEFT JOIN users u ON u.id = COALESCE(r.driver_user_id, sb.driver_user_id)
          WHERE sb.is_active = 1
          ORDER BY sb.id ASC`
       )
@@ -2652,14 +2933,18 @@ export function registerShuttleRoutes(app: Express): void {
         bus_code: b.bus_code,
         vendor_name: b.vendor_name,
         bus_category: b.bus_category,
-        seat_capacity: b.seat_capacity,
+        seat_capacity: Number(b.active_seat_capacity || b.seat_capacity || 45),
         registration_plate: b.registration_plate,
+        effective_plate: b.run_replacement_plate || b.replacement_plate || b.registration_plate,
         default_route_label: b.default_route_label,
         is_online: Number(b.is_online || 0),
         last_lat: b.last_lat,
         last_lon: b.last_lon,
         last_gps_at: b.last_gps_at,
         last_phone_state: b.last_phone_state,
+        driver_user_id: b.effective_driver_user_id ? Number(b.effective_driver_user_id) : null,
+        run_driver_user_id: b.run_driver_user_id ? Number(b.run_driver_user_id) : null,
+        is_flexible_driver_override: b.run_driver_user_id != null && Number(b.run_driver_user_id) !== Number(b.driver_user_id || 0),
         driver_name: b.driver_name || null,
         driver_phone: privileged ? b.driver_phone || '' : '',
         active_run_id: b.active_run_id || null,
@@ -2671,6 +2956,168 @@ export function registerShuttleRoutes(app: Express): void {
       }));
 
     res.json({ buses });
+  });
+
+  // 13b. Passenger Live Bus Tracking (Every booked passenger tracks their exact assigned bus, driver, ETA & GPS)
+  app.get('/api/shuttle/my-bus-tracking', requireAuth, (req: Request, res: Response) => {
+    const db = getDb();
+    const user = req.user!;
+    const serviceDate = String(req.query.service_date || getTodayWibDateStr()).trim();
+    const orderIdFilter = req.query.order_id ? Number(req.query.order_id) : null;
+
+    const { stops } = loadShuttleCatalogRows(db);
+    const stopById = new Map<number, ShuttleStopRecord>(stops.map((s) => [s.id, s]));
+
+    const orderRows = db
+      .prepare(
+        `SELECT o.*,
+                w.service_date, w.departure_time, w.direction, w.shift_code, w.title as wave_title, w.status as wave_status,
+                r.id as run_id, r.bus_id as run_bus_id, r.bus_code as run_bus_code, r.route_label as run_route_label,
+                r.seat_capacity as run_seat_capacity, r.trip_status as run_trip_status, r.status as run_status,
+                r.stop_ids_json as run_stop_ids_json, r.reached_stop_ids_json as run_reached_stop_ids_json,
+                r.geometry_json as run_geometry_json, r.replacement_plate as run_replacement_plate,
+                r.driver_user_id as run_driver_user_id, r.started_at as run_started_at, r.completed_at as run_completed_at,
+                sb.vendor_name as bus_vendor_name, sb.bus_category as bus_category,
+                sb.registration_plate as bus_registration_plate, sb.replacement_plate as bus_replacement_plate,
+                sb.seat_capacity as bus_seat_capacity, sb.driver_user_id as bus_default_driver_user_id,
+                sb.is_online as bus_is_online, sb.last_lat as bus_last_lat, sb.last_lon as bus_last_lon, sb.last_gps_at as bus_last_gps_at,
+                COALESCE(r.driver_user_id, sb.driver_user_id) as effective_driver_user_id,
+                du.nickname as driver_name,
+                COALESCE(NULLIF(TRIM(du.contact_number), ''), '') as driver_phone
+         FROM shuttle_orders o
+         JOIN shuttle_waves w ON w.id = o.wave_id
+         LEFT JOIN shuttle_schedule_runs r ON r.id = o.assigned_run_id
+         LEFT JOIN shuttle_buses sb ON sb.id = r.bus_id
+         LEFT JOIN users du ON du.id = COALESCE(r.driver_user_id, sb.driver_user_id)
+         WHERE o.user_id = ? AND w.service_date = ? AND o.status != 'CANCELLED'
+         ${orderIdFilter ? 'AND o.id = ?' : ''}
+         ORDER BY w.departure_time ASC, o.id ASC`
+      )
+      .all(...(orderIdFilter ? [user.id, serviceDate, orderIdFilter] : [user.id, serviceDate])) as Array<any>;
+
+    const nowMs = Date.now();
+    const trackedOrders = orderRows.map((row) => {
+      const pickupStop = stopById.get(Number(row.pickup_stop_id)) || null;
+      const dropoffStop = stopById.get(Number(row.dropoff_stop_id)) || null;
+      const targetStop = row.direction === 'INBOUND' ? pickupStop : dropoffStop;
+
+      const stopIds = parseJsonArray<number>(row.run_stop_ids_json, []);
+      const reachedStopIds = parseJsonArray<number>(row.run_reached_stop_ids_json, []);
+      const orderedStops = stopIds
+        .map((id, idx) => {
+          const st = stopById.get(id);
+          if (!st) return null;
+          return {
+            id: st.id,
+            code: st.code,
+            name: st.name,
+            road_name: st.road_name,
+            lat: st.latitude,
+            lon: st.longitude,
+            stop_index: idx,
+            is_reached: reachedStopIds.includes(st.id),
+            is_my_stop: targetStop ? st.id === targetStop.id : false,
+          };
+        })
+        .filter(Boolean) as Array<any>;
+
+      const remainingStops = orderedStops.filter((s) => !s.is_reached);
+      const nextStop = remainingStops[0] || null;
+
+      const lat = row.bus_last_lat != null ? Number(row.bus_last_lat) : null;
+      const lon = row.bus_last_lon != null ? Number(row.bus_last_lon) : null;
+      const hasCoords = lat !== null && lon !== null && Number.isFinite(lat) && Number.isFinite(lon);
+
+      let freshnessSeconds: number | null = null;
+      if (row.bus_last_gps_at) {
+        const ts = Date.parse(String(row.bus_last_gps_at));
+        if (!Number.isNaN(ts)) {
+          freshnessSeconds = Math.max(0, Math.round((nowMs - ts) / 1000));
+        }
+      }
+
+      const isOnline = Number(row.bus_is_online || 0) === 1;
+      const gpsStatus: 'LIVE' | 'STALE' | 'OFFLINE' =
+        isOnline && hasCoords && (freshnessSeconds === null || freshnessSeconds <= 300)
+          ? 'LIVE'
+          : hasCoords
+          ? 'STALE'
+          : 'OFFLINE';
+
+      let distanceToMyStopKm: number | null = null;
+      let etaToMyStopMinutes: number | null = null;
+      if (hasCoords && targetStop) {
+        const directKm = haversineKmLocal(lat!, lon!, Number(targetStop.latitude), Number(targetStop.longitude));
+        const roadKm = Number((directKm * 1.25).toFixed(2));
+        distanceToMyStopKm = roadKm;
+        etaToMyStopMinutes = Math.max(1, Math.round((roadKm / 32) * 60));
+      }
+
+      const paxCount = row.run_id
+        ? (
+            db
+              .prepare("SELECT COALESCE(SUM(passenger_count), 0) as c FROM shuttle_orders WHERE assigned_run_id = ? AND status != 'CANCELLED'")
+              .get(Number(row.run_id)) as { c: number }
+          ).c
+        : 0;
+
+      return {
+        order_id: Number(row.id),
+        ticket_code: row.ticket_code || null,
+        status: row.status,
+        attendance_status: row.attendance_status || 'PENDING',
+        wave_id: Number(row.wave_id),
+        service_date: row.service_date,
+        departure_time: row.departure_time,
+        direction: row.direction,
+        shift_code: row.shift_code || 'SHIFT_1',
+        wave_title: row.wave_title,
+        wave_status: row.wave_status,
+        pickup_stop: pickupStop,
+        dropoff_stop: dropoffStop,
+        target_stop: targetStop,
+        assigned_run: row.run_id
+          ? {
+              id: Number(row.run_id),
+              bus_id: row.run_bus_id ? Number(row.run_bus_id) : null,
+              bus_code: row.run_bus_code,
+              vendor_name: row.bus_vendor_name || null,
+              bus_category: row.bus_category || 'BIG_BUS',
+              seat_capacity: Number(row.run_seat_capacity || row.bus_seat_capacity || 45),
+              passenger_count: Number(paxCount || 0),
+              registration_plate: row.bus_registration_plate || null,
+              effective_plate: row.run_replacement_plate || row.bus_replacement_plate || row.bus_registration_plate || null,
+              route_label: row.run_route_label,
+              trip_status: row.run_trip_status || 'SCHEDULED',
+              run_status: row.run_status,
+              driver_user_id: row.effective_driver_user_id ? Number(row.effective_driver_user_id) : null,
+              driver_name: row.driver_name || null,
+              driver_phone: row.driver_phone || '',
+              is_flexible_driver_override:
+                row.run_driver_user_id != null && Number(row.run_driver_user_id) !== Number(row.bus_default_driver_user_id || 0),
+              started_at: row.run_started_at || null,
+              completed_at: row.run_completed_at || null,
+              geometry: parseJsonArray<[number, number]>(row.run_geometry_json, []),
+              ordered_stops: orderedStops,
+              reached_stop_ids: reachedStopIds,
+              next_stop_name: nextStop?.name || null,
+              stops_remaining: remainingStops.length,
+            }
+          : null,
+        live_gps: {
+          is_online: isOnline ? 1 : 0,
+          gps_status: gpsStatus,
+          lat,
+          lon,
+          last_gps_at: row.bus_last_gps_at || null,
+          freshness_seconds: freshnessSeconds,
+          distance_to_my_stop_km: distanceToMyStopKm,
+          eta_to_my_stop_minutes: etaToMyStopMinutes,
+        },
+      };
+    });
+
+    res.json({ service_date: serviceDate, tracked_orders: trackedOrders });
   });
 
   // 14. JADWAL KEBERANGKATAN BUS Board PDF/HTML + Passenger Manifest PDF/CSV Exports

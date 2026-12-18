@@ -1507,6 +1507,7 @@ function initializeSchema(db: AppDatabase) {
     'ALTER TABLE shuttle_schedule_runs ADD COLUMN billing_note TEXT;',
     'ALTER TABLE shuttle_schedule_runs ADD COLUMN sla_late_minutes INTEGER NOT NULL DEFAULT 0;',
     'ALTER TABLE shuttle_schedule_runs ADD COLUMN unit_rate_idr INTEGER NOT NULL DEFAULT 0;',
+    'ALTER TABLE shuttle_schedule_runs ADD COLUMN driver_user_id INTEGER;',
     'ALTER TABLE shuttle_orders ADD COLUMN ticket_code TEXT;',
     "ALTER TABLE shuttle_orders ADD COLUMN attendance_status TEXT NOT NULL DEFAULT 'PENDING';",
     'ALTER TABLE shuttle_orders ADD COLUMN boarded_at TEXT;',

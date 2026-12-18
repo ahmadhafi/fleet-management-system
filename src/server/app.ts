@@ -10366,24 +10366,35 @@ export function createApp() {
     const flagReason = isOldClock ? 'Device capture_time differs from server_receipt_time by more than 60 minutes' : null;
 
     if (isShuttleDriver) {
+      const flexActiveRun = db
+        .prepare(
+          `SELECT id, bus_id FROM shuttle_schedule_runs
+           WHERE driver_user_id = ? AND status = 'PUBLISHED' AND trip_status IN ('IN_PROGRESS', 'SCHEDULED') AND bus_id IS NOT NULL
+           ORDER BY CASE WHEN trip_status = 'IN_PROGRESS' THEN 0 ELSE 1 END, id DESC LIMIT 1`
+        )
+        .get(user.id) as { id: number; bus_id: number } | undefined;
+
       const resolvedBusId =
         requestedShuttleBusId ||
+        flexActiveRun?.bus_id ||
         user.shuttle_bus_id ||
         (db.prepare('SELECT id FROM shuttle_buses WHERE driver_user_id = ? LIMIT 1').get(user.id) as { id: number } | undefined)?.id ||
         null;
 
       if (!resolvedBusId) {
-        res.status(400).json({ error: 'No shuttle bus assigned to this bus driver account' });
+        res.status(400).json({ error: 'No shuttle bus assigned to this bus driver account yet. Select an active bus or await FM dispatch.' });
         return;
       }
 
-      const activeRun = db
-        .prepare(
-          `SELECT id FROM shuttle_schedule_runs
-           WHERE bus_id = ? AND status = 'PUBLISHED' AND trip_status IN ('IN_PROGRESS', 'SCHEDULED')
-           ORDER BY CASE WHEN trip_status = 'IN_PROGRESS' THEN 0 ELSE 1 END, id DESC LIMIT 1`
-        )
-        .get(resolvedBusId) as { id: number } | undefined;
+      const activeRun =
+        (flexActiveRun && Number(flexActiveRun.bus_id) === Number(resolvedBusId) ? { id: flexActiveRun.id } : undefined) ||
+        (db
+          .prepare(
+            `SELECT id FROM shuttle_schedule_runs
+             WHERE bus_id = ? AND status = 'PUBLISHED' AND trip_status IN ('IN_PROGRESS', 'SCHEDULED')
+             ORDER BY CASE WHEN trip_status = 'IN_PROGRESS' THEN 0 ELSE 1 END, id DESC LIMIT 1`
+          )
+          .get(resolvedBusId) as { id: number } | undefined);
 
       const accVal = permState === 'GRANTED' && accuracy_meters !== undefined && accuracy_meters !== null ? Number(accuracy_meters) : null;
       const latVal = permState === 'GRANTED' ? Number(latitude) : null;

@@ -56,6 +56,8 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
   const [buses, setBuses] = useState<any[]>([]);
   const [waves, setWaves] = useState<any[]>([]);
   const [liveBuses, setLiveBuses] = useState<any[]>([]);
+  const [trackedOrders, setTrackedOrders] = useState<any[]>([]);
+  const [trackedOrderId, setTrackedOrderId] = useState<number | null>(null);
 
   // Tab 1: Destination / Route Checker
   const [checkDirection, setCheckDirection] = useState<ShuttleDirection>('OUTBOUND');
@@ -101,15 +103,30 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
     async (silent = false) => {
       if (!silent) setLoading(true);
       try {
-        const [catRes, waveRes, liveRes] = await Promise.all([
+        const [catRes, waveRes, liveRes, trackRes] = await Promise.all([
           apiRequest('/api/shuttle/catalog'),
           apiRequest(`/api/shuttle/waves?service_date=${encodeURIComponent(serviceDate)}`),
           apiRequest(`/api/shuttle/live-positions?service_date=${encodeURIComponent(serviceDate)}`).catch(() => ({ buses: [] })),
+          apiRequest(`/api/shuttle/my-bus-tracking?service_date=${encodeURIComponent(serviceDate)}`).catch(() => ({ tracked_orders: [] })),
         ]);
         setStops(catRes.stops || []);
         setBuses(catRes.buses || []);
         setWaves(waveRes.waves || []);
         setLiveBuses(liveRes.buses || []);
+        const nextTracked: any[] = trackRes.tracked_orders || [];
+        setTrackedOrders(nextTracked);
+        if (nextTracked.length > 0) {
+          setTrackedOrderId((prev) => {
+            if (prev && nextTracked.some((x) => Number(x.order_id) === Number(prev))) return prev;
+            const preferred =
+              nextTracked.find((x) => x.assigned_run?.trip_status === 'IN_PROGRESS') ||
+              nextTracked.find((x) => Boolean(x.assigned_run)) ||
+              nextTracked[0];
+            return Number(preferred.order_id);
+          });
+        } else {
+          setTrackedOrderId(null);
+        }
       } catch (err: any) {
         if (!silent) {
           setBanner({ type: 'danger', text: err?.message || 'Unable to load Shuttle Bus data.' });
@@ -121,11 +138,30 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
     [serviceDate]
   );
 
+  const hasAssignedBooking = useMemo(() => trackedOrders.some((x) => Boolean(x.assigned_run)), [trackedOrders]);
+
   useEffect(() => {
     loadShuttleData(false);
-    const id = window.setInterval(() => loadShuttleData(true), 12_000);
+    const intervalMs = activeTab === 'TICKET_BOARD' || hasAssignedBooking ? 6_000 : 12_000;
+    const id = window.setInterval(() => loadShuttleData(true), intervalMs);
     return () => window.clearInterval(id);
-  }, [loadShuttleData]);
+  }, [loadShuttleData, activeTab, hasAssignedBooking]);
+
+  const activeTrackedOrder = useMemo(
+    () => trackedOrders.find((x) => Number(x.order_id) === Number(trackedOrderId)) || trackedOrders[0] || null,
+    [trackedOrders, trackedOrderId]
+  );
+
+  const handleTrackBookedBus = useCallback(
+    (orderId: number, waveId: number, busId: number | null, expandMap = false) => {
+      setTrackedOrderId(orderId);
+      setBoardWaveId(waveId);
+      setFocusedBusId(busId);
+      setActiveTab('TICKET_BOARD');
+      if (expandMap) setMapExpanded(true);
+    },
+    []
+  );
 
   // Keep wave selections sensible when waves load or direction flips
   const matchingDirectionWaves = useMemo(
@@ -440,16 +476,39 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
     }
 
     if (activeTab === 'TICKET_BOARD') {
-      const focusOrder = allMyOrders[0]?.order;
+      const trackedRun = activeTrackedOrder?.assigned_run || null;
+      const trackedGps = activeTrackedOrder?.live_gps || null;
+      const focusOrder = allMyOrders.find((x) => Number(x.order.id) === Number(trackedOrderId))?.order || allMyOrders[0]?.order;
       const focusRun =
+        (trackedRun && (!focusedBusId || Number(trackedRun.bus_id) === Number(focusedBusId)) ? trackedRun : null) ||
         boardWave?.runs?.find((r: any) => Number(r.bus_id) === Number(focusedBusId)) ||
         boardWave?.runs?.find((r: any) => Number(r.id) === Number(focusOrder?.assigned_run_id)) ||
         boardWave?.runs?.[0] ||
         null;
-      const runStopIds = new Set<number>(focusRun?.stop_ids || []);
-      const stopPins: ShuttleStopMapPin[] = stops
-        .filter((s) => Number(s.is_hub) === 1 || (runStopIds.size > 0 ? runStopIds.has(Number(s.id)) : false))
-        .map((s) => ({
+
+      const reachedIds = new Set<number>((focusRun?.reached_stop_ids || []).map(Number));
+      const runStopIds: number[] = (focusRun?.ordered_stops || []).map((s: any) => Number(s.id)).length > 0
+        ? (focusRun.ordered_stops || []).map((s: any) => Number(s.id))
+        : (focusRun?.stop_ids || []).map(Number);
+
+      const stopPins: ShuttleStopMapPin[] = [];
+      if (hubStop) {
+        stopPins.push({
+          id: hubStop.id,
+          name: hubStop.name,
+          shortLabel: hubStop.short_label,
+          roadName: hubStop.road_name,
+          roadType: hubStop.road_type,
+          lat: Number(hubStop.latitude),
+          lon: Number(hubStop.longitude),
+          isHub: true,
+          isReached: reachedIds.has(Number(hubStop.id)),
+        });
+      }
+      runStopIds.forEach((sid, idx) => {
+        const s = stops.find((st) => Number(st.id) === Number(sid));
+        if (!s || Number(s.is_hub) === 1) return;
+        stopPins.push({
           id: s.id,
           name: s.name,
           shortLabel: s.short_label,
@@ -457,14 +516,42 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
           roadType: s.road_type,
           lat: Number(s.latitude),
           lon: Number(s.longitude),
-          isHub: Number(s.is_hub) === 1,
-          isHighlighted: focusOrder && (Number(focusOrder.dropoff_stop_id) === s.id || Number(focusOrder.pickup_stop_id) === s.id),
-        }));
+          isHub: false,
+          isReached: reachedIds.has(Number(s.id)),
+          isHighlighted:
+            Boolean(focusOrder && (Number(focusOrder.dropoff_stop_id) === Number(s.id) || Number(focusOrder.pickup_stop_id) === Number(s.id))) ||
+            Boolean(activeTrackedOrder?.target_stop && Number(activeTrackedOrder.target_stop.id) === Number(s.id)),
+          sequenceOrder: idx + 1,
+        });
+      });
+
+      // Ensure the tracked booked bus pin always appears if it has GPS coordinates
+      const mergedBusPins = [...busPins];
+      if (
+        trackedRun?.bus_id &&
+        trackedGps?.lat != null &&
+        trackedGps?.lon != null &&
+        (focusedBusId === null || Number(focusedBusId) === Number(trackedRun.bus_id)) &&
+        !mergedBusPins.some((p) => Number(p.id) === Number(trackedRun.bus_id))
+      ) {
+        mergedBusPins.push({
+          id: Number(trackedRun.bus_id),
+          busCode: String(trackedRun.bus_code),
+          routeLabel: trackedRun.route_label,
+          driverName: trackedRun.driver_name || null,
+          lat: Number(trackedGps.lat),
+          lon: Number(trackedGps.lon),
+          isOnline: Number(trackedGps.is_online) === 1,
+          tripStatus: trackedRun.trip_status || 'SCHEDULED',
+          lastGpsAt: trackedGps.last_gps_at || null,
+        });
+      }
+
       return {
         stops: stopPins,
-        buses: busPins,
+        buses: mergedBusPins,
         routeGeometry: focusRun?.geometry || null,
-        fitKey: `board-${boardWave?.id || 0}-${focusRun?.id || 0}-${focusedBusId || 0}`,
+        fitKey: `board-${boardWave?.id || 0}-${focusRun?.id || 0}-${focusedBusId || 0}-${trackedOrderId || 0}`,
       };
     }
 
@@ -511,6 +598,8 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
     checkDirection,
     hubStop,
     allMyOrders,
+    activeTrackedOrder,
+    trackedOrderId,
     boardWave,
     stops,
     orderDirection,
@@ -1319,8 +1408,136 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
           </div>
         </form>
       ) : (
-        /* Tab 3: Digital Ticket & BUS DEPARTURE SCHEDULE Board */
+        /* Tab 3: Digital Ticket & Live Bus Tracking + BUS DEPARTURE SCHEDULE Board */
         <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+          {/* Dedicated Live Booked Bus Tracking Telemetry Banner */}
+          {activeTrackedOrder?.assigned_run && (
+            <div
+              id="shuttle-passenger-live-tracking-card"
+              style={{
+                borderRadius: '14px',
+                padding: '13px 14px',
+                background: 'linear-gradient(135deg, #0b1b36 0%, #0f3a75 100%)',
+                color: '#ffffff',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '9px',
+                border: '1.5px solid #0072de',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <span style={{ background: '#0072de', color: '#ffffff', fontWeight: 900, fontSize: '12px', padding: '3px 9px', borderRadius: '7px' }}>
+                    BUS {activeTrackedOrder.assigned_run.bus_code}
+                  </span>
+                  <strong style={{ fontSize: '14px' }}>{t('Live Bus Position Tracking')}</strong>
+                  {activeTrackedOrder.assigned_run.effective_plate && (
+                    <span style={{ fontSize: '11.5px', fontWeight: 700, color: '#dbeafe' }}>
+                      ({activeTrackedOrder.assigned_run.effective_plate})
+                    </span>
+                  )}
+                </div>
+                <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
+                  <StatusBadge
+                    label={
+                      activeTrackedOrder.live_gps?.gps_status === 'LIVE'
+                        ? t('GPS LIVE')
+                        : activeTrackedOrder.live_gps?.gps_status === 'STALE'
+                        ? t('GPS Standby')
+                        : t('Waiting for GPS')
+                    }
+                    tone={activeTrackedOrder.live_gps?.gps_status === 'LIVE' ? 'blue' : 'amber'}
+                  />
+                  <StatusBadge
+                    label={t(activeTrackedOrder.assigned_run.trip_status || 'SCHEDULED')}
+                    tone={activeTrackedOrder.assigned_run.trip_status === 'IN_PROGRESS' ? 'blue' : 'neutral'}
+                  />
+                </div>
+              </div>
+
+              <div style={{ fontSize: '12.5px', fontWeight: 700, color: '#e2e8f0' }}>
+                {activeTrackedOrder.assigned_run.route_label} • {activeTrackedOrder.departure_time} WIB
+                {activeTrackedOrder.assigned_run.driver_name ? ` • ${t('Driver')}: ${activeTrackedOrder.assigned_run.driver_name}` : ''}
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(135px, 1fr))', gap: '8px' }}>
+                <div style={{ background: 'rgba(255,255,255,0.1)', borderRadius: '9px', padding: '8px 10px' }}>
+                  <div style={{ fontSize: '10.5px', color: '#93c5fd', fontWeight: 700 }}>{t('Your Stop')}</div>
+                  <div style={{ fontSize: '12.5px', fontWeight: 800 }}>
+                    {activeTrackedOrder.target_stop?.name || activeTrackedOrder.dropoff_stop?.name || '-'}
+                  </div>
+                </div>
+                <div style={{ background: 'rgba(255,255,255,0.1)', borderRadius: '9px', padding: '8px 10px' }}>
+                  <div style={{ fontSize: '10.5px', color: '#93c5fd', fontWeight: 700 }}>{t('Distance & Est. ETA')}</div>
+                  <div style={{ fontSize: '12.5px', fontWeight: 800 }}>
+                    {activeTrackedOrder.live_gps?.distance_to_my_stop_km != null
+                      ? `${activeTrackedOrder.live_gps.distance_to_my_stop_km} km • ~${activeTrackedOrder.live_gps.eta_to_my_stop_minutes} ${t('min')}`
+                      : t('Waiting for Bus Driver GPS...')}
+                  </div>
+                </div>
+                <div style={{ background: 'rgba(255,255,255,0.1)', borderRadius: '9px', padding: '8px 10px' }}>
+                  <div style={{ fontSize: '10.5px', color: '#93c5fd', fontWeight: 700 }}>{t('Next Stop')}</div>
+                  <div style={{ fontSize: '12.5px', fontWeight: 800 }}>
+                    {activeTrackedOrder.assigned_run.next_stop_name || t('Trip Completed')}
+                    {Number(activeTrackedOrder.assigned_run.stops_remaining || 0) > 0
+                      ? ` (${activeTrackedOrder.assigned_run.stops_remaining} ${t('left')})`
+                      : ''}
+                  </div>
+                </div>
+                <div style={{ background: 'rgba(255,255,255,0.1)', borderRadius: '9px', padding: '8px 10px' }}>
+                  <div style={{ fontSize: '10.5px', color: '#93c5fd', fontWeight: 700 }}>{t('Last GPS Update')}</div>
+                  <div style={{ fontSize: '12.5px', fontWeight: 800 }}>
+                    {activeTrackedOrder.live_gps?.last_gps_at
+                      ? new Date(activeTrackedOrder.live_gps.last_gps_at).toLocaleTimeString()
+                      : '-'}
+                  </div>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                <button
+                  id="shuttle-track-focus-my-bus-btn"
+                  type="button"
+                  className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                  onClick={() =>
+                    handleTrackBookedBus(
+                      Number(activeTrackedOrder.order_id),
+                      Number(activeTrackedOrder.wave_id),
+                      activeTrackedOrder.assigned_run.bus_id ? Number(activeTrackedOrder.assigned_run.bus_id) : null,
+                      false
+                    )
+                  }
+                >
+                  <Navigation size={13} /> {t('Focus My Bus')}
+                </button>
+                <button
+                  id="shuttle-track-expand-map-btn"
+                  type="button"
+                  className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                  onClick={() =>
+                    handleTrackBookedBus(
+                      Number(activeTrackedOrder.order_id),
+                      Number(activeTrackedOrder.wave_id),
+                      activeTrackedOrder.assigned_run.bus_id ? Number(activeTrackedOrder.assigned_run.bus_id) : null,
+                      true
+                    )
+                  }
+                >
+                  <Route size={13} /> {t('Expand Live Map')}
+                </button>
+                {focusedBusId !== null && (
+                  <button
+                    type="button"
+                    className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                    onClick={() => setFocusedBusId(null)}
+                  >
+                    {t('Show All Buses')}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           <div className="gf-card-flat" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <h2 className="type-title" style={{ fontSize: '15px', margin: 0 }}>{t('My Shuttle Tickets')} ({serviceDate})</h2>
@@ -1332,10 +1549,19 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                 {allMyOrders.map(({ order, wave }) => {
+                  const trackedItem = trackedOrders.find((x) => Number(x.order_id) === Number(order.id)) || null;
                   const assignedBus =
                     liveBuses.find((b) => String(b.bus_code) === String(order.assigned_bus_code)) ||
                     buses.find((b) => String(b.bus_code) === String(order.assigned_bus_code));
-                  const busOnline = Number(assignedBus?.is_online || 0) === 1 && assignedBus?.last_lat != null;
+                  const targetBusId = trackedItem?.assigned_run?.bus_id
+                    ? Number(trackedItem.assigned_run.bus_id)
+                    : assignedBus?.id
+                    ? Number(assignedBus.id)
+                    : null;
+                  const busOnline =
+                    trackedItem?.live_gps?.gps_status === 'LIVE' ||
+                    (Number(assignedBus?.is_online || 0) === 1 && assignedBus?.last_lat != null);
+                  const isTrackingThis = Number(trackedOrderId) === Number(order.id) && focusedBusId !== null && Number(focusedBusId) === Number(targetBusId);
                   const attStatus = String(order.attendance_status || (order.status === 'BOARDED' ? 'BOARDED' : 'PENDING')).toUpperCase();
                   return (
                     <div
@@ -1343,7 +1569,7 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                       style={{
                         borderRadius: '12px',
                         padding: '12px',
-                        border: '1.5px solid #93c5fd',
+                        border: `1.5px solid ${isTrackingThis ? '#0072de' : '#93c5fd'}`,
                         background: 'var(--color-bg-card)',
                         display: 'flex',
                         flexDirection: 'column',
@@ -1391,21 +1617,26 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                       {order.assigned_route_label && (
                         <div style={{ fontSize: '12.5px', fontWeight: 800, color: '#005bb5' }}>
                           {t('BUS ROUTE')}: {order.assigned_route_label}
+                          {trackedItem?.assigned_run?.driver_name ? ` • ${t('Driver')}: ${trackedItem.assigned_run.driver_name}` : ''}
                         </div>
                       )}
 
                       <div style={{ fontSize: '12.5px', color: 'var(--color-text-secondary)' }}>
                         <strong>{order.pickup_stop_name}</strong> -&gt; <strong>{order.dropoff_stop_name}</strong> ({order.passenger_count} {t('Seats')})
+                        {trackedItem?.live_gps?.distance_to_my_stop_km != null
+                          ? ` • ${trackedItem.live_gps.distance_to_my_stop_km} km (~${trackedItem.live_gps.eta_to_my_stop_minutes} ${t('min')})`
+                          : ''}
                       </div>
 
                       <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center', marginTop: '2px' }}>
-                        {assignedBus && (
+                        {targetBusId && (
                           <button
+                            id={`shuttle-track-ticket-btn-${order.id}`}
                             type="button"
-                            className="gf-btn gf-btn-secondary gf-btn-sm pressable"
-                            onClick={() => setFocusedBusId((prev) => (prev === Number(assignedBus.id) ? null : Number(assignedBus.id)))}
+                            className={`gf-btn gf-btn-sm pressable ${isTrackingThis ? 'gf-btn-primary' : 'gf-btn-secondary'}`}
+                            onClick={() => handleTrackBookedBus(Number(order.id), Number(wave.id), targetBusId, false)}
                           >
-                            <Navigation size={13} /> {busOnline ? t('Track Bus Live GPS') : t('Show Bus Status')}
+                            <Navigation size={13} /> {busOnline ? t('Track Bus Live GPS') : t('Track My Bus')}
                           </button>
                         )}
                         <button

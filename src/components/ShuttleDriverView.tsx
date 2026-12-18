@@ -45,6 +45,9 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
 }) => {
   const { t } = useAppLanguage();
   const [bus, setBus] = useState<any | null>(null);
+  const [availableBuses, setAvailableBuses] = useState<any[]>([]);
+  const [linkedBusId, setLinkedBusId] = useState<number | null>(null);
+  const [isFlexiblePoolDriver, setIsFlexiblePoolDriver] = useState<boolean>(false);
   const [runs, setRuns] = useState<any[]>([]);
   const [selectedRunId, setSelectedRunId] = useState<number | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -61,6 +64,9 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
         const nextBus = res.bus || null;
         const nextRuns: any[] = res.runs || [];
         setBus(nextBus);
+        setAvailableBuses(res.availableBuses || []);
+        setLinkedBusId(res.linked_bus_id ? Number(res.linked_bus_id) : null);
+        setIsFlexiblePoolDriver(Boolean(res.is_flexible_pool_driver));
         setRuns(nextRuns);
         const anyInProgress = nextRuns.some((r) => r.trip_status === 'IN_PROGRESS');
         onActiveTripStateChange?.(anyInProgress);
@@ -93,10 +99,35 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
     [runs, selectedRunId]
   );
 
+  const effectiveBusId = activeRun?.bus_id ? Number(activeRun.bus_id) : bus?.id ? Number(bus.id) : null;
+  const effectiveBusCode = activeRun?.bus_code || bus?.bus_code || user?.shuttle_bus_code || null;
+
   const nextStop = useMemo(() => {
     if (!activeRun || !Array.isArray(activeRun.ordered_stops)) return null;
     return activeRun.ordered_stops.find((st: any) => !st.is_reached && Number(st.is_hub) !== 1) || activeRun.ordered_stops.find((st: any) => !st.is_reached) || null;
   }, [activeRun]);
+
+  const handleSwitchBus = async (nextBusIdStr: string) => {
+    setBusy(true);
+    try {
+      const nextBusId = nextBusIdStr ? Number(nextBusIdStr) : null;
+      const res = await apiRequest('/api/shuttle/driver/switch-bus', {
+        method: 'POST',
+        body: JSON.stringify({ shuttle_bus_id: nextBusId }),
+      });
+      setBanner({
+        type: 'success',
+        text: res.bus
+          ? `${t('Active operating bus switched to')} ${res.bus.bus_code}.`
+          : t('Switched to Flexible Pool mode (follow FM/Admin per-run placement).'),
+      });
+      await loadMyRuns(true);
+    } catch (err: any) {
+      setBanner({ type: 'danger', text: err?.message || t('Failed to switch active bus.') });
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleToggleOnline = async () => {
     const nextState = !gpsOnline;
@@ -105,6 +136,7 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
       await apiRequest('/api/shuttle/driver/status', {
         method: 'POST',
         body: JSON.stringify({
+          shuttle_bus_id: effectiveBusId || undefined,
           is_online: nextState,
           latitude: myCoords?.lat,
           longitude: myCoords?.lon,
@@ -194,19 +226,21 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
     }
   };
 
-  const handleOpenManifestPdf = async (waveId: number) => {
+  const handleOpenManifestPdf = async (waveId: number, runBusId?: number | null, runBusCode?: string | null) => {
     try {
       const tok = getStoredToken();
-      const busParam = bus?.id ? `bus_id=${bus.id}&` : '';
+      const targetBusId = runBusId || effectiveBusId;
+      const targetBusCode = runBusCode || effectiveBusCode || 'shuttle';
+      const busParam = targetBusId ? `bus_id=${targetBusId}&` : '';
       const resp = await fetch(`/api/shuttle/waves/${waveId}/manifest-pdf?${busParam}format=html`, {
         headers: tok ? { Authorization: `Bearer ${tok}` } : {},
       });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const html = await resp.text();
       openPrintableHtmlDocument(html, {
-        title: `Manifest Penumpang Bus ${bus?.bus_code || ''}`,
+        title: `Manifest Penumpang Bus ${targetBusCode}`,
         pdfUrl: `/api/shuttle/waves/${waveId}/manifest-pdf?${busParam}format=pdf`,
-        pdfFilename: `manifest_${(bus?.bus_code || 'shuttle').replace(/\s+/g, '_')}.pdf`,
+        pdfFilename: `manifest_${String(targetBusCode).replace(/\s+/g, '_')}.pdf`,
       });
     } catch (err: any) {
       setBanner({ type: 'danger', text: err?.message || 'Failed to open passenger manifest.' });
@@ -214,8 +248,8 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
   };
 
   const shuttleOverlay = useMemo<ShuttleMapOverlay>(() => {
-    const busLat = myCoords?.lat ?? bus?.last_lat;
-    const busLon = myCoords?.lon ?? bus?.last_lon;
+    const busLat = myCoords?.lat ?? activeRun?.bus_last_lat ?? bus?.last_lat;
+    const busLon = myCoords?.lon ?? activeRun?.bus_last_lon ?? bus?.last_lon;
     const stopPins: ShuttleStopMapPin[] = (activeRun?.ordered_stops || []).map((st: any, idx: number) => ({
       id: st.id,
       name: st.name,
@@ -234,27 +268,27 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
     return {
       stops: stopPins,
       buses:
-        bus && busLat != null && busLon != null
+        (effectiveBusId || bus) && busLat != null && busLon != null
           ? [
               {
-                id: Number(bus.id),
-                busCode: String(bus.bus_code),
-                routeLabel: activeRun?.route_label || bus.default_route_label,
+                id: Number(effectiveBusId || bus?.id || 0),
+                busCode: String(effectiveBusCode || 'SHUTTLE'),
+                routeLabel: activeRun?.route_label || bus?.default_route_label,
                 driverName: user?.nickname,
                 lat: Number(busLat),
                 lon: Number(busLon),
                 isOnline: gpsOnline,
                 tripStatus: activeRun?.trip_status || 'STANDBY',
-                lastGpsAt: bus.last_gps_at || new Date().toISOString(),
+                lastGpsAt: activeRun?.bus_last_gps_at || bus?.last_gps_at || new Date().toISOString(),
               },
             ]
           : [],
       routeGeometry: activeRun?.geometry || null,
       fitKey: `drv-run-${activeRun?.id || 0}-${stopPins.length}`,
     };
-  }, [activeRun, bus, myCoords, gpsOnline, nextStop, user?.nickname]);
+  }, [activeRun, bus, effectiveBusId, effectiveBusCode, myCoords, gpsOnline, nextStop, user?.nickname]);
 
-  const busLabel = bus?.bus_code || user?.shuttle_bus_code || 'SHUTTLE';
+  const busLabel = effectiveBusCode || t('Flexible Pool');
 
   return (
     <div id="shuttle-driver-view" style={{ maxWidth: '920px', margin: '0 auto', padding: '12px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
@@ -270,19 +304,38 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
           padding: '10px 14px',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
           <SamsungBusLogo size={32} />
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap' }}>
               <span style={{ background: '#0072de', color: '#ffffff', fontWeight: 900, fontSize: '12px', padding: '2px 8px', borderRadius: '6px' }}>
-                BUS {busLabel}
+                {effectiveBusCode ? `BUS ${busLabel}` : busLabel}
               </span>
+              {isFlexiblePoolDriver && <StatusBadge label={t('Flexible Driver')} tone="amber" />}
               <strong style={{ fontSize: '15px' }}>{user?.nickname}</strong>
             </div>
             <div className="type-caption">
-              {bus?.default_route_label || t('Shuttle Bus Driver Console')} • {t('Stays signed in')}
+              {activeRun?.route_label || bus?.default_route_label || t('Shuttle Bus Driver Console')} • {t('Stays signed in')}
             </div>
           </div>
+          {availableBuses.length > 0 && (
+            <select
+              id="shuttle-driver-switch-bus-select"
+              aria-label={t('Active Operating Bus')}
+              className="gf-select"
+              style={{ height: '32px', padding: '2px 8px', fontSize: '12px', fontWeight: 700, width: 'auto', minWidth: '170px' }}
+              value={linkedBusId || ''}
+              disabled={busy}
+              onChange={(e) => handleSwitchBus(e.target.value)}
+            >
+              <option value="">{t('Flexible Pool (Follow FM Dispatch)')}</option>
+              {availableBuses.map((ab) => (
+                <option key={ab.id} value={ab.id}>
+                  {t('Drive Bus')} {ab.bus_code} ({ab.seat_capacity}p)
+                </option>
+              ))}
+            </select>
+          )}
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
@@ -453,14 +506,23 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
                     <div onClick={() => setSelectedRunId(Number(run.id))} style={{ cursor: 'pointer' }}>
-                      <div style={{ fontWeight: 900, fontSize: '14.5px', color: '#0072de' }}>
-                        {run.service_date} • {run.departure_time} WIB • {run.route_label}
+                      <div style={{ fontWeight: 900, fontSize: '14.5px', color: '#0072de', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                        <span style={{ background: '#ebf5ff', color: '#005bb5', border: '1px solid #93c5fd', borderRadius: '6px', padding: '1px 6px', fontSize: '11.5px' }}>
+                          BUS {run.bus_code}
+                        </span>
+                        <span>
+                          {run.service_date} • {run.departure_time} WIB • {run.route_label}
+                        </span>
                       </div>
                       <div className="type-caption">
                         <Users size={12} style={{ verticalAlign: 'middle' }} /> {run.passenger_count || 0}/{run.seat_capacity || 45} {t('Passengers')} • {run.distance_km || 0} km
+                        {run.effective_plate ? ` • ${run.effective_plate}` : ''}
                       </div>
                     </div>
-                    <StatusBadge label={t(run.trip_status)} tone={isRunning ? 'blue' : isDone ? 'neutral' : 'amber'} />
+                    <div style={{ display: 'flex', gap: '5px', alignItems: 'center', flexWrap: 'wrap' }}>
+                      {run.is_flexible_assignment && <StatusBadge label={t('Flexible Placement')} tone="amber" />}
+                      <StatusBadge label={t(run.trip_status)} tone={isRunning ? 'blue' : isDone ? 'neutral' : 'amber'} />
+                    </div>
                   </div>
 
                   {/* Run controls */}
@@ -490,7 +552,7 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
                     <button
                       type="button"
                       className="gf-btn gf-btn-secondary gf-btn-sm pressable"
-                      onClick={() => handleOpenManifestPdf(Number(run.wave_id))}
+                      onClick={() => handleOpenManifestPdf(Number(run.wave_id), run.bus_id, run.bus_code)}
                     >
                       <Printer size={14} /> {t('Manifest PDF')}
                     </button>
