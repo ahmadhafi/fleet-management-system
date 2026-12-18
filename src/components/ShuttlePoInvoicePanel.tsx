@@ -75,11 +75,11 @@ export const ShuttlePoInvoicePanel: React.FC<ShuttlePoInvoicePanelProps> = ({
     corridor_code: '',
     bus_category: 'BIG_BUS' as 'BIG_BUS' | 'MEDIUM_BUS',
     billing_mode: 'PER_TRIP' as 'PER_TRIP' | 'MONTHLY_FIXED',
-    base_rate_idr: 850000,
-    ot_surcharge_idr: 175000,
-    shift2_surcharge_idr: 125000,
-    extra_trip_rate_idr: 750000,
-    included_monthly_trips: 44,
+    base_rate_idr: '850000',
+    ot_surcharge_idr: '175000',
+    shift2_surcharge_idr: '125000',
+    extra_trip_rate_idr: '750000',
+    included_monthly_trips: '44',
     notes: '',
   });
 
@@ -88,8 +88,8 @@ export const ShuttlePoInvoicePanel: React.FC<ShuttlePoInvoicePanelProps> = ({
     vendor_id: '',
     billing_mode: 'HYBRID' as ShuttleBillingMode,
     ppn_mode: 'PPN_11' as ShuttlePpnMode,
-    working_days: 22,
-    est_ot_trips_per_bus: 4,
+    working_days: '22',
+    est_ot_trips_per_bus: '4',
     notes: '',
   });
 
@@ -229,6 +229,11 @@ export const ShuttlePoInvoicePanel: React.FC<ShuttlePoInvoicePanelProps> = ({
           ...rateForm,
           vendor_id: Number(rateForm.vendor_id),
           corridor_code: rateForm.corridor_code || null,
+          base_rate_idr: Math.max(0, Math.round(Number(rateForm.base_rate_idr || 0)) || 0),
+          ot_surcharge_idr: Math.max(0, Math.round(Number(rateForm.ot_surcharge_idr || 0)) || 0),
+          shift2_surcharge_idr: Math.max(0, Math.round(Number(rateForm.shift2_surcharge_idr || 0)) || 0),
+          extra_trip_rate_idr: Math.max(0, Math.round(Number(rateForm.extra_trip_rate_idr || 0)) || 0),
+          included_monthly_trips: Math.max(0, Math.round(Number(rateForm.included_monthly_trips || 44)) || 44),
         }),
       });
       onNotify('success', t('Rate card added.'));
@@ -446,7 +451,7 @@ export const ShuttlePoInvoicePanel: React.FC<ShuttlePoInvoicePanelProps> = ({
                 className="gf-input"
                 placeholder={t('Working Days')}
                 value={poForm.working_days}
-                onChange={(e) => setPoForm((p) => ({ ...p, working_days: Number(e.target.value || 22) }))}
+                onChange={(e) => setPoForm((p) => ({ ...p, working_days: e.target.value }))}
               />
               <input
                 type="number"
@@ -455,7 +460,7 @@ export const ShuttlePoInvoicePanel: React.FC<ShuttlePoInvoicePanelProps> = ({
                 className="gf-input"
                 placeholder={t('Est. OT Trips / Bus')}
                 value={poForm.est_ot_trips_per_bus}
-                onChange={(e) => setPoForm((p) => ({ ...p, est_ot_trips_per_bus: Number(e.target.value || 0) }))}
+                onChange={(e) => setPoForm((p) => ({ ...p, est_ot_trips_per_bus: e.target.value }))}
               />
               <button id="shuttle-create-po-btn" type="submit" className="gf-btn gf-btn-primary gf-btn-sm pressable" disabled={busy || !poForm.vendor_id}>
                 <Plus size={14} /> {t('Issue Bus PO')}
@@ -598,9 +603,9 @@ export const ShuttlePoInvoicePanel: React.FC<ShuttlePoInvoicePanelProps> = ({
                   </select>
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '6px' }}>
-                  <input type="number" className="gf-input" placeholder={t('Base Rate IDR')} value={rateForm.base_rate_idr} onChange={(e) => setRateForm((p) => ({ ...p, base_rate_idr: Number(e.target.value || 0) }))} required />
-                  <input type="number" className="gf-input" placeholder={t('OT 19:00 +IDR')} value={rateForm.ot_surcharge_idr} onChange={(e) => setRateForm((p) => ({ ...p, ot_surcharge_idr: Number(e.target.value || 0) }))} />
-                  <input type="number" className="gf-input" placeholder={t('Shift 2 +IDR')} value={rateForm.shift2_surcharge_idr} onChange={(e) => setRateForm((p) => ({ ...p, shift2_surcharge_idr: Number(e.target.value || 0) }))} />
+                  <input type="number" className="gf-input" placeholder={t('Base Rate IDR')} value={rateForm.base_rate_idr} onChange={(e) => setRateForm((p) => ({ ...p, base_rate_idr: e.target.value }))} required />
+                  <input type="number" className="gf-input" placeholder={t('OT 19:00 +IDR')} value={rateForm.ot_surcharge_idr} onChange={(e) => setRateForm((p) => ({ ...p, ot_surcharge_idr: e.target.value }))} />
+                  <input type="number" className="gf-input" placeholder={t('Shift 2 +IDR')} value={rateForm.shift2_surcharge_idr} onChange={(e) => setRateForm((p) => ({ ...p, shift2_surcharge_idr: e.target.value }))} />
                 </div>
                 <button type="submit" className="gf-btn gf-btn-primary gf-btn-sm pressable" disabled={busy}>
                   <Plus size={14} /> {t('Add Rate Card')}

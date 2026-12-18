@@ -360,8 +360,10 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
           }),
         });
         setBanner({
-          type: 'success',
-          text: existingOrderForWave
+          type: res.waitlisted ? 'info' : 'success',
+          text: res.waitlisted
+            ? `${t('WAITLISTED')}${res.order?.waitlist_position ? ` #${res.order.waitlist_position}` : ''} — ${t('Bus is currently full; you will be auto-confirmed if a seat opens.')}`
+            : existingOrderForWave
             ? `${t('Shuttle order updated')} (${res.order?.assigned_bus_code || t('Awaiting PIC Draft')})`
             : `${t('Shuttle seat reserved')}! ${res.order?.assigned_bus_code ? `Bus ${res.order.assigned_bus_code}` : t('Queued for PIC auto-draft')}`,
         });

@@ -63,12 +63,12 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
   const [incidentOpenRunId, setIncidentOpenRunId] = useState<number | null>(null);
   const [incidentForm, setIncidentForm] = useState<{
     incident_status: 'DELAYED' | 'BREAKDOWN' | 'RESOLVED';
-    delay_minutes: number;
+    delay_minutes: string;
     delay_reason: string;
     replacement_plate: string;
   }>({
     incident_status: 'DELAYED',
-    delay_minutes: 15,
+    delay_minutes: '15',
     delay_reason: '',
     replacement_plate: '',
   });
@@ -310,12 +310,14 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
           return;
         }
         const detector = new DetectorCtor({ formats: ['qr_code'] });
+        let handled = false;
         scanTimer = window.setInterval(async () => {
-          if (cancelled || !qrVideoRef.current || qrVideoRef.current.readyState < 2) return;
+          if (cancelled || handled || !qrVideoRef.current || qrVideoRef.current.readyState < 2) return;
           try {
             const codes = await detector.detect(qrVideoRef.current);
             const raw = codes?.[0]?.rawValue ? String(codes[0].rawValue).trim() : '';
-            if (raw) {
+            if (raw && !handled) {
+              handled = true;
               const targetRunId = qrScannerRunId;
               setQrScannerRunId(null);
               setTicketScanCode(raw);
@@ -695,7 +697,7 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
                                 String(run.incident_status || '') === 'BREAKDOWN'
                                   ? 'BREAKDOWN'
                                   : 'DELAYED',
-                              delay_minutes: Number(run.delay_minutes || 15),
+                              delay_minutes: String(Number(run.delay_minutes || 15)),
                               delay_reason: String(run.delay_reason || ''),
                               replacement_plate: String(run.replacement_plate || ''),
                             });
@@ -761,7 +763,7 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
                           placeholder="+Min"
                           disabled={incidentForm.incident_status === 'RESOLVED'}
                           value={incidentForm.delay_minutes}
-                          onChange={(e) => setIncidentForm((f) => ({ ...f, delay_minutes: Number(e.target.value || 0) }))}
+                          onChange={(e) => setIncidentForm((f) => ({ ...f, delay_minutes: e.target.value }))}
                         />
                       </div>
                       <input

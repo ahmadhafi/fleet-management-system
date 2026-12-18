@@ -4780,7 +4780,7 @@ export function App() {
           model: editingVehicle.model,
           car_type: editingVehicle.car_type,
           energy_type: editingVehicle.energy_type,
-          seats: Number(editingVehicle.seats),
+          seats: Math.max(1, Math.min(50, Math.round(Number(editingVehicle.seats || 5)) || 5)),
           current_odometer: Number(editingVehicle.current_odometer),
           battery_percent: editingVehicle.energy_type === 'Electric' ? Number(editingVehicle.battery_percent ?? 80) : null,
           status: editingVehicle.status,
@@ -5962,11 +5962,17 @@ export function App() {
                     max={50}
                     required
                     style={{ textAlign: 'center', fontWeight: 700 }}
-                    value={editingVehicle.seats ?? 5}
+                    value={editingVehicle.seats === '' ? '' : (editingVehicle.seats ?? 5)}
                     onChange={(e) =>
                       setEditingVehicle({
                         ...editingVehicle,
-                        seats: Math.max(1, Math.min(50, Number(e.target.value) || 1)),
+                        seats: e.target.value,
+                      })
+                    }
+                    onBlur={() =>
+                      setEditingVehicle({
+                        ...editingVehicle,
+                        seats: Math.max(1, Math.min(50, Math.round(Number(editingVehicle.seats || 5)) || 5)),
                       })
                     }
                   />

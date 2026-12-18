@@ -2214,6 +2214,7 @@ export const TRANSLATION_ITEMS: TranslationItem[] = [
   { en: 'Show QR code to Bus Driver for 1-second check-in', id: 'Tunjukkan QR ke Supir Bus untuk check-in 1 detik', ko: '1초 체크인을 위해 버스 기사에게 QR 코드를 보여주세요' },
   { en: 'Repeat No-Show Reliability Report', id: 'Laporan Kedisiplinan No-Show Berulang', ko: '반복 노쇼(No-Show) 현황 리포트' },
   { en: 'No passenger no-shows recorded in this period.', id: 'Tidak ada penumpang No-Show tercatat pada periode ini.', ko: '해당 기간에 기록된 노쇼 탑승객이 없습니다.' },
+  { en: 'Bus is currently full; you will be auto-confirmed if a seat opens.', id: 'Bus saat ini penuh; Anda akan otomatis terkonfirmasi jika ada kursi kosong.', ko: '현재 버스가 만석입니다. 빈 좌석이 생기면 자동으로 확정됩니다.' },
 ];
 
 /**

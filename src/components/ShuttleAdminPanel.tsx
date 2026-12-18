@@ -99,7 +99,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
   const [mapExpanded, setMapExpanded] = useState<boolean>(false);
 
   // Auto-draft tuning + new wave form + FM batch review note
-  const [dedicatedThreshold, setDedicatedThreshold] = useState<number>(7);
+  const [dedicatedThreshold, setDedicatedThreshold] = useState<string>('7');
   const [showAddWave, setShowAddWave] = useState<boolean>(false);
   const [fmReviewNote, setFmReviewNote] = useState<string>('');
   const [newWaveForm, setNewWaveForm] = useState<{ departure_time: string; direction: ShuttleDirection; title: string }>({
@@ -108,7 +108,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
     title: 'Pulang OT Malam (21:00)',
   });
 
-  // Editable runs mirror for manual PIC overrides (A1: protected against 12s polling while runsDirty is true)
+  // Editable runs mirror for manual PIC overrides (A1: protected against polling while runsDirty is true)
   const [editableRuns, setEditableRuns] = useState<any[]>([]);
   const [runsDirty, setRunsDirty] = useState<boolean>(false);
   const lastSyncedWaveIdRef = useRef<number | null>(null);
@@ -116,7 +116,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
     Record<
       number,
       {
-        seat_capacity: number;
+        seat_capacity: string;
         bus_category: 'BIG_BUS' | 'MEDIUM_BUS';
         default_route_label: string;
         stnk_expiry: string;
@@ -143,7 +143,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
     vendor_name: 'Charter Bus',
     vendor_id: '',
     bus_category: 'BIG_BUS' as 'BIG_BUS' | 'MEDIUM_BUS',
-    seat_capacity: 45,
+    seat_capacity: '45',
     registration_plate: '',
     default_route_label: '',
     default_corridor_code: 'CIKARANG_TAMBUN',
@@ -161,8 +161,8 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
     road_type: 'PRIMARY_ARTERIAL' as 'TOLL_EXIT' | 'PRIMARY_ARTERIAL',
     latitude: '',
     longitude: '',
-    sequence_order: 35,
-    est_minutes_from_hub: 25,
+    sequence_order: '35',
+    est_minutes_from_hub: '25',
   });
 
   const notify = (type: 'success' | 'info' | 'danger', text: string) => {
@@ -400,9 +400,10 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
     if (!activeWave) return;
     setBusy(true);
     try {
+      const parsedThreshold = Math.max(2, Math.min(40, Math.round(Number(dedicatedThreshold || 7)) || 7));
       const res = await apiRequest(`/api/shuttle/waves/${activeWave.id}/auto-draft`, {
         method: 'POST',
-        body: JSON.stringify({ dedicated_threshold: dedicatedThreshold }),
+        body: JSON.stringify({ dedicated_threshold: parsedThreshold }),
       });
       setRunsDirty(false);
       if (res.otBlocked) {
@@ -701,16 +702,17 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
     e.preventDefault();
     setBusy(true);
     try {
+      const parsedCap = Math.max(8, Math.min(80, Math.round(Number(busForm.seat_capacity || 45)) || 45));
       await apiRequest('/api/shuttle/buses', {
         method: 'POST',
-        body: JSON.stringify(busForm),
+        body: JSON.stringify({ ...busForm, seat_capacity: parsedCap }),
       });
       setBusForm({
         bus_code: '',
         vendor_name: 'Charter Bus',
         vendor_id: '',
         bus_category: 'BIG_BUS',
-        seat_capacity: 45,
+        seat_capacity: '45',
         registration_plate: '',
         default_route_label: '',
         default_corridor_code: 'CIKARANG_TAMBUN',
@@ -741,8 +743,8 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
           road_type: stopForm.road_type,
           latitude: Number(stopForm.latitude),
           longitude: Number(stopForm.longitude),
-          sequence_order: Number(stopForm.sequence_order),
-          est_minutes_from_hub: Number(stopForm.est_minutes_from_hub),
+          sequence_order: Math.max(1, Math.round(Number(stopForm.sequence_order || 35)) || 35),
+          est_minutes_from_hub: Math.max(1, Math.round(Number(stopForm.est_minutes_from_hub || 25)) || 25),
         }),
       });
       setStopForm({
@@ -753,8 +755,8 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
         road_type: 'PRIMARY_ARTERIAL',
         latitude: '',
         longitude: '',
-        sequence_order: 35,
-        est_minutes_from_hub: 25,
+        sequence_order: '35',
+        est_minutes_from_hub: '25',
       });
       notify('success', t('Approved main-road stop registered.'));
       await loadAdminShuttleData(true);
@@ -1083,7 +1085,11 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                         className="gf-input"
                         style={{ width: '62px', height: '30px', padding: '2px 6px', marginLeft: '5px', display: 'inline-block' }}
                         value={dedicatedThreshold}
-                        onChange={(e) => setDedicatedThreshold(Math.max(2, Number(e.target.value || 7)))}
+                        onChange={(e) => setDedicatedThreshold(e.target.value)}
+                        onBlur={() => {
+                          const clamped = Math.max(2, Math.min(40, Math.round(Number(dedicatedThreshold || 7)) || 7));
+                          setDedicatedThreshold(String(clamped));
+                        }}
                       />
                     </label>
                     <button
@@ -1664,12 +1670,16 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                             max={80}
                             className="gf-input"
                             style={{ height: '30px', padding: '2px 7px', fontSize: '12px', fontWeight: 800 }}
-                            value={Number(run.seat_capacity || 45)}
+                            value={run.seat_capacity === '' ? '' : (run.seat_capacity ?? 45)}
                             disabled={isLockedRun || !isFmOrAdmin}
                             onChange={(e) => {
-                              const nextCap = Math.max(8, Math.min(80, Number(e.target.value || 45)));
-                              setEditableRuns((prev) => prev.map((item, i) => (i === idx ? { ...item, seat_capacity: nextCap } : item)));
+                              const raw = e.target.value;
+                              setEditableRuns((prev) => prev.map((item, i) => (i === idx ? { ...item, seat_capacity: raw } : item)));
                               setRunsDirty(true);
+                            }}
+                            onBlur={() => {
+                              const clamped = Math.max(8, Math.min(80, Math.round(Number(run.seat_capacity || 45)) || 45));
+                              setEditableRuns((prev) => prev.map((item, i) => (i === idx ? { ...item, seat_capacity: clamped } : item)));
                             }}
                           />
                         </div>
@@ -2169,7 +2179,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                   value={busForm.bus_category}
                   onChange={(e) => {
                     const cat = e.target.value as 'BIG_BUS' | 'MEDIUM_BUS';
-                    setBusForm((p) => ({ ...p, bus_category: cat, seat_capacity: cat === 'MEDIUM_BUS' ? 29 : 45 }));
+                    setBusForm((p) => ({ ...p, bus_category: cat, seat_capacity: cat === 'MEDIUM_BUS' ? '29' : '45' }));
                   }}
                 >
                   <option value="BIG_BUS">BIG BUS (45)</option>
@@ -2181,7 +2191,11 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                   max={80}
                   className="gf-input"
                   value={busForm.seat_capacity}
-                  onChange={(e) => setBusForm((p) => ({ ...p, seat_capacity: Number(e.target.value || 45) }))}
+                  onChange={(e) => setBusForm((p) => ({ ...p, seat_capacity: e.target.value }))}
+                  onBlur={() => {
+                    const clamped = Math.max(8, Math.min(80, Math.round(Number(busForm.seat_capacity || 45)) || 45));
+                    setBusForm((p) => ({ ...p, seat_capacity: String(clamped) }));
+                  }}
                 />
                 <input
                   type="text"
@@ -2211,7 +2225,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
             <div style={{ display: 'flex', flexDirection: 'column', gap: '7px', maxHeight: '520px', overflowY: 'auto' }}>
               {buses.map((b) => {
                 const draft = busComplianceDraft[b.id] || {
-                  seat_capacity: Number(b.seat_capacity || 45),
+                  seat_capacity: String(b.seat_capacity ?? 45),
                   bus_category: (String(b.bus_category || 'BIG_BUS').toUpperCase() === 'MEDIUM_BUS' ? 'MEDIUM_BUS' : 'BIG_BUS') as
                     | 'BIG_BUS'
                     | 'MEDIUM_BUS',
@@ -2271,7 +2285,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                             [b.id]: {
                               ...draft,
                               bus_category: nextCat,
-                              seat_capacity: nextCat === 'MEDIUM_BUS' ? 29 : 45,
+                              seat_capacity: nextCat === 'MEDIUM_BUS' ? '29' : '45',
                             },
                           }));
                         }}
@@ -2292,9 +2306,16 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                         onChange={(e) =>
                           setBusComplianceDraft((m) => ({
                             ...m,
-                            [b.id]: { ...draft, seat_capacity: Math.max(8, Math.min(80, Number(e.target.value || 45))) },
+                            [b.id]: { ...draft, seat_capacity: e.target.value },
                           }))
                         }
+                        onBlur={() => {
+                          const clamped = Math.max(8, Math.min(80, Math.round(Number(draft.seat_capacity || b.seat_capacity || 45)) || 45));
+                          setBusComplianceDraft((m) => ({
+                            ...m,
+                            [b.id]: { ...draft, seat_capacity: String(clamped) },
+                          }));
+                        }}
                       />
                       <input
                         type="text"
@@ -2344,17 +2365,23 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                         onClick={async () => {
                           setBusy(true);
                           try {
+                            const parsedCap = Math.max(8, Math.min(80, Math.round(Number(draft.seat_capacity || b.seat_capacity || 45)) || 45));
                             await apiRequest(`/api/shuttle/buses/${b.id}`, {
                               method: 'PATCH',
                               body: JSON.stringify({
                                 bus_category: draft.bus_category,
-                                seat_capacity: Math.max(8, Math.min(80, Math.round(Number(draft.seat_capacity || 45)))),
+                                seat_capacity: parsedCap,
                                 default_route_label: draft.default_route_label || null,
                                 stnk_expiry: draft.stnk_expiry || null,
                                 kir_expiry: draft.kir_expiry || null,
                                 driver_sim_expiry: draft.driver_sim_expiry || null,
                                 replacement_plate: draft.replacement_plate || null,
                               }),
+                            });
+                            setBusComplianceDraft((m) => {
+                              const next = { ...m };
+                              delete next[b.id];
+                              return next;
                             });
                             notify('success', t('Bus capacity, route & docs saved.'));
                             await loadAdminShuttleData(true);
