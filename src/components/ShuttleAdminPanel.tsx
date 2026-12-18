@@ -33,6 +33,7 @@ import { useAppLanguage } from '../utils/i18n';
 import { MapView, type ShuttleBusMapPin, type ShuttleMapOverlay, type ShuttleStopMapPin } from './MapView';
 import { EmptyState, StatusBadge } from './ui';
 import { openPrintableHtmlDocument } from './ReceiptReportSheet';
+import { QrCodeSvg, buildPrintableRouteQrHtml } from './QrCodeSvg';
 import { saveBlobAsFile } from './ReportPreviewModal';
 import { ShuttlePoInvoicePanel } from './ShuttlePoInvoicePanel';
 import { buildVendorDispatchSummaryText, formatIdr } from '../utils/shuttleBilling';
@@ -2817,10 +2818,76 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
           </div>
         </div>
       ) : (
-        /* Approved Main-Road Stops Manager */
-        <div className="gf-card-flat" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          <div>
-            <h3 className="type-title" style={{ margin: 0, fontSize: '15px' }}>{t('Approved Main-Road & Toll-Exit Stops')}</h3>
+        /* Approved Main-Road Stops Manager + Fixed Route Boarding QR Posters */
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+          <div className="gf-card-flat" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            <div>
+              <h3 className="type-title" style={{ margin: 0, fontSize: '15px' }}>{t('Fixed Route Boarding QR Posters (For Bus Drivers)')}</h3>
+              <p className="type-caption" style={{ margin: '2px 0 0' }}>
+                {t('Each route has a permanent QR code. Print and display on the bus so passengers scan it when boarding.')}
+              </p>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: '10px', alignItems: 'stretch' }}>
+              {corridors
+                .filter((c) => String(c.code || '').toUpperCase() !== 'HUB')
+                .map((c) => {
+                  const qrVal = `GF-ROUTE:${String(c.code).toUpperCase()}`;
+                  const corrStops = stops
+                    .filter((s) => !s.is_hub && String(s.corridor_code || '').toUpperCase() === String(c.code).toUpperCase())
+                    .map((s) => s.short_label || s.name);
+                  const printPoster = () => {
+                    openPrintableHtmlDocument(
+                      buildPrintableRouteQrHtml({
+                        routeQrCode: qrVal,
+                        corridorCode: String(c.code).toUpperCase(),
+                        corridorName: c.name,
+                        stopNames: corrStops,
+                      }),
+                      { title: `Route QR - ${c.name}` }
+                    );
+                  };
+                  return (
+                    <div
+                      key={c.code}
+                      style={{
+                        padding: '10px',
+                        borderRadius: '10px',
+                        border: '1px solid var(--color-border)',
+                        background: 'var(--color-bg-card)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '10px',
+                        height: '100%',
+                      }}
+                    >
+                      <QrCodeSvg
+                        value={qrVal}
+                        size={72}
+                        label={`Route QR ${c.name}`}
+                        modalTitle={c.name}
+                        modalSubtitle={t('Fixed Route Boarding QR')}
+                        onPrint={printPoster}
+                      />
+                      <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                        <div style={{ fontWeight: 900, fontSize: '13px', color: 'var(--color-text-primary)' }}>{c.name}</div>
+                        <div style={{ fontFamily: 'monospace', fontSize: '11px', fontWeight: 800, color: '#0072de', wordBreak: 'break-all' }}>
+                          {qrVal}
+                        </div>
+                        <div style={{ display: 'flex', gap: '6px', marginTop: '2px' }}>
+                          <button type="button" className="gf-btn gf-btn-secondary gf-btn-sm pressable" onClick={printPoster}>
+                            <Printer size={12} /> {t('Print Route QR')}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+            </div>
+          </div>
+
+          <div className="gf-card-flat" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <div>
+              <h3 className="type-title" style={{ margin: 0, fontSize: '15px' }}>{t('Approved Main-Road & Toll-Exit Stops')}</h3>
             <p className="type-caption" style={{ margin: '2px 0 0' }}>
               {t('Only TOLL_EXIT and PRIMARY_ARTERIAL locations may be added. Narrow residential roads are strictly blocked.')}
             </p>
@@ -2937,6 +3004,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
               </div>
             ))}
           </div>
+        </div>
         </div>
       )}
     </section>

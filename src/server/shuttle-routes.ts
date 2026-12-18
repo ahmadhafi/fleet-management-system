@@ -3451,6 +3451,178 @@ export function registerShuttleRoutes(app: Express): void {
     res.json({ run: updated, notifiedPassengers: passengers.length });
   });
 
+  // 12b. Fixed Permanent Route QR Directory & Passenger Scan-to-Board (Passenger scans Driver's printed/displayed Fixed Route QR)
+  app.get('/api/shuttle/route-qrs', requireAuth, (_req: Request, res: Response) => {
+    const db = getDb();
+    const { corridors, stops } = loadShuttleCatalogRows(db);
+    const routeQrs = corridors
+      .filter((c) => String(c.code || '').toUpperCase() !== 'HUB')
+      .map((c) => {
+        const corridorStops = stops.filter((s) => !s.is_hub && String(s.corridor_code || '').toUpperCase() === String(c.code).toUpperCase());
+        return {
+          corridor_code: c.code,
+          corridor_name: c.name,
+          route_qr_code: `GF-ROUTE:${String(c.code).toUpperCase()}`,
+          stop_count: corridorStops.length,
+          stop_names: corridorStops.map((s) => s.short_label || s.name),
+        };
+      });
+    res.json({ routeQrs });
+  });
+
+  app.post('/api/shuttle/passenger/scan-route-qr', requireAuth, (req: Request, res: Response) => {
+    const db = getDb();
+    const user = req.user!;
+    const rawQr = String(req.body?.route_qr_code || req.body?.qr_code || '').trim();
+    const serviceDate = String(req.body?.service_date || getTodayWibDateStr()).trim();
+    const requestedOrderId = req.body?.order_id ? Number(req.body.order_id) : null;
+
+    if (!rawQr) {
+      res.status(400).json({ error: 'Route QR code is required' });
+      return;
+    }
+
+    const { corridors, stops } = loadShuttleCatalogRows(db);
+    const stopMap = new Map<number, ShuttleStopRecord>(stops.map((s) => [Number(s.id), s]));
+
+    // Normalize scanned QR: accepts "GF-ROUTE:BEKASI_BARAT_CAKUNG", "BEKASI_BARAT_CAKUNG", or keyword like "CAKUNG"
+    const normalized = rawQr
+      .toUpperCase()
+      .replace(/^GF-ROUTE:/, '')
+      .trim();
+    const compactNorm = normalized.replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '');
+
+    const nonHubCorridors = corridors.filter((c) => String(c.code || '').toUpperCase() !== 'HUB');
+    let matchedCorridor = nonHubCorridors.find(
+      (c) => String(c.code).toUpperCase() === normalized || String(c.code).toUpperCase() === compactNorm
+    );
+    if (!matchedCorridor) {
+      matchedCorridor = nonHubCorridors.find((c) => {
+        const hay = `${c.code} ${c.name}`.toUpperCase();
+        return hay.includes(normalized) || (compactNorm.length >= 3 && hay.includes(compactNorm));
+      });
+    }
+    if (!matchedCorridor) {
+      res.status(404).json({ error: `Route QR "${rawQr}" is not recognized. Please scan an official GalaxyFleet Route QR.` });
+      return;
+    }
+
+    const scannedCode = String(matchedCorridor.code).toUpperCase();
+    const scannedQrCode = `GF-ROUTE:${scannedCode}`;
+
+    // Load passenger's active bookings for the service date (or specific order_id)
+    const activeOrders = (
+      requestedOrderId
+        ? db
+            .prepare(
+              `SELECT o.*, w.service_date, w.departure_time, w.direction,
+                      r.bus_code as assigned_bus_code, r.route_label as assigned_route_label,
+                      r.corridor_code as assigned_corridor_code, r.stop_ids_json as assigned_stop_ids_json,
+                      ps.name as pickup_stop_name, ds.name as dropoff_stop_name
+               FROM shuttle_orders o
+               JOIN shuttle_waves w ON w.id = o.wave_id
+               LEFT JOIN shuttle_schedule_runs r ON r.id = o.assigned_run_id
+               JOIN shuttle_stops ps ON ps.id = o.pickup_stop_id
+               JOIN shuttle_stops ds ON ds.id = o.dropoff_stop_id
+               WHERE o.id = ? AND o.user_id = ? AND o.status NOT IN ('CANCELLED', 'WAITLISTED')`
+            )
+            .all(requestedOrderId, user.id)
+        : db
+            .prepare(
+              `SELECT o.*, w.service_date, w.departure_time, w.direction,
+                      r.bus_code as assigned_bus_code, r.route_label as assigned_route_label,
+                      r.corridor_code as assigned_corridor_code, r.stop_ids_json as assigned_stop_ids_json,
+                      ps.name as pickup_stop_name, ds.name as dropoff_stop_name
+               FROM shuttle_orders o
+               JOIN shuttle_waves w ON w.id = o.wave_id
+               LEFT JOIN shuttle_schedule_runs r ON r.id = o.assigned_run_id
+               JOIN shuttle_stops ps ON ps.id = o.pickup_stop_id
+               JOIN shuttle_stops ds ON ds.id = o.dropoff_stop_id
+               WHERE o.user_id = ? AND w.service_date = ? AND o.status NOT IN ('CANCELLED', 'WAITLISTED')
+               ORDER BY CASE WHEN o.attendance_status = 'PENDING' THEN 0 ELSE 1 END, w.departure_time ASC`
+            )
+            .all(user.id, serviceDate)
+    ) as Array<any>;
+
+    if (activeOrders.length === 0) {
+      res.status(404).json({
+        error: 'You have no active shuttle bus booking for this date. Please book a seat first before scanning.',
+      });
+      return;
+    }
+
+    const orderMatchesCorridor = (o: any): boolean => {
+      if (String(o.assigned_corridor_code || '').toUpperCase() === scannedCode) return true;
+      const targetStopId = o.direction === 'OUTBOUND' ? Number(o.dropoff_stop_id) : Number(o.pickup_stop_id);
+      const targetStopCorridor = String(stopMap.get(targetStopId)?.corridor_code || '').toUpperCase();
+      if (targetStopCorridor === scannedCode) return true;
+      // Support merged routes: check if any stop on the assigned run belongs to the scanned corridor
+      const runStopIds = parseJsonArray<number>(o.assigned_stop_ids_json, []);
+      for (const sid of runStopIds) {
+        const st = stopMap.get(Number(sid));
+        if (st && !st.is_hub && String(st.corridor_code || '').toUpperCase() === scannedCode) return true;
+      }
+      return false;
+    };
+
+    const matchedOrder =
+      activeOrders.find((o) => orderMatchesCorridor(o) && String(o.attendance_status || 'PENDING').toUpperCase() !== 'BOARDED') ||
+      activeOrders.find((o) => orderMatchesCorridor(o));
+
+    if (!matchedOrder) {
+      const first = activeOrders[0];
+      res.status(409).json({
+        error: `Wrong bus route! You scanned ${matchedCorridor.name}, but your booking is for ${first.assigned_route_label || first.dropoff_stop_name} (${first.assigned_bus_code || 'Assigned Bus'}).`,
+        wrongRoute: true,
+        scannedCorridorCode: scannedCode,
+        scannedCorridorName: matchedCorridor.name,
+        bookedBusCode: first.assigned_bus_code || null,
+        bookedRouteLabel: first.assigned_route_label || first.dropoff_stop_name || null,
+      });
+      return;
+    }
+
+    const alreadyBoarded = String(matchedOrder.attendance_status || '').toUpperCase() === 'BOARDED';
+    if (!alreadyBoarded) {
+      db.prepare(
+        `UPDATE shuttle_orders
+         SET attendance_status = 'BOARDED', boarded_at = datetime('now'), status = 'BOARDED', updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(matchedOrder.id);
+
+      recordAudit(db, user, 'SHUTTLE_PASSENGER_BOARDED_BY_ROUTE_QR', 'SHUTTLE_ORDER', Number(matchedOrder.id), null, {
+        route_qr_code: scannedQrCode,
+        corridor_code: scannedCode,
+        run_id: matchedOrder.assigned_run_id || null,
+      });
+      liveEvents.emit('update', {
+        type: 'SHUTTLE_ATTENDANCE_UPDATED',
+        runId: matchedOrder.assigned_run_id || null,
+        orderId: Number(matchedOrder.id),
+      });
+    }
+
+    const updatedOrder = db
+      .prepare(
+        `SELECT o.*, r.bus_code as assigned_bus_code, r.route_label as assigned_route_label
+         FROM shuttle_orders o
+         LEFT JOIN shuttle_schedule_runs r ON r.id = o.assigned_run_id
+         WHERE o.id = ?`
+      )
+      .get(matchedOrder.id);
+
+    res.json({
+      success: true,
+      alreadyBoarded,
+      order: updatedOrder,
+      corridor: {
+        code: scannedCode,
+        name: matchedCorridor.name,
+        route_qr_code: scannedQrCode,
+      },
+    });
+  });
+
   // 13. Live Shuttle Bus GPS Positions (for Employees, PIC Console & Admin Fleet Map)
   app.get('/api/shuttle/live-positions', requireAuth, (req: Request, res: Response) => {
     const db = getDb();

@@ -20,6 +20,7 @@ import { DisplayModeToggle } from './DisplayModeToggle';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { MapView, type ShuttleMapOverlay, type ShuttleStopMapPin } from './MapView';
 import { openPrintableHtmlDocument } from './ReceiptReportSheet';
+import { QrCodeSvg, buildPrintableRouteQrHtml } from './QrCodeSvg';
 import { SamsungBusLogo } from './SamsungBusLogo';
 import { EmptyState, StatusBadge } from './ui';
 
@@ -73,20 +74,34 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
     replacement_plate: '',
   });
   const [banner, setBanner] = useState<{ type: 'success' | 'info' | 'danger'; text: string } | null>(null);
+  const [routeQrs, setRouteQrs] = useState<Array<{ corridor_code: string; corridor_name: string; route_qr_code: string; stop_names: string[] }>>([]);
+  const [selectedRouteQrCode, setSelectedRouteQrCode] = useState<string>('');
   const sseDebounceRef = useRef<number | null>(null);
 
   const loadMyRuns = useCallback(
     async (silent = false) => {
       if (!silent) setLoading(true);
       try {
-        const res = await apiRequest('/api/shuttle/driver/my-runs');
+        const [res, qrRes] = await Promise.all([
+          apiRequest('/api/shuttle/driver/my-runs'),
+          apiRequest('/api/shuttle/route-qrs').catch(() => ({ routeQrs: [] })),
+        ]);
         const nextBus = res.bus || null;
         const nextRuns: any[] = res.runs || [];
+        const nextQrs = qrRes.routeQrs || [];
         setBus(nextBus);
         setAvailableBuses(res.availableBuses || []);
         setLinkedBusId(res.linked_bus_id ? Number(res.linked_bus_id) : null);
         setIsFlexiblePoolDriver(Boolean(res.is_flexible_pool_driver));
         setRuns(nextRuns);
+        setRouteQrs(nextQrs);
+        const preferredCorr =
+          nextRuns.find((r) => r.trip_status === 'IN_PROGRESS')?.corridor_code ||
+          nextRuns[0]?.corridor_code ||
+          nextBus?.default_corridor_code ||
+          nextQrs[0]?.corridor_code ||
+          '';
+        setSelectedRouteQrCode((prev) => prev || String(preferredCorr || ''));
         const anyInProgress = nextRuns.some((r) => r.trip_status === 'IN_PROGRESS');
         onActiveTripStateChange?.(anyInProgress);
         if (nextRuns.length > 0) {
@@ -595,6 +610,100 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Fixed Route Boarding QR Card (Permanent per route — Driver prints or expands for passengers to scan) */}
+      {routeQrs.length > 0 && (() => {
+        const activeQrObj =
+          routeQrs.find((q) => String(q.corridor_code).toUpperCase() === String(selectedRouteQrCode).toUpperCase()) ||
+          routeQrs[0];
+        const printPoster = () => {
+          openPrintableHtmlDocument(
+            buildPrintableRouteQrHtml({
+              routeQrCode: activeQrObj.route_qr_code,
+              corridorCode: activeQrObj.corridor_code,
+              corridorName: activeQrObj.corridor_name,
+              busCode: bus?.bus_code || null,
+              stopNames: activeQrObj.stop_names || [],
+            }),
+            { title: `Route QR - ${activeQrObj.corridor_name}` }
+          );
+        };
+        return (
+          <div
+            id="shuttle-driver-fixed-route-qr-card"
+            className="gf-card-flat"
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '10px',
+              border: '1.5px solid rgba(0, 114, 222, 0.35)',
+              background: 'rgba(0, 114, 222, 0.05)',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <div>
+                <h2 className="type-title" style={{ margin: 0, fontSize: '15px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <QrCode size={16} color="#0072de" />
+                  <span>{t('Fixed Route Boarding QR (Show or Print for Passengers)')}</span>
+                </h2>
+                <div className="type-caption">
+                  {t('Tap the QR to expand fullscreen or print it once to display on the bus door.')}
+                </div>
+              </div>
+              <select
+                aria-label={t('Select Route QR')}
+                className="gf-select"
+                style={{ height: '32px', fontSize: '12px', fontWeight: 700, minWidth: '185px', width: 'auto' }}
+                value={activeQrObj.corridor_code}
+                onChange={(e) => setSelectedRouteQrCode(e.target.value)}
+              >
+                {routeQrs.map((q) => (
+                  <option key={q.corridor_code} value={q.corridor_code}>
+                    {q.corridor_name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+              <QrCodeSvg
+                value={activeQrObj.route_qr_code}
+                size={88}
+                label={`Route QR ${activeQrObj.corridor_name}`}
+                modalTitle={activeQrObj.corridor_name}
+                modalSubtitle={t('Passengers scan this fixed Route QR when boarding')}
+                onPrint={printPoster}
+              />
+              <div style={{ flex: 1, minWidth: '180px', display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                <div style={{ fontWeight: 900, fontSize: '14px', color: 'var(--color-text-primary)' }}>
+                  {activeQrObj.corridor_name}
+                </div>
+                <div
+                  style={{
+                    fontFamily: 'monospace',
+                    fontSize: '12px',
+                    fontWeight: 900,
+                    color: '#0072de',
+                    wordBreak: 'break-all',
+                  }}
+                >
+                  {activeQrObj.route_qr_code}
+                </div>
+                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '2px' }}>
+                  <button
+                    id="shuttle-driver-print-route-qr-btn"
+                    type="button"
+                    className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                    onClick={printPoster}
+                  >
+                    <Printer size={13} /> {t('Print Route QR')}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Assigned Bus Runs & Stop Check-Off */}
       <div className="gf-card-flat" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>

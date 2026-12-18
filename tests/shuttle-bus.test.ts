@@ -1779,7 +1779,70 @@ describe('Shuttle Bus Hardening (Paket A/B), Fleet Manager Batch Approval, PO, B
     expect(acceptRes.body.runs.length).toBe(1);
     expect(acceptRes.body.runs[0].passenger_count).toBe(2);
   });
+
+  it('serves fixed permanent Route QRs per corridor and lets passengers scan the Driver/Route QR to board (rejecting wrong bus route)', async () => {
+    const qrsRes = await request(app)
+      .get('/api/shuttle/route-qrs')
+      .set('Authorization', `Bearer ${empToken}`);
+    expect(qrsRes.status).toBe(200);
+    const routeQrs = qrsRes.body.routeQrs || [];
+    expect(routeQrs.length).toBeGreaterThanOrEqual(5);
+    const cakungQr = routeQrs.find((q: any) => String(q.corridor_code).includes('CAKUNG'));
+    const otherQr = routeQrs.find((q: any) => q.corridor_code !== cakungQr.corridor_code);
+    expect(cakungQr).toBeTruthy();
+    expect(cakungQr.route_qr_code).toBe(`GF-ROUTE:${cakungQr.corridor_code}`);
+
+    // Book a Cakung stop for empToken on a fresh date
+    const qrDate = '2027-01-20';
+    const catRes = await request(app)
+      .get('/api/shuttle/catalog')
+      .set('Authorization', `Bearer ${empToken}`);
+    const hub = catRes.body.stops.find((s: any) => Number(s.is_hub) === 1);
+    const cakungStop = catRes.body.stops.find(
+      (s: any) => !s.is_hub && String(s.corridor_code).toUpperCase() === String(cakungQr.corridor_code).toUpperCase()
+    );
+    expect(cakungStop).toBeTruthy();
+
+    const wavesRes = await request(app)
+      .get('/api/shuttle/waves')
+      .query({ service_date: qrDate })
+      .set('Authorization', `Bearer ${empToken}`);
+    const wave = wavesRes.body.waves.find((w: any) => w.departure_time === '16:35' && w.direction === 'OUTBOUND');
+
+    const bookRes = await request(app)
+      .post('/api/shuttle/orders')
+      .set('Authorization', `Bearer ${empToken}`)
+      .send({ wave_id: wave.id, pickup_stop_id: hub.id, dropoff_stop_id: cakungStop.id, passenger_count: 1 });
+    expect(bookRes.status).toBe(201);
+
+    // 1. Scanning the WRONG bus route QR -> 409 wrongRoute warning
+    const wrongScan = await request(app)
+      .post('/api/shuttle/passenger/scan-route-qr')
+      .set('Authorization', `Bearer ${empToken}`)
+      .send({ route_qr_code: otherQr.route_qr_code, service_date: qrDate });
+    expect(wrongScan.status).toBe(409);
+    expect(wrongScan.body.wrongRoute).toBe(true);
+
+    // 2. Scanning the matching Cakung fixed Route QR -> 200 BOARDED
+    const okScan = await request(app)
+      .post('/api/shuttle/passenger/scan-route-qr')
+      .set('Authorization', `Bearer ${empToken}`)
+      .send({ route_qr_code: cakungQr.route_qr_code, service_date: qrDate });
+    expect(okScan.status).toBe(200);
+    expect(okScan.body.success).toBe(true);
+    expect(okScan.body.alreadyBoarded).toBe(false);
+    expect(okScan.body.order.attendance_status).toBe('BOARDED');
+
+    // 3. Double-scanning same Route QR -> idempotent 200 with alreadyBoarded = true
+    const dupScan = await request(app)
+      .post('/api/shuttle/passenger/scan-route-qr')
+      .set('Authorization', `Bearer ${empToken}`)
+      .send({ route_qr_code: cakungQr.route_qr_code, service_date: qrDate });
+    expect(dupScan.status).toBe(200);
+    expect(dupScan.body.alreadyBoarded).toBe(true);
+  });
 });
+
 
 
 
