@@ -1,17 +1,26 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  BarChart3,
   Bus,
   CheckCircle2,
+  Copy,
   Download,
   FileDown,
   FileSpreadsheet,
+  FileText,
   KeyRound,
+  Lock,
   MapPin,
   Plus,
   Printer,
+  Receipt,
   RefreshCw,
+  RotateCcw,
   Route,
   Save,
+  Send,
+  ShieldCheck,
   Trash2,
   UserPlus,
   Users,
@@ -23,15 +32,32 @@ import { MapView, type ShuttleBusMapPin, type ShuttleMapOverlay, type ShuttleSto
 import { EmptyState, StatusBadge } from './ui';
 import { openPrintableHtmlDocument } from './ReceiptReportSheet';
 import { saveBlobAsFile } from './ReportPreviewModal';
+import { ShuttlePoInvoicePanel } from './ShuttlePoInvoicePanel';
+import { formatIdr } from '../utils/shuttleBilling';
 import type { ShuttleDirection } from '../utils/shuttleCatalog';
 
 interface ShuttleAdminPanelProps {
+  user?: any;
   onStatusBanner?: (banner: { type: 'success' | 'info' | 'danger'; text: string } | null) => void;
 }
 
 function getTodayWibDate(): string {
   const wib = new Date(Date.now() + 7 * 3600_000);
   return `${wib.getUTCFullYear()}-${String(wib.getUTCMonth() + 1).padStart(2, '0')}-${String(wib.getUTCDate()).padStart(2, '0')}`;
+}
+
+function computeNextWorkdays(baseDateStr: string, count: number): string[] {
+  const out: string[] = [];
+  const d = new Date(`${baseDateStr}T12:00:00+07:00`);
+  if (Number.isNaN(d.getTime())) return out;
+  while (out.length < count) {
+    d.setUTCDate(d.getUTCDate() + 1);
+    const dow = d.getUTCDay();
+    if (dow !== 0 && dow !== 6) {
+      out.push(d.toISOString().slice(0, 10));
+    }
+  }
+  return out;
 }
 
 function formatIndonesianBoardHeading(dateStr: string, departureTime: string): string {
@@ -47,9 +73,12 @@ function formatIndonesianBoardHeading(dateStr: string, departureTime: string): s
   return `${formatted}, ${departureTime} WIB`.toUpperCase();
 }
 
-export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBanner }) => {
+export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onStatusBanner }) => {
   const { t } = useAppLanguage();
-  const [subTab, setSubTab] = useState<'SCHEDULE_BOARD' | 'LIVE_GPS' | 'BUSES_DRIVERS' | 'MAIN_ROAD_STOPS'>('SCHEDULE_BOARD');
+  const isFmOrAdmin = !user || user.role === 'FM' || user.role === 'ADM';
+  const [subTab, setSubTab] = useState<
+    'SCHEDULE_BOARD' | 'LIVE_GPS' | 'BUSES_DRIVERS' | 'MAIN_ROAD_STOPS' | 'PO_VENDOR' | 'BAP_INVOICE' | 'LOAD_FACTOR'
+  >('SCHEDULE_BOARD');
   const [serviceDate, setServiceDate] = useState<string>(getTodayWibDate);
   const [loading, setLoading] = useState<boolean>(true);
   const [busy, setBusy] = useState<boolean>(false);
@@ -57,26 +86,32 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
   const [corridors, setCorridors] = useState<any[]>([]);
   const [stops, setStops] = useState<any[]>([]);
   const [buses, setBuses] = useState<any[]>([]);
+  const [vendors, setVendors] = useState<any[]>([]);
+  const [complianceAlerts, setComplianceAlerts] = useState<any[]>([]);
   const [busDrivers, setBusDrivers] = useState<any[]>([]);
   const [waves, setWaves] = useState<any[]>([]);
   const [liveBuses, setLiveBuses] = useState<any[]>([]);
+  const [pendingBatches, setPendingBatches] = useState<any[]>([]);
   const [selectedWaveId, setSelectedWaveId] = useState<number | null>(null);
   const [selectedRunId, setSelectedRunId] = useState<number | null>(null);
   const [focusedLiveBusId, setFocusedLiveBusId] = useState<number | null>(null);
   const [mapExpanded, setMapExpanded] = useState<boolean>(false);
 
-  // Auto-draft tuning + new wave form
+  // Auto-draft tuning + new wave form + FM batch review note
   const [dedicatedThreshold, setDedicatedThreshold] = useState<number>(7);
   const [showAddWave, setShowAddWave] = useState<boolean>(false);
+  const [fmReviewNote, setFmReviewNote] = useState<string>('');
   const [newWaveForm, setNewWaveForm] = useState<{ departure_time: string; direction: ShuttleDirection; title: string }>({
     departure_time: '21:00',
     direction: 'OUTBOUND',
     title: 'Pulang OT Malam (21:00)',
   });
 
-  // Editable runs mirror for manual PIC overrides
+  // Editable runs mirror for manual PIC overrides (A1: protected against 12s polling while runsDirty is true)
   const [editableRuns, setEditableRuns] = useState<any[]>([]);
   const [runsDirty, setRunsDirty] = useState<boolean>(false);
+  const lastSyncedWaveIdRef = useRef<number | null>(null);
+  const [busComplianceDraft, setBusComplianceDraft] = useState<Record<number, { stnk_expiry: string; kir_expiry: string; driver_sim_expiry: string; replacement_plate: string }>>({});
 
   // Separate Bus Driver login form
   const [driverForm, setDriverForm] = useState({
@@ -92,11 +127,15 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
   const [busForm, setBusForm] = useState({
     bus_code: '',
     vendor_name: 'Charter Bus',
+    vendor_id: '',
     bus_category: 'BIG_BUS' as 'BIG_BUS' | 'MEDIUM_BUS',
     seat_capacity: 45,
     registration_plate: '',
     default_route_label: '',
     default_corridor_code: 'CIKARANG_TAMBUN',
+    stnk_expiry: '',
+    kir_expiry: '',
+    driver_sim_expiry: '',
   });
 
   // New Main-Road Stop form
@@ -120,18 +159,22 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
     async (silent = false) => {
       if (!silent) setLoading(true);
       try {
-        const [catRes, waveRes, drvRes, liveRes] = await Promise.all([
+        const [catRes, waveRes, drvRes, liveRes, batchRes] = await Promise.all([
           apiRequest('/api/shuttle/catalog'),
           apiRequest(`/api/shuttle/waves?service_date=${encodeURIComponent(serviceDate)}`),
           apiRequest('/api/shuttle/bus-drivers').catch(() => ({ busDrivers: [] })),
           apiRequest(`/api/shuttle/live-positions?service_date=${encodeURIComponent(serviceDate)}`).catch(() => ({ buses: [] })),
+          apiRequest('/api/shuttle/batch-approvals?status=PENDING_FM_APPROVAL').catch(() => ({ batches: [] })),
         ]);
         setCorridors(catRes.corridors || []);
         setStops(catRes.stops || []);
         setBuses(catRes.buses || []);
+        setVendors(catRes.vendors || []);
+        setComplianceAlerts(catRes.complianceAlerts || []);
         setWaves(waveRes.waves || []);
         setBusDrivers(drvRes.busDrivers || []);
         setLiveBuses(liveRes.buses || []);
+        setPendingBatches(batchRes.batches || []);
       } catch (err: any) {
         if (!silent) notify('danger', err?.message || 'Unable to load Shuttle Bus PIC console.');
       } finally {
@@ -163,26 +206,140 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
     [waves, selectedWaveId]
   );
 
-  // Sync editable runs from server unless PIC has unsaved local edits
-  useEffect(() => {
-    if (!activeWave) {
+  const syncEditableRunsFromWave = useCallback((waveObj: any | null) => {
+    if (!waveObj) {
       setEditableRuns([]);
+      setRunsDirty(false);
+      lastSyncedWaveIdRef.current = null;
       return;
     }
-    const orders: any[] = activeWave.orders || [];
-    const nextRuns = (activeWave.runs || []).map((r: any) => ({
+    const orders: any[] = waveObj.orders || [];
+    const nextRuns = (waveObj.runs || []).map((r: any) => ({
       ...r,
       order_ids: orders.filter((o) => Number(o.assigned_run_id) === Number(r.id)).map((o) => Number(o.id)),
     }));
     setEditableRuns(nextRuns);
     setRunsDirty(false);
-    setSelectedRunId(nextRuns[0] ? Number(nextRuns[0].id) : null);
-  }, [activeWave?.id, activeWave?.runs, activeWave?.status]);
+    lastSyncedWaveIdRef.current = Number(waveObj.id);
+    setSelectedRunId((prev) => (prev && nextRuns.some((r: any) => Number(r.id) === Number(prev)) ? prev : nextRuns[0] ? Number(nextRuns[0].id) : null));
+  }, []);
+
+  // A1 Fix: Never clobber PIC's unsaved manual edits during 12s background auto-refresh!
+  useEffect(() => {
+    if (!activeWave) {
+      setEditableRuns([]);
+      lastSyncedWaveIdRef.current = null;
+      return;
+    }
+    const waveChanged = lastSyncedWaveIdRef.current !== Number(activeWave.id);
+    if (runsDirty && !waveChanged) {
+      return;
+    }
+    syncEditableRunsFromWave(activeWave);
+  }, [activeWave?.id, activeWave?.runs, activeWave?.status, runsDirty, syncEditableRunsFromWave]);
 
   const hubStop = useMemo(() => stops.find((s) => Number(s.is_hub) === 1 || s.code === 'SEIN_P') || null, [stops]);
   const nonHubStops = useMemo(() => stops.filter((s) => Number(s.is_hub) !== 1), [stops]);
   const activeNonHubStops = useMemo(() => nonHubStops.filter((s) => Number(s.is_active) === 1), [nonHubStops]);
   const stopMap = useMemo(() => new Map<number, any>(stops.map((s) => [Number(s.id), s])), [stops]);
+
+  const handleUpdateCutoff = async (nextCutoff: number) => {
+    if (!activeWave) return;
+    setBusy(true);
+    try {
+      await apiRequest(`/api/shuttle/waves/${activeWave.id}/settings`, {
+        method: 'PATCH',
+        body: JSON.stringify({ cutoff_minutes: nextCutoff }),
+      });
+      notify(
+        'success',
+        nextCutoff > 0
+          ? `${t('Order cut-off updated')}: ${nextCutoff} ${t('min before departure')}.`
+          : t('Order cut-off disabled for this wave.')
+      );
+      await loadAdminShuttleData(true);
+    } catch (err: any) {
+      notify('danger', t(err?.message || 'Failed to update cut-off setting.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCloneWave = async (daysCount: 1 | 5) => {
+    if (!activeWave) return;
+    const targetDates = computeNextWorkdays(activeWave.service_date, daysCount);
+    if (targetDates.length === 0) return;
+    setBusy(true);
+    try {
+      const res = await apiRequest(`/api/shuttle/waves/${activeWave.id}/clone`, {
+        method: 'POST',
+        body: JSON.stringify({ target_dates: targetDates, copy_runs: true }),
+      });
+      notify(
+        'success',
+        `${t('Schedule cloned to')} ${res.clonedWaves?.length || targetDates.length} ${t('workdays')} (${targetDates[0]} .. ${targetDates[targetDates.length - 1]}).`
+      );
+    } catch (err: any) {
+      notify('danger', t(err?.message || 'Failed to clone wave schedule.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSubmitBatchForFm = async () => {
+    if (!activeWave) return;
+    if (runsDirty) {
+      await handleSaveManualRuns();
+    }
+    setBusy(true);
+    try {
+      const res = await apiRequest(`/api/shuttle/waves/${activeWave.id}/submit-batch`, {
+        method: 'POST',
+        body: JSON.stringify({ note: fmReviewNote || undefined }),
+      });
+      setFmReviewNote('');
+      notify(
+        'success',
+        `${t('Bus & route batch submitted for Fleet Manager approval!')} (${res.runs?.length || editableRuns.length} ${t('Buses')})`
+      );
+      await loadAdminShuttleData(true);
+    } catch (err: any) {
+      notify('danger', t(err?.message || 'Failed to submit batch for Fleet Manager approval.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleFmReviewBatch = async (decision: 'APPROVE' | 'REVISION', alsoPublish = false) => {
+    if (!activeWave) return;
+    setBusy(true);
+    try {
+      await apiRequest(`/api/shuttle/waves/${activeWave.id}/fm-review`, {
+        method: 'POST',
+        body: JSON.stringify({
+          decision,
+          note: fmReviewNote || undefined,
+        }),
+      });
+      if (decision === 'APPROVE' && alsoPublish) {
+        await apiRequest(`/api/shuttle/waves/${activeWave.id}/publish`, { method: 'POST' });
+        notify('success', t('Batch approved by Fleet Manager & published to passengers and drivers!'));
+      } else {
+        notify(
+          'success',
+          decision === 'APPROVE'
+            ? t('Batch routes & buses approved by Fleet Manager.')
+            : t('Revision requested by Fleet Manager.')
+        );
+      }
+      setFmReviewNote('');
+      await loadAdminShuttleData(true);
+    } catch (err: any) {
+      notify('danger', t(err?.message || 'Fleet Manager review failed.'));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleCreateWave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -519,11 +676,15 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
       setBusForm({
         bus_code: '',
         vendor_name: 'Charter Bus',
+        vendor_id: '',
         bus_category: 'BIG_BUS',
         seat_capacity: 45,
         registration_plate: '',
         default_route_label: '',
         default_corridor_code: 'CIKARANG_TAMBUN',
+        stnk_expiry: '',
+        kir_expiry: '',
+        driver_sim_expiry: '',
       });
       notify('success', t('Charter Bus added to registry.'));
       await loadAdminShuttleData(true);
@@ -684,10 +845,23 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
       {/* Sub-navigation tabs */}
       <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
         {[
-          { id: 'SCHEDULE_BOARD' as const, label: t('Auto-Draft & Schedule Board'), icon: <Wand2 size={14} />, elId: 'shuttle-admin-tab-board' },
+          {
+            id: 'SCHEDULE_BOARD' as const,
+            label: `${t('Auto-Draft & Schedule Board')}${pendingBatches.length ? ` (${pendingBatches.length} FM)` : ''}`,
+            icon: <Wand2 size={14} />,
+            elId: 'shuttle-admin-tab-board',
+          },
           { id: 'LIVE_GPS' as const, label: `${t('Live Bus GPS')} (${liveBuses.filter((b) => Number(b.is_online) === 1).length})`, icon: <Route size={14} />, elId: 'shuttle-admin-tab-live' },
-          { id: 'BUSES_DRIVERS' as const, label: `${t('Buses & Bus Drivers')} (${buses.length})`, icon: <UserPlus size={14} />, elId: 'shuttle-admin-tab-drivers' },
+          {
+            id: 'BUSES_DRIVERS' as const,
+            label: `${t('Buses & Bus Drivers')} (${buses.length})${complianceAlerts.length ? ` [!] ` : ''}`,
+            icon: <UserPlus size={14} />,
+            elId: 'shuttle-admin-tab-drivers',
+          },
           { id: 'MAIN_ROAD_STOPS' as const, label: `${t('Main-Road Stops')} (${nonHubStops.length})`, icon: <MapPin size={14} />, elId: 'shuttle-admin-tab-stops' },
+          { id: 'PO_VENDOR' as const, label: t('PO & Vendor'), icon: <FileText size={14} />, elId: 'shuttle-admin-tab-po' },
+          { id: 'BAP_INVOICE' as const, label: t('BAP & Invoice'), icon: <Receipt size={14} />, elId: 'shuttle-admin-tab-invoice' },
+          { id: 'LOAD_FACTOR' as const, label: t('Load Factor & SLA'), icon: <BarChart3 size={14} />, elId: 'shuttle-admin-tab-analytics' },
         ].map((tab) => {
           const active = subTab === tab.id;
           return (
@@ -705,10 +879,48 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
         })}
       </div>
 
-      {loading ? (
+      {subTab === 'PO_VENDOR' || subTab === 'BAP_INVOICE' || subTab === 'LOAD_FACTOR' ? (
+        <ShuttlePoInvoicePanel mode={subTab} corridors={corridors} onNotify={notify} />
+      ) : loading ? (
         <div className="gf-card-flat" style={{ padding: '24px', textAlign: 'center' }}>{t('Loading Shuttle Bus operations...')}</div>
       ) : subTab === 'SCHEDULE_BOARD' ? (
         <>
+          {/* Pending Fleet Manager Batch Route & Bus Approval Queue */}
+          {pendingBatches.length > 0 && (
+            <div
+              id="shuttle-fm-pending-queue"
+              style={{
+                padding: '10px 12px',
+                borderRadius: '12px',
+                background: '#fef3c7',
+                border: '1.5px solid #fcd34d',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '6px',
+              }}
+            >
+              <div style={{ fontWeight: 900, fontSize: '13px', color: '#92400e', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <ShieldCheck size={15} />
+                <span>{t('Pending Fleet Manager Batch Approvals')} ({pendingBatches.length})</span>
+              </div>
+              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                {pendingBatches.map((b) => (
+                  <button
+                    key={b.id}
+                    type="button"
+                    className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                    onClick={() => {
+                      setServiceDate(String(b.service_date));
+                      setSelectedWaveId(Number(b.id));
+                    }}
+                  >
+                    {b.service_date} • {b.departure_time} ({b.bus_count} {t('Buses')} • {formatIdr(b.estimated_batch_cost_idr || 0)})
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Wave Tabs + Create Wave */}
           <div className="gf-card-flat" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
@@ -723,6 +935,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
                     <span>
                       {w.departure_time} ({w.direction === 'INBOUND' ? t('To Work') : t('Go Home')}) • {t(`${w.total_passengers || 0} pax`)}
                       {w.is_ot_conditional ? (w.ot_eligible ? ' [OT]' : ' [OT?]') : ''}
+                      {w.batch_approval_status === 'PENDING_FM_APPROVAL' ? ' [FM?]' : w.batch_approval_status === 'FM_APPROVED' ? ' [FM OK]' : ''}
                     </span>
                   </button>
                 ))}
@@ -787,6 +1000,18 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
                     <StatusBadge label={t(`${activeWave.total_passengers || 0} Seats`)} tone="blue" />
                     <StatusBadge label={t(`${editableRuns.length} Buses`)} tone="amber" />
                     <StatusBadge label={t(activeWave.status)} tone={activeWave.status === 'PUBLISHED' ? 'blue' : 'neutral'} />
+                    <StatusBadge
+                      label={t(activeWave.batch_approval_status || 'DRAFT')}
+                      tone={
+                        activeWave.batch_approval_status === 'FM_APPROVED'
+                          ? 'blue'
+                          : activeWave.batch_approval_status === 'REVISION_REQUESTED'
+                          ? 'red'
+                          : activeWave.batch_approval_status === 'PENDING_FM_APPROVAL'
+                          ? 'amber'
+                          : 'neutral'
+                      }
+                    />
                   </div>
                   <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
                     {activeWave.is_ot_conditional && (
@@ -800,6 +1025,23 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
                         {activeWave.is_ot_active ? t('Jadwal OT: AKTIF') : t('Aktifkan Jadwal OT (19:00)')}
                       </button>
                     )}
+                    <label className="type-caption" style={{ fontWeight: 700 }}>
+                      {t('Cut-Off')}:
+                      <select
+                        id="shuttle-wave-cutoff-select"
+                        className="gf-select"
+                        style={{ width: 'auto', height: '30px', padding: '2px 6px', marginLeft: '4px', display: 'inline-block', fontSize: '11.5px' }}
+                        value={Number(activeWave.cutoff_minutes || 0)}
+                        disabled={busy}
+                        onChange={(e) => handleUpdateCutoff(Number(e.target.value || 0))}
+                      >
+                        <option value={0}>{t('Off')}</option>
+                        <option value={15}>15m</option>
+                        <option value={30}>30m</option>
+                        <option value={60}>60m</option>
+                        <option value={120}>120m</option>
+                      </select>
+                    </label>
                     <label className="type-caption" style={{ fontWeight: 700 }}>
                       {t('Batas Gabung (< Org)')}:
                       <input
@@ -816,10 +1058,20 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
                       id="shuttle-autodraft-btn"
                       type="button"
                       className="gf-btn gf-btn-primary gf-btn-sm pressable"
-                      disabled={busy}
+                      disabled={busy || Boolean(activeWave.has_locked_runs)}
                       onClick={handleAutoDraft}
+                      title={activeWave.has_locked_runs ? t('Locked because active/completed runs exist') : undefined}
                     >
                       <Wand2 size={14} /> {t('Auto-Draft Schedule')}
+                    </button>
+                    <button
+                      id="shuttle-submit-fm-batch-btn"
+                      type="button"
+                      className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                      disabled={busy || editableRuns.length === 0}
+                      onClick={handleSubmitBatchForFm}
+                    >
+                      <Send size={14} /> {t('Submit Batch to FM')}
                     </button>
                     <button
                       id="shuttle-publish-btn"
@@ -832,6 +1084,128 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
                     </button>
                   </div>
                 </div>
+
+                {/* Fleet Manager Batch Route & Bus Approval Review Box (Decision #4) */}
+                {editableRuns.length > 0 && (
+                  <div
+                    id="shuttle-fm-batch-approval-card"
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: '10px',
+                      background:
+                        activeWave.batch_approval_status === 'FM_APPROVED'
+                          ? '#ebf5ff'
+                          : activeWave.batch_approval_status === 'REVISION_REQUESTED'
+                          ? '#fee2e2'
+                          : '#f8fafc',
+                      border: `1.5px solid ${
+                        activeWave.batch_approval_status === 'FM_APPROVED'
+                          ? '#93c5fd'
+                          : activeWave.batch_approval_status === 'REVISION_REQUESTED'
+                          ? '#fca5a5'
+                          : '#cbd5e1'
+                      }`,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '8px',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                      <div style={{ fontSize: '12.5px', fontWeight: 800, color: '#0f172a', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <ShieldCheck size={15} color="#0072de" />
+                        <span>
+                          {t('Fleet Manager Batch Route & Bus Review')}: {editableRuns.length} {t('Buses')} • {t('Est. Cost')}:{' '}
+                          <span style={{ color: '#005bb5' }}>{formatIdr(activeWave.estimated_batch_cost_idr || 0)}</span>
+                        </span>
+                      </div>
+                      <div className="type-caption">
+                        {activeWave.batch_approved_by_name
+                          ? `${t('Reviewed by')}: ${activeWave.batch_approved_by_name}`
+                          : activeWave.batch_submitted_by_name
+                          ? `${t('Submitted by')}: ${activeWave.batch_submitted_by_name}`
+                          : t('Submit batch so Fleet Manager knows required routes & buses')}
+                      </div>
+                    </div>
+
+                    {activeWave.batch_approval_note && (
+                      <div style={{ fontSize: '11.5px', fontWeight: 700, color: '#334155' }}>
+                        {t('FM Note')}: {activeWave.batch_approval_note}
+                      </div>
+                    )}
+
+                    {isFmOrAdmin && (
+                      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                        <input
+                          id="shuttle-fm-review-note-input"
+                          type="text"
+                          className="gf-input"
+                          style={{ flex: '1 1 200px', height: '32px', padding: '4px 8px', fontSize: '12px' }}
+                          placeholder={t('Fleet Manager note (optional)...')}
+                          value={fmReviewNote}
+                          onChange={(e) => setFmReviewNote(e.target.value)}
+                        />
+                        <button
+                          id="shuttle-fm-approve-batch-btn"
+                          type="button"
+                          className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                          disabled={busy}
+                          onClick={() => handleFmReviewBatch('APPROVE', false)}
+                        >
+                          <CheckCircle2 size={13} /> {t('Approve Batch')}
+                        </button>
+                        <button
+                          id="shuttle-fm-approve-publish-btn"
+                          type="button"
+                          className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                          disabled={busy}
+                          onClick={() => handleFmReviewBatch('APPROVE', true)}
+                        >
+                          <ShieldCheck size={13} /> {t('Approve & Publish')}
+                        </button>
+                        <button
+                          id="shuttle-fm-revision-btn"
+                          type="button"
+                          className="gf-btn gf-btn-outline-danger gf-btn-sm pressable"
+                          disabled={busy}
+                          onClick={() => handleFmReviewBatch('REVISION', false)}
+                        >
+                          {t('Request Revision')}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Operational Safety Alerts: Locked Runs, Adjacent Wave Bus Conflicts, Extra Bus */}
+                {(activeWave.has_locked_runs || (activeWave.adjacent_conflicts?.length || 0) > 0 || (activeWave.extra_bus_count || 0) > 0) && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                    {activeWave.has_locked_runs && (
+                      <div style={{ fontSize: '12px', fontWeight: 700, padding: '7px 10px', borderRadius: '8px', background: '#ebf5ff', color: '#005bb5', border: '1px solid #93c5fd', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <Lock size={13} />
+                        <span>{t('Active / completed runs are locked as GPS & billing proof and cannot be wiped by re-drafting.')}</span>
+                      </div>
+                    )}
+                    {activeWave.adjacent_conflicts?.length > 0 && (
+                      <div style={{ fontSize: '12px', fontWeight: 700, padding: '7px 10px', borderRadius: '8px', background: '#fef3c7', color: '#92400e', border: '1px solid #fcd34d', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <AlertTriangle size={13} />
+                        <span>
+                          {t('Adjacent Wave Conflict')}:{' '}
+                          {activeWave.adjacent_conflicts
+                            .map((c: any) => `${c.busCode} (${c.otherDepartureTime} WIB, ${c.gapMinutes}m gap)`)
+                            .join(', ')}
+                        </span>
+                      </div>
+                    )}
+                    {activeWave.extra_bus_count > 0 && (
+                      <div style={{ fontSize: '12px', fontWeight: 700, padding: '7px 10px', borderRadius: '8px', background: '#fee2e2', color: '#b91c1c', border: '1px solid #fecaca', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <AlertTriangle size={13} />
+                        <span>
+                          {activeWave.extra_bus_count} {t('Extra / Standby Charter Bus required (all regular fleet units allocated).')}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* Shift & Consolidation / OT Rule Banner */}
                 {(activeWave.ot_status_note || activeWave.rule_note) && (
@@ -874,7 +1248,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
                   </div>
                 )}
 
-                {/* Export Bar matching SEIN-P Departure Board & Manifest */}
+                {/* Export & 1-Click Clone Bar */}
                 <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                   <button
                     id="shuttle-export-png-btn"
@@ -908,6 +1282,24 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
                   >
                     <FileSpreadsheet size={14} /> {t('Manifest CSV')}
                   </button>
+                  <button
+                    id="shuttle-clone-tomorrow-btn"
+                    type="button"
+                    className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                    disabled={busy}
+                    onClick={() => handleCloneWave(1)}
+                  >
+                    <Copy size={14} /> {t('Clone to Next Workday')}
+                  </button>
+                  <button
+                    id="shuttle-clone-week-btn"
+                    type="button"
+                    className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                    disabled={busy}
+                    onClick={() => handleCloneWave(5)}
+                  >
+                    <Copy size={14} /> {t('Clone 5 Workdays')}
+                  </button>
                 </div>
               </>
             )}
@@ -940,29 +1332,33 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
           {/* Editable Bus Runs (PIC Manual Overrides) */}
           <div className="gf-card-flat" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-              <h3 className="type-title" style={{ margin: 0, fontSize: '15px' }}>
-                {t('Drafted & Editable Bus Runs')} ({editableRuns.length})
-              </h3>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <h3 className="type-title" style={{ margin: 0, fontSize: '15px' }}>
+                  {t('Drafted & Editable Bus Runs')} ({editableRuns.length})
+                </h3>
+                {runsDirty && <StatusBadge label={t('Unsaved Changes')} tone="amber" />}
+              </div>
               <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                 <button
                   type="button"
                   className="gf-btn gf-btn-secondary gf-btn-sm pressable"
                   disabled={!activeWave || buses.length === 0}
                   onClick={() => {
-                    const fallbackBus = buses.find((b) => !editableRuns.some((r) => Number(r.bus_id) === Number(b.id))) || buses[0];
-                    if (!fallbackBus) return;
+                    const fallbackBus = buses.find((b) => !editableRuns.some((r) => Number(r.bus_id) === Number(b.id))) || null;
                     setEditableRuns((prev) => [
                       ...prev,
                       {
                         id: -(Date.now()),
-                        bus_id: fallbackBus.id,
-                        bus_code: fallbackBus.bus_code,
-                        route_label: fallbackBus.default_route_label || 'CUSTOM ROUTE',
-                        corridor_code: fallbackBus.default_corridor_code || 'CIKARANG_TAMBUN',
-                        seat_capacity: fallbackBus.seat_capacity || 45,
+                        bus_id: fallbackBus ? fallbackBus.id : null,
+                        bus_code: fallbackBus ? fallbackBus.bus_code : `EXTRA-${prev.length + 1}`,
+                        is_extra_bus: fallbackBus ? 0 : 1,
+                        route_label: fallbackBus?.default_route_label || 'CUSTOM ROUTE',
+                        corridor_code: fallbackBus?.default_corridor_code || 'CIKARANG_TAMBUN',
+                        seat_capacity: fallbackBus?.seat_capacity || 45,
                         stop_ids: activeNonHubStops[0] ? [activeNonHubStops[0].id] : [],
                         order_ids: [],
                         passenger_count: 0,
+                        trip_status: 'SCHEDULED',
                       },
                     ]);
                     setRunsDirty(true);
@@ -971,15 +1367,26 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
                   <Plus size={14} /> {t('Add Bus Run')}
                 </button>
                 {runsDirty && (
-                  <button
-                    id="shuttle-save-manual-runs-btn"
-                    type="button"
-                    className="gf-btn gf-btn-primary gf-btn-sm pressable"
-                    disabled={busy}
-                    onClick={handleSaveManualRuns}
-                  >
-                    <Save size={14} /> {t('Save Manual Changes')}
-                  </button>
+                  <>
+                    <button
+                      id="shuttle-discard-manual-runs-btn"
+                      type="button"
+                      className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                      disabled={busy}
+                      onClick={() => syncEditableRunsFromWave(activeWave)}
+                    >
+                      <RotateCcw size={14} /> {t('Discard')}
+                    </button>
+                    <button
+                      id="shuttle-save-manual-runs-btn"
+                      type="button"
+                      className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                      disabled={busy}
+                      onClick={handleSaveManualRuns}
+                    >
+                      <Save size={14} /> {t('Save Manual Changes')}
+                    </button>
+                  </>
                 )}
               </div>
             </div>
@@ -990,6 +1397,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))', gap: '10px' }}>
                 {editableRuns.map((run, idx) => {
                   const isFocused = Number(selectedRunId) === Number(run.id);
+                  const isLockedRun = ['IN_PROGRESS', 'COMPLETED'].includes(String(run.trip_status || '').toUpperCase());
                   const paxCount = Number(run.passenger_count || 0);
                   const cap = Math.max(1, Number(run.seat_capacity || 45));
                   const pct = Math.min(100, Math.round((paxCount / cap) * 100));
@@ -999,29 +1407,46 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
                       style={{
                         borderRadius: '12px',
                         padding: '12px',
-                        border: `2px solid ${isFocused ? '#0072de' : 'var(--color-border)'}`,
+                        border: `2px solid ${isFocused ? '#0072de' : isLockedRun ? '#93c5fd' : 'var(--color-border)'}`,
                         background: 'var(--color-bg-card)',
                         display: 'flex',
                         flexDirection: 'column',
                         gap: '8px',
                       }}
                     >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                        <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
+                          {isLockedRun && <StatusBadge label={`${t(run.trip_status)} (${t('Locked')})`} tone="blue" />}
+                          {(Number(run.is_extra_bus || 0) === 1 || !run.bus_id) && <StatusBadge label={t('Extra Bus')} tone="red" />}
+                          {run.fm_run_status && run.fm_run_status !== 'PENDING' && (
+                            <StatusBadge label={`FM: ${t(run.fm_run_status)}`} tone={run.fm_run_status === 'APPROVED' ? 'blue' : 'red'} />
+                          )}
+                        </div>
+                        {Number(run.estimated_rate_idr || 0) > 0 && (
+                          <span style={{ fontSize: '11px', fontWeight: 800, color: '#005bb5' }}>
+                            {formatIdr(run.estimated_rate_idr)}
+                          </span>
+                        )}
+                      </div>
+
                       <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
                         <select
                           aria-label="NO BUS"
                           className="gf-select"
-                          style={{ width: '115px', padding: '5px 8px', height: '34px', fontWeight: 800 }}
+                          style={{ width: '125px', padding: '5px 8px', height: '34px', fontWeight: 800 }}
                           value={run.bus_id || ''}
+                          disabled={isLockedRun}
                           onChange={(e) => {
-                            const nextId = Number(e.target.value);
-                            const busObj = buses.find((b) => Number(b.id) === nextId);
+                            const nextId = e.target.value ? Number(e.target.value) : null;
+                            const busObj = nextId ? buses.find((b) => Number(b.id) === nextId) : null;
                             setEditableRuns((prev) =>
                               prev.map((item, i) =>
                                 i === idx
                                   ? {
                                       ...item,
                                       bus_id: nextId,
-                                      bus_code: busObj?.bus_code || item.bus_code,
+                                      is_extra_bus: nextId ? 0 : 1,
+                                      bus_code: busObj?.bus_code || `EXTRA-${idx + 1}`,
                                       seat_capacity: busObj?.seat_capacity || item.seat_capacity,
                                     }
                                   : item
@@ -1030,6 +1455,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
                             setRunsDirty(true);
                           }}
                         >
+                          <option value="">{t('Extra / Standby Bus')}</option>
                           {buses.map((b) => (
                             <option key={b.id} value={b.id}>
                               {b.bus_code} ({b.seat_capacity}p)
@@ -1041,6 +1467,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
                           className="gf-input"
                           style={{ flex: 1, height: '34px', padding: '5px 8px', fontWeight: 800, fontSize: '12px' }}
                           value={run.route_label}
+                          disabled={isLockedRun}
                           onChange={(e) => {
                             const val = e.target.value;
                             setEditableRuns((prev) => prev.map((item, i) => (i === idx ? { ...item, route_label: val } : item)));
@@ -1054,6 +1481,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
                         <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11.5px', fontWeight: 700, marginBottom: '3px' }}>
                           <span>
                             <Users size={12} style={{ verticalAlign: 'middle' }} /> {paxCount}/{cap} Pax ({pct}%)
+                            {Number(run.no_show_count || 0) > 0 ? ` • ${run.no_show_count} ${t('No-Show')}` : ''}
                           </span>
                           <span>{run.driver_name || t('Unassigned Driver')}</span>
                         </div>
@@ -1061,6 +1489,39 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
                           <div style={{ width: `${pct}%`, height: '100%', background: paxCount > cap ? '#dc2626' : '#0072de' }} />
                         </div>
                       </div>
+
+                      {/* B3: Temporary Substitute Bus Plate (for gate manifest & BAP accuracy) */}
+                      {Number(run.id) > 0 && (
+                        <div style={{ display: 'flex', gap: '5px', alignItems: 'center' }}>
+                          <input
+                            type="text"
+                            className="gf-input"
+                            style={{ flex: 1, height: '28px', padding: '2px 7px', fontSize: '11px' }}
+                            placeholder={t('Substitute bus plate (optional, e.g. B 9988 CAD)')}
+                            value={run.replacement_plate || ''}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setEditableRuns((prev) => prev.map((item, i) => (i === idx ? { ...item, replacement_plate: val } : item)));
+                            }}
+                          />
+                          <button
+                            type="button"
+                            className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                            style={{ minHeight: '28px', padding: '0 8px', fontSize: '11px' }}
+                            disabled={busy}
+                            onClick={async () => {
+                              await apiRequest(`/api/shuttle/runs/${run.id}/replacement-bus`, {
+                                method: 'PATCH',
+                                body: JSON.stringify({ replacement_plate: run.replacement_plate || null }),
+                              });
+                              notify('success', t('Substitute bus plate saved.'));
+                              await loadAdminShuttleData(true);
+                            }}
+                          >
+                            {t('Save Plate')}
+                          </button>
+                        </div>
+                      )}
 
                       {/* Main-road stop chips + quick add stop */}
                       <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
@@ -1083,51 +1544,55 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
                               }}
                             >
                               {st.short_label || st.name}
-                              <button
-                                type="button"
-                                style={{ border: 'none', background: 'transparent', color: '#dc2626', fontWeight: 900, cursor: 'pointer', padding: 0 }}
-                                onClick={() => {
-                                  setEditableRuns((prev) =>
-                                    prev.map((item, i) =>
-                                      i === idx ? { ...item, stop_ids: (item.stop_ids || []).filter((x: number) => Number(x) !== Number(sid)) } : item
-                                    )
-                                  );
-                                  setRunsDirty(true);
-                                }}
-                              >
-                                x
-                              </button>
+                              {!isLockedRun && (
+                                <button
+                                  type="button"
+                                  style={{ border: 'none', background: 'transparent', color: '#dc2626', fontWeight: 900, cursor: 'pointer', padding: 0 }}
+                                  onClick={() => {
+                                    setEditableRuns((prev) =>
+                                      prev.map((item, i) =>
+                                        i === idx ? { ...item, stop_ids: (item.stop_ids || []).filter((x: number) => Number(x) !== Number(sid)) } : item
+                                      )
+                                    );
+                                    setRunsDirty(true);
+                                  }}
+                                >
+                                  x
+                                </button>
+                              )}
                             </span>
                           );
                         })}
-                        <select
-                          aria-label="Add main road stop"
-                          className="gf-select"
-                          style={{ height: '26px', padding: '0 6px', fontSize: '11px', width: 'auto' }}
-                          value=""
-                          onChange={(e) => {
-                            const addId = Number(e.target.value);
-                            if (!addId) return;
-                            setEditableRuns((prev) =>
-                              prev.map((item, i) =>
-                                i === idx
-                                  ? {
-                                      ...item,
-                                      stop_ids: (item.stop_ids || []).includes(addId) ? item.stop_ids : [...(item.stop_ids || []), addId],
-                                    }
-                                  : item
-                              )
-                            );
-                            setRunsDirty(true);
-                          }}
-                        >
-                          <option value="">+ Stop</option>
-                          {activeNonHubStops.map((s) => (
-                            <option key={s.id} value={s.id}>
-                              {s.name}
-                            </option>
-                          ))}
-                        </select>
+                        {!isLockedRun && (
+                          <select
+                            aria-label="Add main road stop"
+                            className="gf-select"
+                            style={{ height: '26px', padding: '0 6px', fontSize: '11px', width: 'auto' }}
+                            value=""
+                            onChange={(e) => {
+                              const addId = Number(e.target.value);
+                              if (!addId) return;
+                              setEditableRuns((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx
+                                    ? {
+                                        ...item,
+                                        stop_ids: (item.stop_ids || []).includes(addId) ? item.stop_ids : [...(item.stop_ids || []), addId],
+                                      }
+                                    : item
+                                )
+                              );
+                              setRunsDirty(true);
+                            }}
+                          >
+                            <option value="">+ Stop</option>
+                            {activeNonHubStops.map((s) => (
+                              <option key={s.id} value={s.id}>
+                                {s.name}
+                              </option>
+                            ))}
+                          </select>
+                        )}
                       </div>
 
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
@@ -1138,16 +1603,18 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
                         >
                           <Route size={13} /> {isFocused ? t('Shown on Map') : t('Preview Map')}
                         </button>
-                        <button
-                          type="button"
-                          className="gf-btn gf-btn-outline-danger gf-btn-sm pressable"
-                          onClick={() => {
-                            setEditableRuns((prev) => prev.filter((_, i) => i !== idx));
-                            setRunsDirty(true);
-                          }}
-                        >
-                          <Trash2 size={13} /> {t('Remove')}
-                        </button>
+                        {!isLockedRun && (
+                          <button
+                            type="button"
+                            className="gf-btn gf-btn-outline-danger gf-btn-sm pressable"
+                            onClick={() => {
+                              setEditableRuns((prev) => prev.filter((_, i) => i !== idx));
+                              setRunsDirty(true);
+                            }}
+                          >
+                            <Trash2 size={13} /> {t('Remove')}
+                          </button>
+                        )}
                       </div>
                     </div>
                   );
@@ -1373,9 +1840,24 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
             </div>
           </div>
 
-          {/* Charter Bus Registry */}
+          {/* Charter Bus Registry & Compliance (STNK / KIR / SIM + Substitute Plate) */}
           <div className="gf-card-flat" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            <h3 className="type-title" style={{ margin: 0, fontSize: '15px' }}>{t('Charter Bus Fleet Registry')}</h3>
+            <h3 className="type-title" style={{ margin: 0, fontSize: '15px' }}>{t('Charter Bus Fleet Registry & Compliance')}</h3>
+
+            {complianceAlerts.length > 0 && (
+              <div style={{ padding: '9px 10px', borderRadius: '9px', background: '#fee2e2', border: '1px solid #fecaca', fontSize: '12px', color: '#991b1b' }}>
+                <strong style={{ display: 'flex', alignItems: 'center', gap: '5px', marginBottom: '4px' }}>
+                  <AlertTriangle size={14} /> {t('Document Compliance Alerts (STNK / KIR / SIM)')} ({complianceAlerts.length})
+                </strong>
+                {complianceAlerts.map((al, i) => (
+                  <div key={i}>
+                    • <strong>{al.bus_code}</strong>: {al.doc_type} ({al.expiry_date}) —{' '}
+                    {al.status === 'EXPIRED' ? t('EXPIRED') : `${al.days_remaining}d ${t('left')}`}
+                  </div>
+                ))}
+              </div>
+            )}
+
             <form onSubmit={handleCreateBus} style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
                 <input
@@ -1386,13 +1868,30 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
                   onChange={(e) => setBusForm((p) => ({ ...p, bus_code: e.target.value }))}
                   required
                 />
-                <input
-                  type="text"
-                  className="gf-input"
-                  placeholder={t('Vendor Name')}
-                  value={busForm.vendor_name}
-                  onChange={(e) => setBusForm((p) => ({ ...p, vendor_name: e.target.value }))}
-                />
+                {vendors.length > 0 ? (
+                  <select
+                    className="gf-select"
+                    value={busForm.vendor_id}
+                    onChange={(e) => {
+                      const vid = e.target.value;
+                      const vObj = vendors.find((v) => String(v.id) === vid);
+                      setBusForm((p) => ({ ...p, vendor_id: vid, vendor_name: vObj?.name || p.vendor_name }));
+                    }}
+                  >
+                    <option value="">-- {t('Select PO Bus Vendor')} --</option>
+                    {vendors.map((v) => (
+                      <option key={v.id} value={v.id}>{v.name}</option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    type="text"
+                    className="gf-input"
+                    placeholder={t('Vendor Name')}
+                    value={busForm.vendor_name}
+                    onChange={(e) => setBusForm((p) => ({ ...p, vendor_name: e.target.value }))}
+                  />
+                )}
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 100px 1fr', gap: '8px' }}>
                 <select
@@ -1422,6 +1921,11 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
                   onChange={(e) => setBusForm((p) => ({ ...p, registration_plate: e.target.value }))}
                 />
               </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '6px' }}>
+                <input type="date" className="gf-input" title="STNK Expiry" value={busForm.stnk_expiry} onChange={(e) => setBusForm((p) => ({ ...p, stnk_expiry: e.target.value }))} />
+                <input type="date" className="gf-input" title="KIR Expiry" value={busForm.kir_expiry} onChange={(e) => setBusForm((p) => ({ ...p, kir_expiry: e.target.value }))} />
+                <input type="date" className="gf-input" title="SIM Driver Expiry" value={busForm.driver_sim_expiry} onChange={(e) => setBusForm((p) => ({ ...p, driver_sim_expiry: e.target.value }))} />
+              </div>
               <input
                 type="text"
                 className="gf-input"
@@ -1434,43 +1938,100 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ onStatusBa
               </button>
             </form>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', maxHeight: '420px', overflowY: 'auto' }}>
-              {buses.map((b) => (
-                <div
-                  key={b.id}
-                  style={{
-                    padding: '8px 10px',
-                    borderRadius: '10px',
-                    border: '1px solid var(--color-border)',
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    gap: '8px',
-                  }}
-                >
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ fontWeight: 900, fontSize: '13px', color: '#0072de' }}>
-                      {b.bus_code} • <span style={{ color: 'var(--color-text-primary)' }}>{b.seat_capacity} Seats</span>
-                    </div>
-                    <div className="type-caption" style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                      {b.default_route_label || '-'} • {b.driver_name || t('No Driver Linked')}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    className="gf-btn gf-btn-secondary gf-btn-sm pressable"
-                    onClick={async () => {
-                      await apiRequest(`/api/shuttle/buses/${b.id}`, {
-                        method: 'PATCH',
-                        body: JSON.stringify({ is_active: Number(b.is_active) === 1 ? 0 : 1 }),
-                      });
-                      await loadAdminShuttleData(true);
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '7px', maxHeight: '460px', overflowY: 'auto' }}>
+              {buses.map((b) => {
+                const draft = busComplianceDraft[b.id] || {
+                  stnk_expiry: b.stnk_expiry || '',
+                  kir_expiry: b.kir_expiry || '',
+                  driver_sim_expiry: b.driver_sim_expiry || '',
+                  replacement_plate: b.replacement_plate || '',
+                };
+                const hasWarn = ['EXPIRED', 'EXPIRING_SOON'].includes(b.stnk_status) || ['EXPIRED', 'EXPIRING_SOON'].includes(b.kir_status) || ['EXPIRED', 'EXPIRING_SOON'].includes(b.sim_status);
+                return (
+                  <div
+                    key={b.id}
+                    style={{
+                      padding: '8px 10px',
+                      borderRadius: '10px',
+                      border: `1px solid ${hasWarn ? '#fca5a5' : 'var(--color-border)'}`,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '6px',
                     }}
                   >
-                    {Number(b.is_active) === 1 ? t('Active') : t('Disabled')}
-                  </button>
-                </div>
-              ))}
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontWeight: 900, fontSize: '13px', color: '#0072de' }}>
+                          {b.bus_code} • <span style={{ color: 'var(--color-text-primary)' }}>{b.seat_capacity} {t('Seats')}</span> • {b.vendor_name}
+                        </div>
+                        <div className="type-caption" style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {b.registration_plate || '-'} {b.replacement_plate ? `-> ${t('Sub')}: ${b.replacement_plate}` : ''} • {b.default_route_label || '-'} • {b.driver_name || t('No Driver Linked')}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                        onClick={async () => {
+                          await apiRequest(`/api/shuttle/buses/${b.id}`, {
+                            method: 'PATCH',
+                            body: JSON.stringify({ is_active: Number(b.is_active) === 1 ? 0 : 1 }),
+                          });
+                          await loadAdminShuttleData(true);
+                        }}
+                      >
+                        {Number(b.is_active) === 1 ? t('Active') : t('Disabled')}
+                      </button>
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))', gap: '5px', alignItems: 'center' }}>
+                      <input
+                        type="date"
+                        className="gf-input"
+                        style={{ height: '28px', padding: '2px 5px', fontSize: '11px' }}
+                        title="STNK Expiry"
+                        value={draft.stnk_expiry}
+                        onChange={(e) => setBusComplianceDraft((m) => ({ ...m, [b.id]: { ...draft, stnk_expiry: e.target.value } }))}
+                      />
+                      <input
+                        type="date"
+                        className="gf-input"
+                        style={{ height: '28px', padding: '2px 5px', fontSize: '11px' }}
+                        title="KIR Expiry"
+                        value={draft.kir_expiry}
+                        onChange={(e) => setBusComplianceDraft((m) => ({ ...m, [b.id]: { ...draft, kir_expiry: e.target.value } }))}
+                      />
+                      <input
+                        type="text"
+                        className="gf-input"
+                        style={{ height: '28px', padding: '2px 6px', fontSize: '11px' }}
+                        placeholder={t('Sub Plate')}
+                        value={draft.replacement_plate}
+                        onChange={(e) => setBusComplianceDraft((m) => ({ ...m, [b.id]: { ...draft, replacement_plate: e.target.value } }))}
+                      />
+                      <button
+                        type="button"
+                        className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                        style={{ minHeight: '28px', padding: '0 8px', fontSize: '11px' }}
+                        disabled={busy}
+                        onClick={async () => {
+                          await apiRequest(`/api/shuttle/buses/${b.id}`, {
+                            method: 'PATCH',
+                            body: JSON.stringify({
+                              stnk_expiry: draft.stnk_expiry || null,
+                              kir_expiry: draft.kir_expiry || null,
+                              driver_sim_expiry: draft.driver_sim_expiry || null,
+                              replacement_plate: draft.replacement_plate || null,
+                            }),
+                          });
+                          notify('success', t('Bus compliance & substitute plate saved.'));
+                          await loadAdminShuttleData(true);
+                        }}
+                      >
+                        {t('Save Docs')}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
         </div>

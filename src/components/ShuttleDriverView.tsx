@@ -50,6 +50,7 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
   const [loading, setLoading] = useState<boolean>(true);
   const [busy, setBusy] = useState<boolean>(false);
   const [mapExpanded, setMapExpanded] = useState<boolean>(false);
+  const [ticketScanCode, setTicketScanCode] = useState<string>('');
   const [banner, setBanner] = useState<{ type: 'success' | 'info' | 'danger'; text: string } | null>(null);
 
   const loadMyRuns = useCallback(
@@ -152,6 +153,29 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
       await loadMyRuns(true);
     } catch (err: any) {
       setBanner({ type: 'danger', text: err?.message || 'Failed to mark stop reached.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleMarkAttendance = async (
+    runId: number,
+    payload: { order_id?: number; ticket_code?: string; attendance_status: 'BOARDED' | 'NO_SHOW' }
+  ) => {
+    setBusy(true);
+    try {
+      await apiRequest(`/api/shuttle/runs/${runId}/attendance`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      if (payload.ticket_code) setTicketScanCode('');
+      setBanner({
+        type: 'success',
+        text: payload.attendance_status === 'BOARDED' ? t('Passenger checked in (Boarded).') : t('Passenger marked as No-Show.'),
+      });
+      await loadMyRuns(true);
+    } catch (err: any) {
+      setBanner({ type: 'danger', text: err?.message || t('Failed to record boarding attendance.') });
     } finally {
       setBusy(false);
     }
@@ -472,7 +496,34 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
                     </button>
                   </div>
 
-                  {/* Stop-by-Stop Passenger Manifest */}
+                  {/* Quick Ticket Code Check-In Bar */}
+                  {!isDone && (
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                      <input
+                        type="text"
+                        className="gf-input"
+                        style={{ flex: '1 1 160px', height: '32px', padding: '4px 8px', fontSize: '12px' }}
+                        placeholder={t('Verify Ticket Code (e.g. GF-SHT-000001)')}
+                        value={ticketScanCode}
+                        onChange={(e) => setTicketScanCode(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                        disabled={busy || !ticketScanCode.trim()}
+                        onClick={() =>
+                          handleMarkAttendance(Number(run.id), {
+                            ticket_code: ticketScanCode.trim(),
+                            attendance_status: 'BOARDED',
+                          })
+                        }
+                      >
+                        <CheckCircle2 size={13} /> {t('Check-In Ticket')}
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Stop-by-Stop Passenger Manifest with 1-Tap Boarded / No-Show */}
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                     {(run.ordered_stops || []).map((st: any) => (
                       <div
@@ -483,35 +534,96 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
                           background: st.is_reached ? '#f1f5f9' : '#ebf5ff',
                           border: `1px solid ${st.is_reached ? '#cbd5e1' : '#bfdbfe'}`,
                           display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                          gap: '8px',
-                          flexWrap: 'wrap',
+                          flexDirection: 'column',
+                          gap: '6px',
                         }}
                       >
-                        <div>
-                          <div style={{ fontWeight: 800, fontSize: '12.5px' }}>
-                            {st.stop_index + 1}. {st.name} ({st.pax_count || 0} Pax)
-                          </div>
-                          <div className="type-caption">{st.road_name}</div>
-                          {Array.isArray(st.passengers) && st.passengers.length > 0 && (
-                            <div style={{ fontSize: '11.5px', fontWeight: 600, color: '#0f172a', marginTop: '2px' }}>
-                              {st.passengers.map((p: any) => `${p.passenger_name} (${p.passenger_count || 1})`).join(', ')}
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                          <div>
+                            <div style={{ fontWeight: 800, fontSize: '12.5px' }}>
+                              {st.stop_index + 1}. {st.name} ({st.pax_count || 0} Pax)
                             </div>
+                            <div className="type-caption">{st.road_name}</div>
+                          </div>
+                          {isRunning && !st.is_reached && (
+                            <button
+                              id={`shuttle-reach-stop-${run.id}-${st.id}`}
+                              type="button"
+                              className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                              disabled={busy}
+                              onClick={() => handleReachStop(Number(run.id), Number(st.id))}
+                            >
+                              {t('Mark Reached')}
+                            </button>
                           )}
+                          {st.is_reached && <StatusBadge label={t('Reached')} tone="neutral" />}
                         </div>
-                        {isRunning && !st.is_reached && (
-                          <button
-                            id={`shuttle-reach-stop-${run.id}-${st.id}`}
-                            type="button"
-                            className="gf-btn gf-btn-primary gf-btn-sm pressable"
-                            disabled={busy}
-                            onClick={() => handleReachStop(Number(run.id), Number(st.id))}
-                          >
-                            {t('Mark Reached')}
-                          </button>
+
+                        {Array.isArray(st.passengers) && st.passengers.length > 0 && (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                            {st.passengers.map((p: any) => {
+                              const att = String(p.attendance_status || (p.status === 'BOARDED' ? 'BOARDED' : 'PENDING')).toUpperCase();
+                              return (
+                                <div
+                                  key={p.id}
+                                  style={{
+                                    display: 'flex',
+                                    justifyContent: 'space-between',
+                                    alignItems: 'center',
+                                    gap: '6px',
+                                    flexWrap: 'wrap',
+                                    background: '#ffffff',
+                                    padding: '5px 8px',
+                                    borderRadius: '7px',
+                                    border: '1px solid #cbd5e1',
+                                  }}
+                                >
+                                  <div style={{ fontSize: '12px', fontWeight: 700, color: '#0f172a' }}>
+                                    {p.passenger_name} {p.ticket_code ? <span style={{ color: '#0072de', fontSize: '11px' }}>({p.ticket_code})</span> : null}
+                                  </div>
+                                  <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
+                                    <StatusBadge
+                                      label={t(att)}
+                                      tone={att === 'BOARDED' ? 'blue' : att === 'NO_SHOW' ? 'red' : 'neutral'}
+                                    />
+                                    {!isDone && (
+                                      <>
+                                        <button
+                                          type="button"
+                                          className={`gf-btn gf-btn-sm pressable ${att === 'BOARDED' ? 'gf-btn-primary' : 'gf-btn-secondary'}`}
+                                          style={{ minHeight: '26px', padding: '0 7px', fontSize: '11px' }}
+                                          disabled={busy}
+                                          onClick={() =>
+                                            handleMarkAttendance(Number(run.id), {
+                                              order_id: Number(p.id),
+                                              attendance_status: 'BOARDED',
+                                            })
+                                          }
+                                        >
+                                          {t('Boarded')}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className={`gf-btn gf-btn-sm pressable ${att === 'NO_SHOW' ? 'gf-btn-outline-danger' : 'gf-btn-secondary'}`}
+                                          style={{ minHeight: '26px', padding: '0 7px', fontSize: '11px' }}
+                                          disabled={busy}
+                                          onClick={() =>
+                                            handleMarkAttendance(Number(run.id), {
+                                              order_id: Number(p.id),
+                                              attendance_status: 'NO_SHOW',
+                                            })
+                                          }
+                                        >
+                                          {t('No-Show')}
+                                        </button>
+                                      </>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
                         )}
-                        {st.is_reached && <StatusBadge label={t('Reached')} tone="neutral" />}
                       </div>
                     ))}
                   </div>

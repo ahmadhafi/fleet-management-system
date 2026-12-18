@@ -69,7 +69,7 @@ export interface ShuttleOrderRecord {
 }
 
 export interface DraftedShuttleRun {
-  busId: number;
+  busId: number | null;
   busCode: string;
   routeLabel: string;
   corridorCode: string;
@@ -78,6 +78,7 @@ export interface DraftedShuttleRun {
   stopIds: number[];
   orderIds: number[];
   passengerCount: number;
+  isExtraBus?: boolean;
 }
 
 export interface ShuttleRunView {
@@ -205,52 +206,75 @@ export function autoDraftShuttleWaveRuns(params: {
 
   const maxBusCap = Math.max(...activeBuses.map((b) => Number(b.seat_capacity || 45)), 45);
   const usedBusIds = new Set<number>();
+  let extraBusSeq = 0;
 
-  const pickBestBus = (corridorCode: string, subRouteCodes: string[], neededSeats: number): ShuttleBusRecord => {
+  interface SelectedBusChoice {
+    id: number | null;
+    bus_code: string;
+    seat_capacity: number;
+    default_route_label?: string;
+    default_sub_route_code?: string;
+    isExtraBus: boolean;
+  }
+
+  const pickBestBus = (corridorCode: string, subRouteCodes: string[], neededSeats: number): SelectedBusChoice => {
     const unused = activeBuses.filter((b) => !usedBusIds.has(b.id));
-    const pool = unused.length > 0 ? unused : activeBuses;
+
+    // Never silently double-assign the same physical bus on the same departure wave!
+    // If all fleet buses are already allocated, flag an Extra / Standby charter bus request clearly.
+    if (unused.length === 0) {
+      extraBusSeq += 1;
+      return {
+        id: null,
+        bus_code: `EXTRA-${extraBusSeq}`,
+        seat_capacity: neededSeats > 29 ? 45 : 29,
+        default_route_label: undefined,
+        default_sub_route_code: undefined,
+        isExtraBus: true,
+      };
+    }
 
     // 1. Exact sub-route match fitting neededSeats
-    const exactSub = pool.find(
+    const exactSub = unused.find(
       (b) => subRouteCodes.includes(String(b.default_sub_route_code || '')) && b.seat_capacity >= neededSeats
     );
     if (exactSub) {
       usedBusIds.add(exactSub.id);
-      return exactSub;
+      return { ...exactSub, isExtraBus: false };
     }
 
     // 2. Exact sub-route match (largest capacity)
-    const anySub = pool.find((b) => subRouteCodes.includes(String(b.default_sub_route_code || '')));
+    const anySub = unused.find((b) => subRouteCodes.includes(String(b.default_sub_route_code || '')));
     if (anySub && neededSeats <= anySub.seat_capacity) {
       usedBusIds.add(anySub.id);
-      return anySub;
+      return { ...anySub, isExtraBus: false };
     }
 
     // 3. Same corridor, prefer big bus if neededSeats > 29 else fitting smallest adequate bus
-    const corrMatches = pool
+    const corrMatches = unused
       .filter((b) => String(b.default_corridor_code || '') === corridorCode)
       .sort((a, b) => a.seat_capacity - b.seat_capacity);
     const corrFit = corrMatches.find((b) => b.seat_capacity >= neededSeats);
     if (corrFit) {
       usedBusIds.add(corrFit.id);
-      return corrFit;
+      return { ...corrFit, isExtraBus: false };
     }
     if (corrMatches.length > 0) {
       const biggestCorr = corrMatches[corrMatches.length - 1];
       usedBusIds.add(biggestCorr.id);
-      return biggestCorr;
+      return { ...biggestCorr, isExtraBus: false };
     }
 
     // 4. Any unused bus with sufficient capacity
-    const anyFit = [...pool].sort((a, b) => a.seat_capacity - b.seat_capacity).find((b) => b.seat_capacity >= neededSeats);
+    const anyFit = [...unused].sort((a, b) => a.seat_capacity - b.seat_capacity).find((b) => b.seat_capacity >= neededSeats);
     if (anyFit) {
       usedBusIds.add(anyFit.id);
-      return anyFit;
+      return { ...anyFit, isExtraBus: false };
     }
 
-    const largest = [...pool].sort((a, b) => b.seat_capacity - a.seat_capacity)[0];
+    const largest = [...unused].sort((a, b) => b.seat_capacity - a.seat_capacity)[0];
     usedBusIds.add(largest.id);
-    return largest;
+    return { ...largest, isExtraBus: false };
   };
 
   // Partition items along monotonic corridor sequence into seat-capacity-respecting chunks
@@ -297,6 +321,7 @@ export function autoDraftShuttleWaveRuns(params: {
           stopIds: orderedStops.map((s) => s.id),
           orderIds: sortedItems.map((x) => x.order.id),
           passengerCount: totalGroupPax,
+          isExtraBus: chosenBus.isExtraBus,
         });
         return out;
       }
@@ -348,6 +373,7 @@ export function autoDraftShuttleWaveRuns(params: {
         stopIds: orderedStops.map((s) => s.id),
         orderIds: chunkItems.map((x) => x.order.id),
         passengerCount: paxSum,
+        isExtraBus: bus.isExtraBus,
       });
     });
 
@@ -714,3 +740,69 @@ export function checkDestinationRouteMatch(params: {
     passes,
   };
 }
+
+export interface AdjacentWaveBusConflict {
+  busId: number;
+  busCode: string;
+  otherWaveId: number;
+  otherDepartureTime: string;
+  otherDirection: string;
+  otherRouteLabel: string;
+  gapMinutes: number;
+}
+
+function parseHhmmToMinutes(hhmm: string): number {
+  const m = String(hhmm || '').match(/^(\d{2}):(\d{2})$/);
+  if (!m) return NaN;
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+
+/**
+ * Detects whether any bus assigned in the target wave is also assigned in another
+ * non-completed wave on the same service_date within `minTurnaroundMinutes` (default 105 min,
+ * e.g. Shift 2 05:30 vs 07:00 = 90 min gap).
+ */
+export function detectAdjacentWaveBusConflicts(params: {
+  targetWaveId: number;
+  targetDepartureTime: string;
+  targetBusIds: number[];
+  otherWaveRuns: Array<{
+    wave_id: number;
+    departure_time: string;
+    direction: string;
+    bus_id: number | null;
+    bus_code: string;
+    route_label: string;
+    trip_status?: string;
+  }>;
+  minTurnaroundMinutes?: number;
+}): AdjacentWaveBusConflict[] {
+  const { targetWaveId, targetDepartureTime, targetBusIds, otherWaveRuns, minTurnaroundMinutes = 105 } = params;
+  const targetMin = parseHhmmToMinutes(targetDepartureTime);
+  if (!Number.isFinite(targetMin)) return [];
+  const busIdSet = new Set<number>(targetBusIds.filter((id) => Number.isInteger(id) && id > 0));
+  if (busIdSet.size === 0) return [];
+
+  const conflicts: AdjacentWaveBusConflict[] = [];
+  for (const r of otherWaveRuns) {
+    if (Number(r.wave_id) === Number(targetWaveId)) continue;
+    if (!r.bus_id || !busIdSet.has(Number(r.bus_id))) continue;
+    if (String(r.trip_status || '').toUpperCase() === 'COMPLETED') continue;
+    const otherMin = parseHhmmToMinutes(r.departure_time);
+    if (!Number.isFinite(otherMin)) continue;
+    const gap = Math.abs(targetMin - otherMin);
+    if (gap < minTurnaroundMinutes) {
+      conflicts.push({
+        busId: Number(r.bus_id),
+        busCode: String(r.bus_code || ''),
+        otherWaveId: Number(r.wave_id),
+        otherDepartureTime: String(r.departure_time),
+        otherDirection: String(r.direction),
+        otherRouteLabel: String(r.route_label || ''),
+        gapMinutes: gap,
+      });
+    }
+  }
+  return conflicts;
+}
+

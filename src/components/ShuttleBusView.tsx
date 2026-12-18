@@ -66,6 +66,7 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
 
   // Tab 2: Main-Road Shuttle Seat Order Form (strictly 1 seat per account)
   const [orderDirection, setOrderDirection] = useState<ShuttleDirection>('OUTBOUND');
+  const [orderBookingMode, setOrderBookingMode] = useState<'SINGLE' | 'WORKWEEK'>('SINGLE');
   const [selectedWaveId, setSelectedWaveId] = useState<number | null>(null);
   const [pickupStopId, setPickupStopId] = useState<string>('');
   const [dropoffStopId, setDropoffStopId] = useState<string>('');
@@ -263,28 +264,55 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
     setSubmittingOrder(true);
     setBanner(null);
     try {
-      const res = await apiRequest('/api/shuttle/orders', {
-        method: 'POST',
-        body: JSON.stringify({
-          wave_id: Number(selectedWave.id),
-          service_date: serviceDate,
-          departure_time: selectedWave.departure_time,
-          direction: orderDirection,
-          pickup_stop_id: Number(pickupStopId),
-          dropoff_stop_id: Number(dropoffStopId),
-          passenger_count: 1,
-          notes: orderNotes.trim() || undefined,
-          replace_existing: Boolean(existingOrderForWave),
-        }),
-      });
-      setBanner({
-        type: 'success',
-        text: existingOrderForWave
-          ? `${t('Shuttle order updated')} (${res.order?.assigned_bus_code || t('Awaiting PIC Draft')})`
-          : `${t('Shuttle seat reserved')}! ${res.order?.assigned_bus_code ? `Bus ${res.order.assigned_bus_code}` : t('Queued for PIC auto-draft')}`,
-      });
-      await loadShuttleData(true);
-      setActiveTab('TICKET_BOARD');
+      if (orderBookingMode === 'WORKWEEK') {
+        const dates: string[] = [];
+        const d = new Date(`${serviceDate}T12:00:00+07:00`);
+        while (dates.length < 5 && !Number.isNaN(d.getTime())) {
+          const dow = d.getUTCDay();
+          if (dow !== 0 && dow !== 6) dates.push(d.toISOString().slice(0, 10));
+          d.setUTCDate(d.getUTCDate() + 1);
+        }
+        const res = await apiRequest('/api/shuttle/orders/recurring', {
+          method: 'POST',
+          body: JSON.stringify({
+            service_dates: dates,
+            departure_time: selectedWave.departure_time,
+            direction: orderDirection,
+            pickup_stop_id: Number(pickupStopId),
+            dropoff_stop_id: Number(dropoffStopId),
+            notes: orderNotes.trim() || undefined,
+          }),
+        });
+        setBanner({
+          type: 'success',
+          text: `${t('Workweek shuttle booking saved')}: ${res.booked?.length || 0} ${t('days booked')}${res.skipped?.length ? `, ${res.skipped.length} ${t('skipped')}` : ''}.`,
+        });
+        await loadShuttleData(true);
+        setActiveTab('TICKET_BOARD');
+      } else {
+        const res = await apiRequest('/api/shuttle/orders', {
+          method: 'POST',
+          body: JSON.stringify({
+            wave_id: Number(selectedWave.id),
+            service_date: serviceDate,
+            departure_time: selectedWave.departure_time,
+            direction: orderDirection,
+            pickup_stop_id: Number(pickupStopId),
+            dropoff_stop_id: Number(dropoffStopId),
+            passenger_count: 1,
+            notes: orderNotes.trim() || undefined,
+            replace_existing: Boolean(existingOrderForWave),
+          }),
+        });
+        setBanner({
+          type: 'success',
+          text: existingOrderForWave
+            ? `${t('Shuttle order updated')} (${res.order?.assigned_bus_code || t('Awaiting PIC Draft')})`
+            : `${t('Shuttle seat reserved')}! ${res.order?.assigned_bus_code ? `Bus ${res.order.assigned_bus_code}` : t('Queued for PIC auto-draft')}`,
+        });
+        await loadShuttleData(true);
+        setActiveTab('TICKET_BOARD');
+      }
     } catch (err: any) {
       setBanner({ type: 'danger', text: err?.message || 'Failed to submit shuttle order.' });
     } finally {
@@ -1236,21 +1264,49 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
             </div>
           </div>
 
+          {/* Booking Scope: Single Day vs 5 Workdays */}
+          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+            <button
+              type="button"
+              id="shuttle-booking-single-btn"
+              className={`gf-chip pressable ${orderBookingMode === 'SINGLE' ? 'is-active' : ''}`}
+              onClick={() => setOrderBookingMode('SINGLE')}
+            >
+              {t('Single Day')} ({serviceDate})
+            </button>
+            <button
+              type="button"
+              id="shuttle-booking-workweek-btn"
+              className={`gf-chip pressable ${orderBookingMode === 'WORKWEEK' ? 'is-active' : ''}`}
+              onClick={() => setOrderBookingMode('WORKWEEK')}
+            >
+              {t('5 Workdays (Mon–Fri)')}
+            </button>
+          </div>
+
+          {selectedWave?.is_past_cutoff && !isPrivileged && (
+            <div style={{ fontSize: '12px', fontWeight: 700, padding: '8px 10px', borderRadius: '8px', background: '#fee2e2', color: '#991b1b', border: '1px solid #fecaca' }}>
+              {t('Booking closed')} ({t('Cut-Off')}: {selectedWave.cutoff_minutes}m {t('before departure')}).
+            </div>
+          )}
+
           <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
             <button
               id="shuttle-submit-order-btn"
               type="submit"
               className="gf-btn gf-btn-primary gf-btn-full pressable"
               style={{ flex: '1 1 180px' }}
-              disabled={submittingOrder || !selectedWave}
+              disabled={submittingOrder || !selectedWave || (Boolean(selectedWave?.is_past_cutoff) && !isPrivileged)}
             >
               {submittingOrder
                 ? t('Saving...')
+                : orderBookingMode === 'WORKWEEK'
+                ? t('Confirm 5-Workday Seat Order')
                 : existingOrderForWave
                 ? t('Update My Shuttle Order')
                 : t('Confirm Shuttle Seat Order')}
             </button>
-            {existingOrderForWave && (
+            {existingOrderForWave && orderBookingMode === 'SINGLE' && (
               <button
                 id="shuttle-cancel-order-btn"
                 type="button"
@@ -1280,6 +1336,7 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                     liveBuses.find((b) => String(b.bus_code) === String(order.assigned_bus_code)) ||
                     buses.find((b) => String(b.bus_code) === String(order.assigned_bus_code));
                   const busOnline = Number(assignedBus?.is_online || 0) === 1 && assignedBus?.last_lat != null;
+                  const attStatus = String(order.attendance_status || (order.status === 'BOARDED' ? 'BOARDED' : 'PENDING')).toUpperCase();
                   return (
                     <div
                       key={order.id}
@@ -1302,8 +1359,34 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                             {wave.departure_time} WIB • {wave.direction === 'INBOUND' ? t('To Work') : t('Go Home')}
                           </span>
                         </div>
-                        <StatusBadge label={t(order.status)} tone={order.status === 'CANCELLED' ? 'red' : 'blue'} />
+                        <div style={{ display: 'flex', gap: '5px', alignItems: 'center' }}>
+                          <StatusBadge label={t(order.status)} tone={order.status === 'CANCELLED' ? 'red' : 'blue'} />
+                          {attStatus !== 'PENDING' && (
+                            <StatusBadge label={t(attStatus)} tone={attStatus === 'BOARDED' ? 'blue' : 'red'} />
+                          )}
+                        </div>
                       </div>
+
+                      {order.ticket_code && (
+                        <div
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '8px',
+                            padding: '5px 9px',
+                            borderRadius: '8px',
+                            background: '#ebf5ff',
+                            border: '1px dashed #0072de',
+                            fontSize: '12px',
+                            fontWeight: 900,
+                            color: '#005bb5',
+                            width: 'fit-content',
+                          }}
+                        >
+                          <Ticket size={14} />
+                          <span>{t('Boarding Code')}: {order.ticket_code}</span>
+                        </div>
+                      )}
 
                       {order.assigned_route_label && (
                         <div style={{ fontSize: '12.5px', fontWeight: 800, color: '#005bb5' }}>

@@ -609,3 +609,461 @@ describe('SEIN-P Shuttle Bus System & Separate Bus Driver GPS Tracking', () => {
     expect(t('5 Seats', 'id')).toBe('5 Kursi');
   });
 });
+
+describe('Shuttle Bus Hardening (Paket A/B), Fleet Manager Batch Approval, PO, BAP, 3-Way Match Invoice & Indonesian Tax', () => {
+  let app: ReturnType<typeof createApp>;
+  let adminToken: string;
+  let fmToken: string;
+  let hwsToken: string;
+  let empToken: string;
+  let empSaraToken: string;
+  let busDriverToken: string;
+
+  let serviceDate: string;
+  let periodMonth: string;
+  let catalogStops: any[] = [];
+  let catalogBuses: any[] = [];
+  let vendors: any[] = [];
+
+  beforeAll(async () => {
+    resetDbForTesting(':memory:');
+    app = createApp();
+
+    const wibNow = new Date(Date.now() + 7 * 3600_000);
+    serviceDate = `${wibNow.getUTCFullYear()}-${String(wibNow.getUTCMonth() + 1).padStart(2, '0')}-${String(
+      wibNow.getUTCDate()
+    ).padStart(2, '0')}`;
+    periodMonth = serviceDate.slice(0, 7);
+
+    const login = async (group_username: string, password: string) => {
+      const r = await request(app).post('/api/auth/login').send({ group_username, password });
+      expect(r.status).toBe(200);
+      return r.body.token as string;
+    };
+
+    adminToken = await login('admin', 'Admin@123');
+    fmToken = await login('fleetmgr', 'Fleet@123');
+    hwsToken = await login('hws_head', 'Hws@123');
+    empToken = await login('emp_alex', 'Emp@123');
+    empSaraToken = await login('emp_sara', 'Emp@123');
+
+    const catRes = await request(app).get('/api/shuttle/catalog').set('Authorization', `Bearer ${adminToken}`);
+    expect(catRes.status).toBe(200);
+    catalogStops = catRes.body.stops;
+    catalogBuses = catRes.body.buses;
+    vendors = catRes.body.vendors;
+    expect(vendors.length).toBeGreaterThanOrEqual(2); // Lancar Trans & Starbus seeded
+  });
+
+  it('calculates Indonesian PPN (0%/11%/12%), PPh 23 (2% NPWP / 4% Non-NPWP), SLA late minutes, Extra Bus overflow, and Downsize savings cleanly', async () => {
+    const {
+      computeIndonesianShuttleTax,
+      computeRunSlaLateMinutes,
+      computeDownsizeRecommendations,
+    } = await import('../src/utils/shuttleBilling.ts');
+    const { autoDraftShuttleWaveRuns, detectAdjacentWaveBusConflicts } = await import('../src/utils/shuttleRouting.ts');
+
+    // 1. PPN 11% (PMK 131 effective) + PPh 23 2% (NPWP) + SLA penalty
+    const t1 = computeIndonesianShuttleTax({ grossAmountIdr: 10_000_000, slaPenaltyIdr: 100_000, ppnMode: 'PPN_11', hasNpwp: true });
+    expect(t1.dppAmountIdr).toBe(9_900_000);
+    expect(t1.ppnRate).toBe(11);
+    expect(t1.ppnAmountIdr).toBe(1_089_000);
+    expect(t1.pph23Rate).toBe(2);
+    expect(t1.pph23AmountIdr).toBe(198_000);
+    expect(t1.netPayableIdr).toBe(9_900_000 + 1_089_000 - 198_000);
+
+    // 2. Exempt PPN 0% (Angkutan Umum) + Non-NPWP PPh 23 4%
+    const t2 = computeIndonesianShuttleTax({ grossAmountIdr: 5_000_000, ppnMode: 'EXEMPT_PUBLIC_TRANSPORT', hasNpwp: false });
+    expect(t2.ppnAmountIdr).toBe(0);
+    expect(t2.pph23Rate).toBe(4);
+    expect(t2.pph23AmountIdr).toBe(200_000);
+    expect(t2.netPayableIdr).toBe(4_800_000);
+
+    // 3. PPN 12% UU HPP
+    const t3 = computeIndonesianShuttleTax({ grossAmountIdr: 1_000_000, ppnMode: 'PPN_12', hasNpwp: true });
+    expect(t3.ppnAmountIdr).toBe(120_000);
+    expect(t3.pph23AmountIdr).toBe(20_000);
+    expect(t3.netPayableIdr).toBe(1_100_000);
+
+    // 4. SLA late arrival for Shift 1 INBOUND (> 07:00 WIB)
+    const lateMin = computeRunSlaLateMinutes({
+      serviceDate: '2026-12-18',
+      departureTime: '04:30',
+      direction: 'INBOUND',
+      shiftCode: 'SHIFT_1',
+      completedAt: '2026-12-18T07:22:00+07:00',
+    });
+    expect(lateMin).toBe(22);
+
+    // 5. A4: Never double-assign same bus when fleet has only 1 bus and 2 chunks needed -> emits EXTRA-1
+    const hub = catalogStops.find((s) => Number(s.is_hub) === 1);
+    const cibitung = catalogStops.find((s) => /cibitung/i.test(s.name)) || catalogStops.find((s) => !s.is_hub);
+    const drafted = autoDraftShuttleWaveRuns({
+      orders: [
+        { id: 1, wave_id: 1, user_id: 1, passenger_count: 35, pickup_stop_id: hub.id, dropoff_stop_id: cibitung.id, direction: 'OUTBOUND', status: 'ORDERED' },
+        { id: 2, wave_id: 1, user_id: 2, passenger_count: 30, pickup_stop_id: hub.id, dropoff_stop_id: cibitung.id, direction: 'OUTBOUND', status: 'ORDERED' },
+      ],
+      stops: catalogStops,
+      corridors: [],
+      buses: [catalogBuses[0]],
+      direction: 'OUTBOUND',
+    });
+    expect(drafted.length).toBe(2);
+    expect(drafted[0].busId).toBe(catalogBuses[0].id);
+    expect(drafted[1].busId).toBeNull();
+    expect(drafted[1].isExtraBus).toBe(true);
+    expect(drafted[1].busCode).toBe('EXTRA-1');
+
+    // 6. Adjacent wave conflict detector (05:30 vs 07:00 = 90 min < 105 min)
+    const conflicts = detectAdjacentWaveBusConflicts({
+      targetWaveId: 2,
+      targetDepartureTime: '07:00',
+      targetBusIds: [10],
+      otherWaveRuns: [
+        { wave_id: 1, departure_time: '05:30', direction: 'OUTBOUND', bus_id: 10, bus_code: '36 XO', route_label: 'TIMUR', trip_status: 'SCHEDULED' },
+      ],
+    });
+    expect(conflicts.length).toBe(1);
+    expect(conflicts[0].gapMinutes).toBe(90);
+
+    // 7. Downsize recommendation for underutilized BIG_BUS
+    const recs = computeDownsizeRecommendations([
+      {
+        corridorCode: 'BEKASI_TIMUR',
+        routeLabel: 'TIMUR – BULAK',
+        busCode: '36 XO',
+        busCategory: 'BIG_BUS',
+        seatCapacity: 45,
+        runCount: 4,
+        totalPassengers: 52, // avg 13 pax < 22
+        boardedPassengers: 48,
+        noShowPassengers: 4,
+        estimatedRatePerTripIdr: 850_000,
+        mediumBusRatePerTripIdr: 600_000,
+      },
+    ]);
+    expect(recs.length).toBe(1);
+    expect(recs[0].recommendedCategory).toBe('MEDIUM_BUS');
+    expect(recs[0].estMonthlySavingsIdr).toBeGreaterThan(0);
+  });
+
+  it('enforces Fleet Manager Batch Route & Bus Approval before non-FM publish, rejects duplicate bus edits, supports clone, recurring booking, compliance alerts & substitute plates', async () => {
+    const wavesRes = await request(app)
+      .get('/api/shuttle/waves')
+      .query({ service_date: serviceDate })
+      .set('Authorization', `Bearer ${adminToken}`);
+    const wave1635 = wavesRes.body.waves.find((w: any) => w.departure_time === '16:35' && w.direction === 'OUTBOUND');
+    const hub = catalogStops.find((s) => Number(s.is_hub) === 1);
+    const depsos = catalogStops.find((s) => /depsos/i.test(s.name)) || catalogStops.find((s) => !s.is_hub);
+
+    // Employee orders generate ticket_code
+    const ord1 = await request(app)
+      .post('/api/shuttle/orders')
+      .set('Authorization', `Bearer ${empToken}`)
+      .send({ wave_id: wave1635.id, pickup_stop_id: hub.id, dropoff_stop_id: depsos.id, passenger_count: 1 });
+    expect(ord1.status).toBe(201);
+    expect(ord1.body.order.ticket_code).toMatch(/^GF-SHT-\d{6}$/);
+
+    const ord2 = await request(app)
+      .post('/api/shuttle/orders')
+      .set('Authorization', `Bearer ${empSaraToken}`)
+      .send({ wave_id: wave1635.id, pickup_stop_id: hub.id, dropoff_stop_id: depsos.id, passenger_count: 1 });
+    expect(ord2.status).toBe(201);
+
+    // Auto-draft wave
+    const draftRes = await request(app)
+      .post(`/api/shuttle/waves/${wave1635.id}/auto-draft`)
+      .set('Authorization', `Bearer ${hwsToken}`)
+      .send({});
+    expect(draftRes.status).toBe(200);
+    expect(draftRes.body.runs.length).toBe(1);
+    const run = draftRes.body.runs[0];
+
+    // A4: Reject duplicate bus_id in manual PUT /runs
+    const dupBusPut = await request(app)
+      .put(`/api/shuttle/waves/${wave1635.id}/runs`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        runs: [
+          { bus_id: run.bus_id, bus_code: run.bus_code, route_label: 'R1', stop_ids: run.stop_ids, order_ids: [] },
+          { bus_id: run.bus_id, bus_code: run.bus_code, route_label: 'R2', stop_ids: run.stop_ids, order_ids: [] },
+        ],
+      });
+    expect(dupBusPut.status).toBe(400);
+
+    // Decision #4: HWS cannot publish before Fleet Manager approves the batch!
+    const blockedPub = await request(app)
+      .post(`/api/shuttle/waves/${wave1635.id}/publish`)
+      .set('Authorization', `Bearer ${hwsToken}`);
+    expect(blockedPub.status).toBe(409);
+    expect(blockedPub.body.requiresFmBatchApproval).toBe(true);
+
+    // PIC submits batch to Fleet Manager -> appears in /api/shuttle/batch-approvals
+    const subRes = await request(app)
+      .post(`/api/shuttle/waves/${wave1635.id}/submit-batch`)
+      .set('Authorization', `Bearer ${hwsToken}`)
+      .send({ note: 'Mohon review rute Bekasi Timur' });
+    expect(subRes.status).toBe(200);
+    expect(subRes.body.wave.batch_approval_status).toBe('PENDING_FM_APPROVAL');
+    expect(subRes.body.notifiedFleetManagers).toBeGreaterThanOrEqual(1);
+
+    const queueRes = await request(app)
+      .get('/api/shuttle/batch-approvals')
+      .query({ status: 'PENDING_FM_APPROVAL' })
+      .set('Authorization', `Bearer ${fmToken}`);
+    expect(queueRes.status).toBe(200);
+    expect(queueRes.body.batches.some((b: any) => Number(b.id) === Number(wave1635.id))).toBe(true);
+
+    // Fleet Manager approves the batch of routes & buses
+    const fmApproveRes = await request(app)
+      .post(`/api/shuttle/waves/${wave1635.id}/fm-review`)
+      .set('Authorization', `Bearer ${fmToken}`)
+      .send({ decision: 'APPROVE', note: 'Approved 1 bus for Bekasi Timur' });
+    expect(fmApproveRes.status).toBe(200);
+    expect(fmApproveRes.body.wave.batch_approval_status).toBe('FM_APPROVED');
+
+    // Now HWS can publish cleanly
+    const okPub = await request(app)
+      .post(`/api/shuttle/waves/${wave1635.id}/publish`)
+      .set('Authorization', `Bearer ${hwsToken}`);
+    expect(okPub.status).toBe(200);
+    expect(okPub.body.success).toBe(true);
+
+    // B3: Log substitute bus plate on run + compliance expiry alert on bus
+    const subPlateRes = await request(app)
+      .patch(`/api/shuttle/runs/${run.id}/replacement-bus`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ replacement_plate: 'B 9988 CAD', replacement_note: 'Bus reguler servis AC' });
+    expect(subPlateRes.status).toBe(200);
+    expect(subPlateRes.body.run.replacement_plate).toBe('B 9988 CAD');
+
+    await request(app)
+      .patch(`/api/shuttle/buses/${run.bus_id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ kir_expiry: '2020-01-01' });
+    const catCheck = await request(app).get('/api/shuttle/catalog').set('Authorization', `Bearer ${adminToken}`);
+    expect(catCheck.body.complianceAlerts.some((a: any) => Number(a.bus_id) === Number(run.bus_id) && a.doc_type === 'KIR' && a.status === 'EXPIRED')).toBe(true);
+
+    // B1: 1-Click Clone wave to next 2 dates & Recurring 3-day booking
+    const cloneRes = await request(app)
+      .post(`/api/shuttle/waves/${wave1635.id}/clone`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ target_dates: ['2026-12-21', '2026-12-22'], copy_runs: true });
+    expect(cloneRes.status).toBe(200);
+    expect(cloneRes.body.clonedWaves.length).toBe(2);
+
+    const recRes = await request(app)
+      .post('/api/shuttle/orders/recurring')
+      .set('Authorization', `Bearer ${empToken}`)
+      .send({
+        service_dates: ['2026-12-21', '2026-12-22', '2026-12-23'],
+        departure_time: '16:35',
+        direction: 'OUTBOUND',
+        pickup_stop_id: hub.id,
+        dropoff_stop_id: depsos.id,
+      });
+    expect(recRes.status).toBe(201);
+    expect(recRes.body.booked.length).toBe(3);
+
+    // A3: Cut-off enforcement on past date wave
+    const pastWaveRes = await request(app)
+      .post('/api/shuttle/waves')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ service_date: '2025-01-10', departure_time: '16:35', direction: 'OUTBOUND', title: 'Past Cut-Off Wave', cutoff_minutes: 30 });
+    const pastWaveId = pastWaveRes.body.wave.id;
+    const cutoffOrder = await request(app)
+      .post('/api/shuttle/orders')
+      .set('Authorization', `Bearer ${empToken}`)
+      .send({ wave_id: pastWaveId, pickup_stop_id: hub.id, dropoff_stop_id: depsos.id, passenger_count: 1 });
+    expect(cutoffOrder.status).toBe(409);
+    expect(cutoffOrder.body.cutoffBlocked).toBe(true);
+
+    // A5 & B2: Boarding check-in by ticket code + auto No-Show for unchecked pax on complete + A2 locked run guard
+    const drvCreate = await request(app)
+      .post('/api/shuttle/bus-drivers')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        nickname: 'Driver Billing Test',
+        group_username: 'bus_billing_test',
+        password: 'BusPassword@123',
+        shuttle_bus_id: run.bus_id,
+      });
+    expect(drvCreate.status).toBe(201);
+    const drvLogin = await request(app).post('/api/auth/login').send({ group_username: 'bus_billing_test', password: 'BusPassword@123' });
+    busDriverToken = drvLogin.body.token;
+
+    await request(app)
+      .post(`/api/shuttle/runs/${run.id}/start`)
+      .set('Authorization', `Bearer ${busDriverToken}`)
+      .send({ latitude: -6.2875, longitude: 107.1356 });
+
+    // Send GPS point so BAP has real GPS evidence
+    await request(app)
+      .post('/api/driver/location')
+      .set('Authorization', `Bearer ${busDriverToken}`)
+      .send({ latitude: -6.265, longitude: 107.018, accuracy_meters: 10, captured_at: new Date().toISOString(), permission_state: 'GRANTED' });
+
+    // A2: Attempting re-draft while bus is IN_PROGRESS MUST be blocked (409)
+    const lockedRedraft = await request(app)
+      .post(`/api/shuttle/waves/${wave1635.id}/auto-draft`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({});
+    expect(lockedRedraft.status).toBe(409);
+
+    // Check in ord1 by ticket_code; leave ord2 unchecked -> complete marks ord2 as NO_SHOW!
+    const attRes = await request(app)
+      .post(`/api/shuttle/runs/${run.id}/attendance`)
+      .set('Authorization', `Bearer ${busDriverToken}`)
+      .send({ ticket_code: ord1.body.order.ticket_code, attendance_status: 'BOARDED' });
+    expect(attRes.status).toBe(200);
+    expect(attRes.body.order.attendance_status).toBe('BOARDED');
+
+    const compRes = await request(app)
+      .post(`/api/shuttle/runs/${run.id}/complete`)
+      .set('Authorization', `Bearer ${busDriverToken}`)
+      .send({});
+    expect(compRes.status).toBe(200);
+    expect(compRes.body.run.trip_status).toBe('COMPLETED');
+
+    const db = getDb();
+    const ord2Row = db.prepare('SELECT attendance_status FROM shuttle_orders WHERE id = ?').get(ord2.body.order.id) as { attendance_status: string };
+    expect(ord2Row.attendance_status).toBe('NO_SHOW');
+
+    // A5: Manifest CSV starts with UTF-8 BOM
+    const csvRes = await request(app)
+      .get(`/api/shuttle/waves/${wave1635.id}/manifest.csv`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(csvRes.status).toBe(200);
+    expect(csvRes.text.startsWith('\uFEFF')).toBe(true);
+    expect(csvRes.text).toContain('B 9988 CAD');
+  });
+
+  it('manages PO Bus Vendors, Rate Cards (Per Trip & Monthly Fixed), Bus PO + Burn-Rate, BAP GPS Proof, 3-Way Match Invoices & Load Factor Analytics', async () => {
+    const targetVendor = vendors.find((v) => /starbus/i.test(v.name)) || vendors[0];
+
+    // C1: Create custom monthly fixed rate card + per-trip rate card
+    const rcRes = await request(app)
+      .post('/api/shuttle/rate-cards')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        vendor_id: targetVendor.id,
+        corridor_code: 'BEKASI_TIMUR',
+        bus_category: 'BIG_BUS',
+        billing_mode: 'PER_TRIP',
+        base_rate_idr: 900_000,
+        ot_surcharge_idr: 200_000,
+        shift2_surcharge_idr: 150_000,
+      });
+    expect(rcRes.status).toBe(201);
+
+    // C2: Issue Bus Purchase Order (Direct issue without multi-stage approval) + Live Burn-Rate + PDF
+    const poRes = await request(app)
+      .post('/api/shuttle/purchase-orders')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        vendor_id: targetVendor.id,
+        period_month: periodMonth,
+        billing_mode: 'HYBRID',
+        ppn_mode: 'PPN_11',
+        working_days: 22,
+        est_ot_trips_per_bus: 4,
+      });
+    expect(poRes.status).toBe(201);
+    expect(poRes.body.purchaseOrder.status).toBe('ISSUED');
+    const poId = poRes.body.purchaseOrder.id;
+
+    const poListRes = await request(app)
+      .get('/api/shuttle/purchase-orders')
+      .query({ period_month: periodMonth })
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(poListRes.status).toBe(200);
+    const foundPo = poListRes.body.purchaseOrders.find((p: any) => Number(p.id) === Number(poId));
+    expect(foundPo.burn_rate).toBeTruthy();
+
+    const poPdf = await request(app)
+      .get(`/api/shuttle/purchase-orders/${poId}/pdf`)
+      .query({ format: 'pdf' })
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(poPdf.status).toBe(200);
+    expect(Buffer.from(poPdf.body).toString('utf8', 0, 5)).toBe('%PDF-');
+
+    // D1: BAP GPS Reconciliation + PDF
+    const bapRes = await request(app)
+      .get('/api/shuttle/bap')
+      .query({ period_month: periodMonth })
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(bapRes.status).toBe(200);
+    expect(bapRes.body.summary.totalRuns).toBeGreaterThanOrEqual(1);
+    expect(bapRes.body.summary.billableRuns).toBeGreaterThanOrEqual(1);
+
+    const bapPdf = await request(app)
+      .get('/api/shuttle/bap/pdf')
+      .query({ period_month: periodMonth, format: 'pdf' })
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(bapPdf.status).toBe(200);
+    expect(Buffer.from(bapPdf.body).toString('utf8', 0, 5)).toBe('%PDF-');
+
+    // D2: Vendor Invoice 3-Way Match — intentionally claim +2 extra trips to verify DISCREPANCY detection & Indonesian Tax
+    const bapForVendor = await request(app)
+      .get('/api/shuttle/bap')
+      .query({ period_month: periodMonth, vendor_id: targetVendor.id })
+      .set('Authorization', `Bearer ${adminToken}`);
+    const verifiedTrips = Number(bapForVendor.body.summary.billableRuns || 0);
+    const verifiedAmt = Number(bapForVendor.body.summary.grossAmountIdr || 0);
+
+    const invRes = await request(app)
+      .post('/api/shuttle/invoices')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        vendor_id: targetVendor.id,
+        po_id: poId,
+        period_month: periodMonth,
+        invoice_number: `INV/${periodMonth}/SB-001`,
+        faktur_pajak_no: '010.001-26.00001234',
+        vendor_claimed_trips: verifiedTrips + 2,
+        vendor_claimed_amount_idr: verifiedAmt + 1_800_000,
+        ppn_mode: 'PPN_11',
+      });
+    expect(invRes.status).toBe(201);
+    expect(invRes.body.invoice.match_status).toBe('DISCREPANCY');
+    expect(invRes.body.invoice.discrepancy_trips).toBe(2);
+    expect(invRes.body.invoice.ppn_rate).toBe(11);
+    expect(invRes.body.invoice.pph23_rate).toBe(2);
+
+    const invId = invRes.body.invoice.id;
+
+    // Mark Paid + Verification PDF + Finance CSV with UTF-8 BOM
+    const paidRes = await request(app)
+      .patch(`/api/shuttle/invoices/${invId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ payment_status: 'PAID', payment_reference: 'BCA-20261218-001' });
+    expect(paidRes.status).toBe(200);
+    expect(paidRes.body.invoice.payment_status).toBe('PAID');
+
+    const invPdf = await request(app)
+      .get(`/api/shuttle/invoices/${invId}/pdf`)
+      .query({ format: 'pdf' })
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(invPdf.status).toBe(200);
+    expect(Buffer.from(invPdf.body).toString('utf8', 0, 5)).toBe('%PDF-');
+
+    const invCsv = await request(app)
+      .get('/api/shuttle/invoices/export.csv')
+      .query({ period_month: periodMonth })
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(invCsv.status).toBe(200);
+    expect(invCsv.text.startsWith('\uFEFF')).toBe(true);
+    expect(invCsv.text).toContain(`INV/${periodMonth}/SB-001`);
+
+    // B4: Load Factor & Downsize Analytics
+    const anRes = await request(app)
+      .get('/api/shuttle/analytics/load-factor')
+      .query({ period_month: periodMonth })
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(anRes.status).toBe(200);
+    expect(typeof anRes.body.summary.overallLoadFactorPct).toBe('number');
+    expect(typeof anRes.body.summary.noShowRatePct).toBe('number');
+    expect(Array.isArray(anRes.body.downsizeRecommendations)).toBe(true);
+  });
+});
+

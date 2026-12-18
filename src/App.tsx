@@ -14781,7 +14781,7 @@ export function App() {
             );
           })()}
           {adminModule === 'EXPENSE_APPROVALS' && renderExpenseApprovalCenter()}
-          {adminModule === 'SHUTTLE_BUS' && <ShuttleAdminPanel onStatusBanner={setStatusBanner} />}
+          {adminModule === 'SHUTTLE_BUS' && <ShuttleAdminPanel user={user} onStatusBanner={setStatusBanner} />}
           {showNotificationPromptBanner && (
             <div
               style={{

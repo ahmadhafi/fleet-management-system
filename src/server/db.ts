@@ -1344,21 +1344,254 @@ function initializeSchema(db: AppDatabase) {
       CREATE INDEX IF NOT EXISTS idx_shuttle_orders_wave_user ON shuttle_orders (wave_id, user_id, status);
       CREATE INDEX IF NOT EXISTS idx_shuttle_runs_wave ON shuttle_schedule_runs (wave_id, status, bus_id);
       CREATE INDEX IF NOT EXISTS idx_shuttle_gps_bus_id ON shuttle_bus_location_reports (shuttle_bus_id, id DESC);
+
+      CREATE TABLE IF NOT EXISTS shuttle_vendors (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        code TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        legal_name TEXT,
+        npwp TEXT,
+        has_npwp INTEGER NOT NULL DEFAULT 1,
+        pic_name TEXT,
+        pic_phone TEXT,
+        email TEXT,
+        bank_name TEXT,
+        bank_account_no TEXT,
+        bank_account_name TEXT,
+        contract_number TEXT,
+        contract_start TEXT,
+        contract_end TEXT,
+        default_billing_mode TEXT NOT NULL DEFAULT 'HYBRID' CHECK (default_billing_mode IN ('PER_TRIP', 'MONTHLY_FIXED', 'HYBRID')),
+        default_ppn_mode TEXT NOT NULL DEFAULT 'PPN_11' CHECK (default_ppn_mode IN ('EXEMPT_PUBLIC_TRANSPORT', 'PPN_11', 'PPN_12')),
+        sla_penalty_per_late_idr INTEGER NOT NULL DEFAULT 50000,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS shuttle_rate_cards (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        vendor_id INTEGER NOT NULL REFERENCES shuttle_vendors(id) ON DELETE CASCADE,
+        corridor_code TEXT,
+        bus_category TEXT NOT NULL DEFAULT 'BIG_BUS' CHECK (bus_category IN ('BIG_BUS', 'MEDIUM_BUS')),
+        billing_mode TEXT NOT NULL DEFAULT 'PER_TRIP' CHECK (billing_mode IN ('PER_TRIP', 'MONTHLY_FIXED')),
+        base_rate_idr INTEGER NOT NULL DEFAULT 0,
+        ot_surcharge_idr INTEGER NOT NULL DEFAULT 0,
+        shift2_surcharge_idr INTEGER NOT NULL DEFAULT 0,
+        extra_trip_rate_idr INTEGER NOT NULL DEFAULT 0,
+        included_monthly_trips INTEGER NOT NULL DEFAULT 44,
+        effective_from TEXT,
+        effective_to TEXT,
+        notes TEXT,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS shuttle_purchase_orders (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        po_number TEXT NOT NULL UNIQUE,
+        vendor_id INTEGER NOT NULL REFERENCES shuttle_vendors(id) ON DELETE RESTRICT,
+        period_month TEXT NOT NULL,
+        billing_mode TEXT NOT NULL DEFAULT 'HYBRID' CHECK (billing_mode IN ('PER_TRIP', 'MONTHLY_FIXED', 'HYBRID')),
+        title TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'ISSUED' CHECK (status IN ('DRAFT', 'ISSUED', 'CLOSED', 'CANCELLED')),
+        total_quota_trips INTEGER NOT NULL DEFAULT 0,
+        total_amount_idr INTEGER NOT NULL DEFAULT 0,
+        ppn_mode TEXT NOT NULL DEFAULT 'PPN_11' CHECK (ppn_mode IN ('EXEMPT_PUBLIC_TRANSPORT', 'PPN_11', 'PPN_12')),
+        ppn_rate REAL NOT NULL DEFAULT 11,
+        pph23_rate REAL NOT NULL DEFAULT 2,
+        notes TEXT,
+        issued_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        issued_at TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS shuttle_po_lines (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        po_id INTEGER NOT NULL REFERENCES shuttle_purchase_orders(id) ON DELETE CASCADE,
+        rate_card_id INTEGER REFERENCES shuttle_rate_cards(id) ON DELETE SET NULL,
+        corridor_code TEXT,
+        bus_category TEXT NOT NULL DEFAULT 'BIG_BUS' CHECK (bus_category IN ('BIG_BUS', 'MEDIUM_BUS')),
+        billing_mode TEXT NOT NULL DEFAULT 'PER_TRIP' CHECK (billing_mode IN ('PER_TRIP', 'MONTHLY_FIXED')),
+        description TEXT NOT NULL,
+        qty_units INTEGER NOT NULL DEFAULT 1,
+        unit_price_idr INTEGER NOT NULL DEFAULT 0,
+        ot_trips_est INTEGER NOT NULL DEFAULT 0,
+        ot_unit_price_idr INTEGER NOT NULL DEFAULT 0,
+        line_total_idr INTEGER NOT NULL DEFAULT 0
+      );
+
+      CREATE TABLE IF NOT EXISTS shuttle_invoices (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        invoice_number TEXT NOT NULL UNIQUE,
+        vendor_id INTEGER NOT NULL REFERENCES shuttle_vendors(id) ON DELETE RESTRICT,
+        po_id INTEGER REFERENCES shuttle_purchase_orders(id) ON DELETE SET NULL,
+        period_month TEXT NOT NULL,
+        period_start TEXT NOT NULL,
+        period_end TEXT NOT NULL,
+        invoice_date TEXT NOT NULL,
+        due_date TEXT NOT NULL,
+        faktur_pajak_no TEXT,
+        attachment_url TEXT,
+        vendor_claimed_trips INTEGER NOT NULL DEFAULT 0,
+        vendor_claimed_amount_idr INTEGER NOT NULL DEFAULT 0,
+        system_verified_trips INTEGER NOT NULL DEFAULT 0,
+        system_expected_amount_idr INTEGER NOT NULL DEFAULT 0,
+        discrepancy_trips INTEGER NOT NULL DEFAULT 0,
+        discrepancy_amount_idr INTEGER NOT NULL DEFAULT 0,
+        sla_late_count INTEGER NOT NULL DEFAULT 0,
+        sla_penalty_idr INTEGER NOT NULL DEFAULT 0,
+        dpp_amount_idr INTEGER NOT NULL DEFAULT 0,
+        ppn_mode TEXT NOT NULL DEFAULT 'PPN_11' CHECK (ppn_mode IN ('EXEMPT_PUBLIC_TRANSPORT', 'PPN_11', 'PPN_12')),
+        ppn_rate REAL NOT NULL DEFAULT 11,
+        ppn_amount_idr INTEGER NOT NULL DEFAULT 0,
+        pph23_rate REAL NOT NULL DEFAULT 2,
+        pph23_amount_idr INTEGER NOT NULL DEFAULT 0,
+        net_payable_idr INTEGER NOT NULL DEFAULT 0,
+        match_status TEXT NOT NULL DEFAULT 'MATCHED' CHECK (match_status IN ('MATCHED', 'DISCREPANCY', 'OVER_PO')),
+        payment_status TEXT NOT NULL DEFAULT 'VERIFIED' CHECK (payment_status IN ('DRAFT', 'VERIFIED', 'PAID', 'DISPUTED')),
+        paid_at TEXT,
+        payment_reference TEXT,
+        notes TEXT,
+        created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS shuttle_invoice_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        invoice_id INTEGER NOT NULL REFERENCES shuttle_invoices(id) ON DELETE CASCADE,
+        run_id INTEGER REFERENCES shuttle_schedule_runs(id) ON DELETE SET NULL,
+        service_date TEXT,
+        departure_time TEXT,
+        bus_code TEXT,
+        route_label TEXT,
+        billing_type TEXT NOT NULL DEFAULT 'REGULAR',
+        gps_points_count INTEGER NOT NULL DEFAULT 0,
+        sla_late_minutes INTEGER NOT NULL DEFAULT 0,
+        unit_amount_idr INTEGER NOT NULL DEFAULT 0,
+        penalty_idr INTEGER NOT NULL DEFAULT 0,
+        net_item_idr INTEGER NOT NULL DEFAULT 0,
+        included INTEGER NOT NULL DEFAULT 1,
+        note TEXT
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_shuttle_po_vendor_period ON shuttle_purchase_orders (vendor_id, period_month);
+      CREATE INDEX IF NOT EXISTS idx_shuttle_inv_vendor_period ON shuttle_invoices (vendor_id, period_month);
+      CREATE INDEX IF NOT EXISTS idx_shuttle_rc_vendor ON shuttle_rate_cards (vendor_id, corridor_code, bus_category);
     `);
   } catch {}
-  try {
-    db.exec("ALTER TABLE shuttle_waves ADD COLUMN shift_code TEXT NOT NULL DEFAULT 'SHIFT_1';");
-  } catch {}
-  try {
-    db.exec('ALTER TABLE shuttle_waves ADD COLUMN is_ot_active INTEGER NOT NULL DEFAULT 0;');
-  } catch {}
+  const shuttleColumnMigrations = [
+    "ALTER TABLE shuttle_waves ADD COLUMN shift_code TEXT NOT NULL DEFAULT 'SHIFT_1';",
+    'ALTER TABLE shuttle_waves ADD COLUMN is_ot_active INTEGER NOT NULL DEFAULT 0;',
+    'ALTER TABLE shuttle_waves ADD COLUMN cutoff_minutes INTEGER NOT NULL DEFAULT 0;',
+    "ALTER TABLE shuttle_waves ADD COLUMN batch_approval_status TEXT NOT NULL DEFAULT 'DRAFT';",
+    'ALTER TABLE shuttle_waves ADD COLUMN batch_submitted_by INTEGER;',
+    'ALTER TABLE shuttle_waves ADD COLUMN batch_submitted_at TEXT;',
+    'ALTER TABLE shuttle_waves ADD COLUMN batch_approved_by INTEGER;',
+    'ALTER TABLE shuttle_waves ADD COLUMN batch_approved_at TEXT;',
+    'ALTER TABLE shuttle_waves ADD COLUMN batch_approval_note TEXT;',
+    'ALTER TABLE shuttle_buses ADD COLUMN vendor_id INTEGER;',
+    'ALTER TABLE shuttle_buses ADD COLUMN stnk_expiry TEXT;',
+    'ALTER TABLE shuttle_buses ADD COLUMN kir_expiry TEXT;',
+    'ALTER TABLE shuttle_buses ADD COLUMN driver_sim_expiry TEXT;',
+    'ALTER TABLE shuttle_buses ADD COLUMN replacement_plate TEXT;',
+    'ALTER TABLE shuttle_buses ADD COLUMN replacement_note TEXT;',
+    'ALTER TABLE shuttle_schedule_runs ADD COLUMN is_extra_bus INTEGER NOT NULL DEFAULT 0;',
+    'ALTER TABLE shuttle_schedule_runs ADD COLUMN replacement_plate TEXT;',
+    'ALTER TABLE shuttle_schedule_runs ADD COLUMN replacement_note TEXT;',
+    "ALTER TABLE shuttle_schedule_runs ADD COLUMN fm_run_status TEXT NOT NULL DEFAULT 'PENDING';",
+    "ALTER TABLE shuttle_schedule_runs ADD COLUMN billing_status TEXT NOT NULL DEFAULT 'UNVERIFIED';",
+    'ALTER TABLE shuttle_schedule_runs ADD COLUMN billing_note TEXT;',
+    'ALTER TABLE shuttle_schedule_runs ADD COLUMN sla_late_minutes INTEGER NOT NULL DEFAULT 0;',
+    'ALTER TABLE shuttle_schedule_runs ADD COLUMN unit_rate_idr INTEGER NOT NULL DEFAULT 0;',
+    'ALTER TABLE shuttle_orders ADD COLUMN ticket_code TEXT;',
+    "ALTER TABLE shuttle_orders ADD COLUMN attendance_status TEXT NOT NULL DEFAULT 'PENDING';",
+    'ALTER TABLE shuttle_orders ADD COLUMN boarded_at TEXT;',
+  ];
+  for (const ddl of shuttleColumnMigrations) {
+    try {
+      db.exec(ddl);
+    } catch {}
+  }
 }
 
 /**
- * Idempotently seeds approved main-road corridors, main-road stops, and the 14 charter buses.
+ * Idempotently seeds approved main-road corridors, main-road stops, charter vendors/rate cards, and the 14 charter buses.
  * Never seeds dummy users, vehicles, driver_profiles, or trips so clean production installs remain strict.
  */
 export function seedShuttleCatalog(db: AppDatabase) {
+  // Seed default Shuttle Bus Vendors (PO Bus)
+  try {
+    const insVendor = db.prepare(`
+      INSERT OR IGNORE INTO shuttle_vendors (
+        code, name, legal_name, npwp, has_npwp, pic_name, pic_phone,
+        bank_name, bank_account_no, bank_account_name,
+        contract_number, contract_start, contract_end,
+        default_billing_mode, default_ppn_mode, sla_penalty_per_late_idr, is_active
+      ) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, 'HYBRID', 'PPN_11', 50000, 1)
+    `);
+    insVendor.run(
+      'PO-LANCAR',
+      'Lancar Trans',
+      'PT Lancar Trans Nusantara',
+      '01.234.567.8-413.000',
+      'PIC Operasional Lancar Trans',
+      '+62-811-1000-3600',
+      'Bank Mandiri',
+      '156-00-0912345-6',
+      'PT Lancar Trans Nusantara',
+      'KTR/SEIN-P/LT/2026',
+      '2026-01-01',
+      '2027-12-31'
+    );
+    insVendor.run(
+      'PO-STARBUS',
+      'Starbus',
+      'PT Starbus Transportasi Utama',
+      '02.345.678.9-413.000',
+      'PIC Operasional Starbus',
+      '+62-811-1000-3100',
+      'Bank BCA',
+      '522-039-8811',
+      'PT Starbus Transportasi Utama',
+      'KTR/SEIN-P/SB/2026',
+      '2026-01-01',
+      '2027-12-31'
+    );
+  } catch {}
+
+  const vendorRows = db.prepare('SELECT id, code, name FROM shuttle_vendors').all() as Array<{ id: number; code: string; name: string }>;
+  const vendorIdByName = new Map<string, number>();
+  for (const v of vendorRows) {
+    vendorIdByName.set(v.name.toLowerCase(), v.id);
+  }
+
+  // Seed baseline rate cards (both PER_TRIP and MONTHLY_FIXED) only if none exist for a vendor
+  try {
+    const insRate = db.prepare(`
+      INSERT INTO shuttle_rate_cards (
+        vendor_id, corridor_code, bus_category, billing_mode,
+        base_rate_idr, ot_surcharge_idr, shift2_surcharge_idr,
+        extra_trip_rate_idr, included_monthly_trips, notes, is_active
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+    `);
+    for (const v of vendorRows) {
+      const rcCount = (db.prepare('SELECT COUNT(*) as c FROM shuttle_rate_cards WHERE vendor_id = ?').get(v.id) as { c: number }).c;
+      if (rcCount > 0) continue;
+      // BIG_BUS Per Trip (all corridors default)
+      insRate.run(v.id, null, 'BIG_BUS', 'PER_TRIP', 850_000, 175_000, 125_000, 850_000, 44, 'Tarif standar Big Bus 45 kursi per ritase');
+      // MEDIUM_BUS Per Trip
+      insRate.run(v.id, null, 'MEDIUM_BUS', 'PER_TRIP', 600_000, 125_000, 90_000, 600_000, 44, 'Tarif standar Medium Bus 29 kursi per ritase');
+      // BIG_BUS Monthly Fixed Charter (44 trips/bulan + cas extra/OT)
+      insRate.run(v.id, null, 'BIG_BUS', 'MONTHLY_FIXED', 32_000_000, 175_000, 125_000, 750_000, 44, 'Paket sewa bulanan tetap Big Bus (44 ritase/bln)');
+      // MEDIUM_BUS Monthly Fixed Charter
+      insRate.run(v.id, null, 'MEDIUM_BUS', 'MONTHLY_FIXED', 22_500_000, 125_000, 90_000, 520_000, 44, 'Paket sewa bulanan tetap Medium Bus (44 ritase/bln)');
+    }
+  } catch {}
+
   const insCorridor = db.prepare(`
     INSERT OR IGNORE INTO shuttle_corridors (code, name, super_region, anchor_waypoints_json, is_active, sort_order)
     VALUES (?, ?, ?, ?, 1, ?)
@@ -1398,14 +1631,16 @@ export function seedShuttleCatalog(db: AppDatabase) {
 
   const insBus = db.prepare(`
     INSERT OR IGNORE INTO shuttle_buses (
-      bus_code, vendor_name, bus_category, seat_capacity, registration_plate,
+      bus_code, vendor_name, vendor_id, bus_category, seat_capacity, registration_plate,
       default_route_label, default_corridor_code, default_sub_route_code, is_active
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
   `);
   for (const b of DEFAULT_SHUTTLE_BUSES) {
+    const vid = vendorIdByName.get(b.vendorName.toLowerCase()) ?? null;
     insBus.run(
       b.busCode,
       b.vendorName,
+      vid,
       b.busCategory,
       b.seatCapacity,
       b.registrationPlate,
@@ -1414,6 +1649,16 @@ export function seedShuttleCatalog(db: AppDatabase) {
       b.defaultSubRouteCode
     );
   }
+
+  // Backfill vendor_id on existing shuttle_buses rows where vendor_id is NULL
+  try {
+    for (const v of vendorRows) {
+      db.prepare('UPDATE shuttle_buses SET vendor_id = ? WHERE vendor_id IS NULL AND LOWER(TRIM(vendor_name)) = LOWER(TRIM(?))').run(
+        v.id,
+        v.name
+      );
+    }
+  } catch {}
 }
 
 export const COMPANY_GROUPS: ReadonlyArray<readonly [string, string]> = [

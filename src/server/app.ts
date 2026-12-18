@@ -12257,12 +12257,16 @@ export function createApp() {
           db.prepare('DELETE FROM fuel_records').run();
           db.prepare('DELETE FROM ev_charging_records').run();
           db.prepare('DELETE FROM maintenance_records').run();
+          db.prepare('DELETE FROM shuttle_invoice_items').run();
+          db.prepare('DELETE FROM shuttle_invoices').run();
+          db.prepare('DELETE FROM shuttle_po_lines').run();
+          db.prepare('DELETE FROM shuttle_purchase_orders').run();
           db.prepare('DELETE FROM shuttle_bus_location_reports').run();
           db.prepare('DELETE FROM shuttle_orders').run();
           db.prepare('DELETE FROM shuttle_schedule_runs').run();
           db.prepare('DELETE FROM shuttle_waves').run();
           db.prepare(
-            "UPDATE shuttle_buses SET is_online = 0, last_lat = NULL, last_lon = NULL, last_accuracy_meters = NULL, last_gps_at = NULL, last_phone_state = NULL, updated_at = datetime('now')"
+            "UPDATE shuttle_buses SET is_online = 0, last_lat = NULL, last_lon = NULL, last_accuracy_meters = NULL, last_gps_at = NULL, last_phone_state = NULL, replacement_plate = NULL, replacement_note = NULL, updated_at = datetime('now')"
           ).run();
           db.prepare('DELETE FROM negotiation_requests').run();
           db.prepare('DELETE FROM password_reset_requests').run();
