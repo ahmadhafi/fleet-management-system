@@ -1493,5 +1493,153 @@ describe('Shuttle Bus Hardening (Paket A/B), Fleet Manager Batch Approval, PO, B
     expect(dlBk.status).toBe(200);
     expect(Buffer.from(dlBk.body).toString('utf8', 0, 15)).toBe('SQLite format 3');
   });
+
+  it('enforces security & RBAC hardening: SSE-only query token, safe health/deep, manifest DRV scoping, session revocation, switch-bus lock, and HWS capacity guard', async () => {
+    // 1. ?token= query auth rejected on non-SSE endpoints
+    const queryTokenRes = await request(app).get(`/api/shuttle/catalog?token=${encodeURIComponent(adminToken)}`);
+    expect(queryTokenRes.status).toBe(401);
+
+    // 2. /api/health/deep does not leak internal memory metrics
+    const healthRes = await request(app).get('/api/health/deep');
+    expect(healthRes.status).toBe(200);
+    expect(healthRes.body.status).toBe('ready');
+    expect(healthRes.body.database).toBe('connected');
+    expect(healthRes.body.memory).toBeUndefined();
+
+    // 3. HWS blocked from mutating bus seat_capacity via PATCH /api/shuttle/buses/:id
+    const catRes = await request(app)
+      .get('/api/shuttle/catalog')
+      .set('Authorization', `Bearer ${adminToken}`);
+    const busA = catRes.body.buses[0];
+    const busB = catRes.body.buses[1];
+    const hwsCapRes = await request(app)
+      .patch(`/api/shuttle/buses/${busA.id}`)
+      .set('Authorization', `Bearer ${hwsToken}`)
+      .send({ seat_capacity: Number(busA.seat_capacity) === 45 ? 30 : 45 });
+    expect(hwsCapRes.status).toBe(403);
+
+    // 4. Create two flexible bus drivers + 2 runs on the same wave to test manifest DRV IDOR & switch-bus hijack protection
+    const drv1Create = await request(app)
+      .post('/api/shuttle/bus-drivers')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        nickname: 'Sec Bus Driver 1',
+        group_username: 'sec_bus_drv_1',
+        password: 'Password123!',
+      });
+    expect(drv1Create.status).toBe(201);
+    const drv1Id = Number(drv1Create.body.busDriver.id);
+
+    const drv2Create = await request(app)
+      .post('/api/shuttle/bus-drivers')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        nickname: 'Sec Bus Driver 2',
+        group_username: 'sec_bus_drv_2',
+        password: 'Password123!',
+      });
+    expect(drv2Create.status).toBe(201);
+    const drv2Id = Number(drv2Create.body.busDriver.id);
+
+    const drv1Login = await request(app).post('/api/auth/login').send({ username: 'sec_bus_drv_1', password: 'Password123!' });
+    const drv2Login = await request(app).post('/api/auth/login').send({ username: 'sec_bus_drv_2', password: 'Password123!' });
+    expect(drv1Login.status).toBe(200);
+    expect(drv2Login.status).toBe(200);
+    const drv1Token = drv1Login.body.token;
+    const drv2Token = drv2Login.body.token;
+
+    const secDate = '2026-12-28';
+    const wavesRes = await request(app)
+      .get('/api/shuttle/waves')
+      .query({ service_date: secDate })
+      .set('Authorization', `Bearer ${adminToken}`);
+    const wave = wavesRes.body.waves.find((w: any) => w.departure_time === '16:35' && w.direction === 'OUTBOUND');
+    const hub = catRes.body.stops.find((s: any) => Number(s.is_hub) === 1);
+    const stop1 = catRes.body.stops.find((s: any) => !s.is_hub);
+    const stop2 = catRes.body.stops.find((s: any) => !s.is_hub && s.id !== stop1.id);
+
+    const o1 = await request(app)
+      .post('/api/shuttle/orders')
+      .set('Authorization', `Bearer ${empToken}`)
+      .send({ wave_id: wave.id, pickup_stop_id: hub.id, dropoff_stop_id: stop1.id, passenger_count: 1 });
+    expect(o1.status).toBe(201);
+
+    const o2 = await request(app)
+      .post('/api/shuttle/orders')
+      .set('Authorization', `Bearer ${empSaraToken}`)
+      .send({ wave_id: wave.id, pickup_stop_id: hub.id, dropoff_stop_id: stop2.id, passenger_count: 1 });
+    expect(o2.status).toBe(201);
+
+    // Assign busA -> drv1 (o1) and busB -> drv2 (o2)
+    const putRuns = await request(app)
+      .put(`/api/shuttle/waves/${wave.id}/runs`)
+      .set('Authorization', `Bearer ${fmToken}`)
+      .send({
+        runs: [
+          {
+            bus_id: busA.id,
+            bus_code: busA.bus_code,
+            route_label: 'SEC ROUTE A',
+            seat_capacity: 45,
+            run_driver_user_id: drv1Id,
+            stop_ids: [stop1.id],
+            order_ids: [o1.body.order.id],
+          },
+          {
+            bus_id: busB.id,
+            bus_code: busB.bus_code,
+            route_label: 'SEC ROUTE B',
+            seat_capacity: 45,
+            run_driver_user_id: drv2Id,
+            stop_ids: [stop2.id],
+            order_ids: [o2.body.order.id],
+          },
+        ],
+      });
+    expect(putRuns.status).toBe(200);
+    const runA = putRuns.body.runs.find((r: any) => Number(r.bus_id) === Number(busA.id));
+
+    await request(app)
+      .post(`/api/shuttle/waves/${wave.id}/fm-review`)
+      .set('Authorization', `Bearer ${fmToken}`)
+      .send({ decision: 'APPROVE', note: 'Sec test approve' });
+    await request(app)
+      .post(`/api/shuttle/waves/${wave.id}/publish`)
+      .set('Authorization', `Bearer ${fmToken}`);
+
+    // DRV1 manifest-pdf must contain only SEC ROUTE A (and NOT SEC ROUTE B)
+    const manifestDrv1 = await request(app)
+      .get(`/api/shuttle/waves/${wave.id}/manifest-pdf`)
+      .set('Authorization', `Bearer ${drv1Token}`);
+    expect(manifestDrv1.status).toBe(200);
+    expect(manifestDrv1.text).toContain('SEC ROUTE A');
+    expect(manifestDrv1.text).not.toContain('SEC ROUTE B');
+
+    // 5. DRV1 starts runA -> DRV2 must get 409 if trying to switch into busA while IN_PROGRESS
+    const startRes = await request(app)
+      .post(`/api/shuttle/runs/${runA.id}/start`)
+      .set('Authorization', `Bearer ${drv1Token}`)
+      .send({ latitude: -6.2875, longitude: 107.1356 });
+    expect(startRes.status).toBe(200);
+
+    const hijackSwitch = await request(app)
+      .post('/api/shuttle/driver/switch-bus')
+      .set('Authorization', `Bearer ${drv2Token}`)
+      .send({ shuttle_bus_id: busA.id });
+    expect(hijackSwitch.status).toBe(409);
+
+    // 6. Resetting DRV2 password immediately revokes DRV2's existing bearer session
+    const resetDrv2 = await request(app)
+      .patch(`/api/shuttle/bus-drivers/${drv2Id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ password: 'NewPassword456!' });
+    expect(resetDrv2.status).toBe(200);
+
+    const staleSessionRes = await request(app)
+      .get('/api/shuttle/driver/my-runs')
+      .set('Authorization', `Bearer ${drv2Token}`);
+    expect(staleSessionRes.status).toBe(401);
+  });
 });
+
 

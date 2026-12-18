@@ -1987,6 +1987,7 @@ export const TRANSLATION_ITEMS: TranslationItem[] = [
   { en: 'Payment / Transfer Ref', id: 'No. Referensi Transfer', ko: '이체 참조번호' },
   { en: 'Mark Paid', id: 'Tandai Lunas', ko: '결제 완료 처리' },
   { en: 'Avg Load Factor', id: 'Rata-rata Okupansi', ko: '평균 탑승률' },
+  { en: 'Waitlisted Pax', id: 'Penumpang Antrean', ko: '대기 승객' },
   { en: 'No-Show Rate', id: 'Rasio Tidak Hadir', ko: '미탑승률' },
   { en: 'On-Time SLA', id: 'Ketepatan Waktu SLA', ko: '정시 도착 SLA' },
   { en: 'Est. Monthly Cost', id: 'Est. Biaya Bulanan', ko: '예상 월 비용' },

@@ -289,8 +289,8 @@ export function createApp() {
     next();
   });
 
-  app.use(express.json({ limit: '50mb' }));
-  app.use(express.urlencoded({ limit: '50mb', extended: true }));
+  app.use(express.json({ limit: '15mb' }));
+  app.use(express.urlencoded({ limit: '15mb', extended: true }));
 
   // Normalize double slashes, trailing slashes, and subfolder prefixes (e.g., //api/..., /index.php/api/..., /fleet/api/...)
   // so reverse proxies, cPanel Phusion Passenger, or trailing-slash client requests never trigger "API endpoint not found"
@@ -440,30 +440,21 @@ export function createApp() {
     ensureSqlEngineLoaded().then(() => next(), (err) => next(err));
   });
 
-  // Deep Readiness Probe (Verifies Database Engine, Connection Pool & Memory)
+  // Deep Readiness Probe (Verifies Database Engine without leaking internal server memory or stack details publicly)
   app.get('/api/health/deep', (_req: Request, res: Response) => {
     try {
       const db = getDb();
       const dbCheck = db.prepare('SELECT 1 as alive').get() as { alive: number } | undefined;
-      const mem = process.memoryUsage();
       res.json({
         status: dbCheck?.alive === 1 ? 'ready' : 'degraded',
-        api_build: '2026-11-28-live-sync-v11',
-        database: 'connected',
+        database: dbCheck?.alive === 1 ? 'connected' : 'degraded',
         sqlite_wal: true,
-        memory: {
-          heapUsedMb: Math.round(mem.heapUsed / 1024 / 1024),
-          heapTotalMb: Math.round(mem.heapTotal / 1024 / 1024),
-          rssMb: Math.round(mem.rss / 1024 / 1024),
-        },
-        uptime_sec: Math.floor(process.uptime()),
         timestamp: new Date().toISOString(),
       });
-    } catch (err: any) {
+    } catch {
       res.status(503).json({
         status: 'unhealthy',
         database: 'error',
-        error: err.message,
         timestamp: new Date().toISOString(),
       });
     }

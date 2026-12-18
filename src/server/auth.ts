@@ -76,7 +76,8 @@ export function extractToken(req: Request): string | null {
       }
     }
   }
-  if (req.query && typeof req.query.token === 'string' && req.query.token.trim()) {
+  const reqPath = String(req.originalUrl || req.path || '');
+  if (reqPath.includes('/api/live/stream') && req.query && typeof req.query.token === 'string' && req.query.token.trim()) {
     return req.query.token.trim();
   }
   return null;

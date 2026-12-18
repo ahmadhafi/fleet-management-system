@@ -945,7 +945,7 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                 </div>
 
                 {checkResult.resolvedDestination && checkResult.resolvedDestination.source !== 'DIRECT_STOP' && (
-                  <div style={{ fontSize: '12px', color: '#334155', background: '#ffffff', padding: '7px 10px', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
+                  <div style={{ fontSize: '12px', color: 'var(--color-text-secondary)', background: 'var(--color-bg-card)', padding: '7px 10px', borderRadius: '8px', border: '1px solid var(--color-border)' }}>
                     <strong>{t('Lokasi Terdeteksi')}:</strong> {checkResult.resolvedDestination.name}
                     {checkResult.resolvedDestination.address ? ` — ${checkResult.resolvedDestination.address}` : ''}
                   </div>
@@ -956,7 +956,7 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                   <div
                     id="shuttle-recommended-bus-card"
                     style={{
-                      background: '#ffffff',
+                      background: 'var(--color-bg-card)',
                       borderRadius: '10px',
                       padding: '11px 12px',
                       border: '2px solid #0072de',
@@ -974,7 +974,7 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                           <span style={{ background: '#0072de', color: '#ffffff', fontWeight: 900, fontSize: '12px', padding: '2px 8px', borderRadius: '6px' }}>
                             {checkResult.recommendedBus.busCode}
                           </span>
-                          <span style={{ fontWeight: 900, fontSize: '14px', color: '#0f172a' }}>
+                          <span style={{ fontWeight: 900, fontSize: '14px', color: 'var(--color-text-primary)' }}>
                             {checkResult.recommendedBus.routeLabel}
                           </span>
                         </div>
@@ -989,13 +989,13 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                       </button>
                     </div>
 
-                    <div style={{ fontSize: '12.5px', color: '#0f172a' }}>
+                    <div style={{ fontSize: '12.5px', color: 'var(--color-text-primary)' }}>
                       <strong>
                         {checkDirection === 'OUTBOUND' ? t('Titik Turun Disarankan') : t('Titik Jemput Disarankan')}:
                       </strong>{' '}
                       {checkResult.recommendedBus.stop.name}
                     </div>
-                    <div style={{ fontSize: '11.5px', color: '#475569' }}>
+                    <div style={{ fontSize: '11.5px', color: 'var(--color-text-secondary)' }}>
                       {checkResult.recommendedBus.stop.road_name} •{' '}
                       {checkResult.recommendedBus.distanceKm > 0
                         ? t(`~${checkResult.recommendedBus.distanceKm} km from your destination`)
@@ -1005,8 +1005,8 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
 
                     {/* Full ordered stop sequence passed by this bus */}
                     {Array.isArray(checkResult.recommendedBus.corridorStops) && checkResult.recommendedBus.corridorStops.length > 0 && (
-                      <div style={{ paddingTop: '6px', borderTop: '1px solid #e2e8f0' }}>
-                        <div style={{ fontSize: '11px', fontWeight: 800, color: '#475569', marginBottom: '4px' }}>
+                      <div style={{ paddingTop: '6px', borderTop: '1px solid var(--color-border)' }}>
+                        <div style={{ fontSize: '11px', fontWeight: 800, color: 'var(--color-text-secondary)', marginBottom: '4px' }}>
                           {t('Titik Jemput / Turun yang Dilalui Jurusan Ini')}:
                         </div>
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', alignItems: 'center' }}>
@@ -1020,15 +1020,15 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                                     fontWeight: isTarget ? 900 : 700,
                                     padding: '2px 7px',
                                     borderRadius: '6px',
-                                    background: isTarget ? '#0072de' : '#f1f5f9',
-                                    color: isTarget ? '#ffffff' : '#0f172a',
-                                    border: `1px solid ${isTarget ? '#005bb5' : '#cbd5e1'}`,
+                                    background: isTarget ? '#0072de' : 'var(--color-bg-subtle)',
+                                    color: isTarget ? '#ffffff' : 'var(--color-text-primary)',
+                                    border: `1px solid ${isTarget ? '#005bb5' : 'var(--color-border)'}`,
                                   }}
                                 >
                                   {st.short_label || st.name}
                                 </span>
                                 {idx < checkResult.recommendedBus.corridorStops.length - 1 && (
-                                  <span style={{ color: '#64748b', fontSize: '11px' }}>-&gt;</span>
+                                  <span style={{ color: 'var(--color-text-secondary)', fontSize: '11px' }}>-&gt;</span>
                                 )}
                               </React.Fragment>
                             );
@@ -1042,17 +1042,17 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                 {/* Active Drafted / Published Runs Serving Recommended Stops */}
                 {checkResult.passesThroughActiveRuns?.length > 0 && (
                   <div>
-                    <div style={{ fontSize: '11.5px', fontWeight: 800, color: '#005bb5', marginBottom: '4px' }}>
+                    <div style={{ fontSize: '11.5px', fontWeight: 800, color: '#0072de', marginBottom: '4px' }}>
                       {t('Jadwal Bus Aktif Hari Ini yang Melewati Titik Ini')}
                     </div>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                       {checkResult.passesThroughActiveRuns.map((run: any) => (
-                        <div key={run.id} style={{ background: '#ffffff', padding: '8px 10px', borderRadius: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', border: '1px solid #bfdbfe' }}>
+                        <div key={run.id} style={{ background: 'var(--color-bg-card)', padding: '8px 10px', borderRadius: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', border: '1px solid rgba(0, 114, 222, 0.35)' }}>
                           <div>
                             <span style={{ background: '#0072de', color: '#fff', fontWeight: 800, fontSize: '11px', padding: '2px 7px', borderRadius: '5px', marginRight: '6px' }}>
                               {run.bus_code}
                             </span>
-                            <span style={{ fontWeight: 700, fontSize: '12.5px' }}>{run.route_label}</span>
+                            <span style={{ fontWeight: 700, fontSize: '12.5px', color: 'var(--color-text-primary)' }}>{run.route_label}</span>
                           </div>
                           <StatusBadge label={t(`${run.passenger_count || 0}/${run.seat_capacity || 45} Pax`)} tone="blue" />
                         </div>
@@ -1064,7 +1064,7 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                 {/* Alternative Nearby Stops & Bus Routes */}
                 {Array.isArray(checkResult.recommendations) && checkResult.recommendations.length > 1 && (
                   <div>
-                    <div style={{ fontSize: '11.5px', fontWeight: 800, color: '#0f172a', marginBottom: '4px' }}>
+                    <div style={{ fontSize: '11.5px', fontWeight: 800, color: 'var(--color-text-primary)', marginBottom: '4px' }}>
                       {t('Alternatif Bus / Titik Jalan Utama Lainnya')}
                     </div>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
@@ -1072,8 +1072,8 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                         <div
                           key={alt.stop.id}
                           style={{
-                            background: '#ffffff',
-                            border: '1px solid #cbd5e1',
+                            background: 'var(--color-bg-card)',
+                            border: '1px solid var(--color-border)',
                             borderRadius: '8px',
                             padding: '8px 10px',
                             display: 'flex',
@@ -1084,10 +1084,10 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                           }}
                         >
                           <div style={{ minWidth: 0 }}>
-                            <div style={{ fontSize: '12px', fontWeight: 800, color: '#0f172a' }}>
+                            <div style={{ fontSize: '12px', fontWeight: 800, color: 'var(--color-text-primary)' }}>
                               <span style={{ color: '#0072de' }}>{alt.busCode}</span> • {alt.routeLabel}
                             </div>
-                            <div style={{ fontSize: '11.5px', color: '#475569' }}>
+                            <div style={{ fontSize: '11.5px', color: 'var(--color-text-secondary)' }}>
                               {alt.stop.name} ({alt.distanceKm > 0 ? `~${alt.distanceKm} km` : t('Direct Stop')})
                             </div>
                           </div>
@@ -1141,9 +1141,9 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                             runCheckDestination(String(st.id), '');
                           }}
                           style={{
-                            border: `1px solid ${isChecked ? '#0072de' : '#cbd5e1'}`,
-                            background: isChecked ? '#0072de' : '#ffffff',
-                            color: isChecked ? '#ffffff' : '#0f172a',
+                            border: `1px solid ${isChecked ? '#0072de' : 'var(--color-border)'}`,
+                            background: isChecked ? '#0072de' : 'var(--color-bg-card)',
+                            color: isChecked ? '#ffffff' : 'var(--color-text-primary)',
                             borderRadius: '8px',
                             padding: '4px 8px',
                             fontSize: '11.5px',
@@ -1227,7 +1227,7 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                       padding: '10px 11px',
                       borderRadius: '10px',
                       border: `2px solid ${isSel ? '#0072de' : 'var(--color-border)'}`,
-                      background: isSel ? '#ebf5ff' : 'var(--color-bg-card)',
+                      background: isSel ? 'rgba(0, 114, 222, 0.1)' : 'var(--color-bg-card)',
                       cursor: 'pointer',
                       display: 'flex',
                       flexDirection: 'column',
@@ -1249,7 +1249,7 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                       )}
                     </div>
                     {w.shift_label && (
-                      <div style={{ fontSize: '11px', fontWeight: 800, color: '#0f172a' }}>
+                      <div style={{ fontSize: '11px', fontWeight: 800, color: 'var(--color-text-primary)' }}>
                         {t(w.shift_label)}
                       </div>
                     )}
@@ -1257,7 +1257,7 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                       {t(w.title)}
                     </div>
                     {(w.ot_status_note || w.rule_note) && (
-                      <div style={{ fontSize: '10.5px', color: isOtCond && !otReady ? '#92400e' : '#475569', lineHeight: 1.3 }}>
+                      <div style={{ fontSize: '10.5px', color: isOtCond && !otReady ? '#d97706' : 'var(--color-text-secondary)', lineHeight: 1.3 }}>
                         {t(w.ot_status_note || w.rule_note)}
                       </div>
                     )}

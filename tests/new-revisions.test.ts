@@ -520,7 +520,7 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
       expect(deep.body.status).toBe('ready');
       expect(deep.body.database).toBe('connected');
       expect(deep.body.sqlite_wal).toBe(true);
-      expect(typeof deep.body.memory.heapUsedMb).toBe('number');
+      expect(deep.body.memory).toBeUndefined();
     });
 
     it('enforces rate limiting headers and protects against traffic surges', async () => {

@@ -736,8 +736,8 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
                       style={{
                         padding: '10px',
                         borderRadius: '10px',
-                        background: '#f8fafc',
-                        border: '1px solid #cbd5e1',
+                        background: 'var(--color-bg-subtle)',
+                        border: '1px solid var(--color-border)',
                         display: 'flex',
                         flexDirection: 'column',
                         gap: '7px',
@@ -918,13 +918,13 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
                                     alignItems: 'center',
                                     gap: '6px',
                                     flexWrap: 'wrap',
-                                    background: '#ffffff',
+                                    background: 'var(--color-bg-card)',
                                     padding: '5px 8px',
                                     borderRadius: '7px',
-                                    border: '1px solid #cbd5e1',
+                                    border: '1px solid var(--color-border)',
                                   }}
                                 >
-                                  <div style={{ fontSize: '12px', fontWeight: 700, color: '#0f172a' }}>
+                                  <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--color-text-primary)' }}>
                                     {p.passenger_name} {p.ticket_code ? <span style={{ color: '#0072de', fontSize: '11px' }}>({p.ticket_code})</span> : null}
                                   </div>
                                   <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>

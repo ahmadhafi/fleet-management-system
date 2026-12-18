@@ -695,7 +695,7 @@ export const ShuttlePoInvoicePanel: React.FC<ShuttlePoInvoicePanelProps> = ({
               <div className="gf-table-wrap">
                 <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
                   <thead>
-                    <tr style={{ background: '#f8fafc', borderBottom: '1px solid var(--color-border)' }}>
+                    <tr style={{ background: 'var(--color-bg-subtle)', borderBottom: '1px solid var(--color-border)' }}>
                       <th style={{ padding: '6px 8px', textAlign: 'left' }}>{t('Date / Wave')}</th>
                       <th style={{ padding: '6px 8px', textAlign: 'left' }}>{t('BUS NO.')}</th>
                       <th style={{ padding: '6px 8px', textAlign: 'left' }}>{t('BUS ROUTE')}</th>
@@ -892,28 +892,34 @@ export const ShuttlePoInvoicePanel: React.FC<ShuttlePoInvoicePanelProps> = ({
         /* B4: Load Factor, No-Show, SLA & Downsize Recommendation Analytics */
         <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
           {analytics?.summary && (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '8px' }}>
-              <div className="gf-card-flat">
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '8px', alignItems: 'stretch' }}>
+              <div className="gf-card-flat" style={{ height: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
                 <div className="type-caption">{t('Avg Load Factor')}</div>
                 <div style={{ fontSize: '20px', fontWeight: 900, color: '#0072de' }}>{analytics.summary.overallLoadFactorPct}%</div>
               </div>
-              <div className="gf-card-flat">
+              <div className="gf-card-flat" style={{ height: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
                 <div className="type-caption">{t('No-Show Rate')}</div>
-                <div style={{ fontSize: '20px', fontWeight: 900, color: analytics.summary.noShowRatePct > 15 ? '#dc2626' : '#0f172a' }}>
+                <div style={{ fontSize: '20px', fontWeight: 900, color: analytics.summary.noShowRatePct > 15 ? '#dc2626' : 'var(--color-text-primary)' }}>
                   {analytics.summary.noShowRatePct}%
                 </div>
               </div>
-              <div className="gf-card-flat">
+              <div className="gf-card-flat" style={{ height: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
                 <div className="type-caption">{t('On-Time SLA')}</div>
-                <div style={{ fontSize: '20px', fontWeight: 900, color: '#005bb5' }}>{analytics.summary.onTimeSlaPct}%</div>
+                <div style={{ fontSize: '20px', fontWeight: 900, color: '#0072de' }}>{analytics.summary.onTimeSlaPct}%</div>
               </div>
-              <div className="gf-card-flat">
+              <div className="gf-card-flat" style={{ height: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+                <div className="type-caption">{t('Waitlisted Pax')}</div>
+                <div style={{ fontSize: '20px', fontWeight: 900, color: (analytics.summary.totalWaitlisted || 0) > 0 ? '#d97706' : 'var(--color-text-primary)' }}>
+                  {analytics.summary.totalWaitlisted || 0}
+                </div>
+              </div>
+              <div className="gf-card-flat" style={{ height: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
                 <div className="type-caption">{t('Est. Monthly Cost')}</div>
-                <div style={{ fontSize: '16px', fontWeight: 900, color: '#0f172a' }}>{formatIdr(analytics.summary.totalEstimatedCostIdr)}</div>
+                <div style={{ fontSize: '16px', fontWeight: 900, color: 'var(--color-text-primary)' }}>{formatIdr(analytics.summary.totalEstimatedCostIdr)}</div>
               </div>
-              <div className="gf-card-flat" style={{ background: '#ebf5ff', border: '1px solid #93c5fd' }}>
+              <div className="gf-card-flat" style={{ height: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', background: 'rgba(0, 114, 222, 0.08)', border: '1px solid rgba(0, 114, 222, 0.35)' }}>
                 <div className="type-caption">{t('Downsize Savings Potential')}</div>
-                <div style={{ fontSize: '16px', fontWeight: 900, color: '#005bb5' }}>{formatIdr(analytics.summary.potentialMonthlySavingsIdr)}/mo</div>
+                <div style={{ fontSize: '16px', fontWeight: 900, color: '#0072de' }}>{formatIdr(analytics.summary.potentialMonthlySavingsIdr)}/mo</div>
               </div>
             </div>
           )}
@@ -1007,8 +1013,8 @@ export const ShuttlePoInvoicePanel: React.FC<ShuttlePoInvoicePanelProps> = ({
                     style={{
                       padding: '8px 10px',
                       borderRadius: '9px',
-                      border: '1px solid #fecaca',
-                      background: '#fff5f5',
+                      border: '1px solid rgba(220, 38, 38, 0.35)',
+                      background: 'rgba(220, 38, 38, 0.06)',
                       display: 'flex',
                       justifyContent: 'space-between',
                       alignItems: 'center',
@@ -1017,8 +1023,8 @@ export const ShuttlePoInvoicePanel: React.FC<ShuttlePoInvoicePanelProps> = ({
                     }}
                   >
                     <div>
-                      <div style={{ fontWeight: 800, fontSize: '13px', color: '#0f172a' }}>
-                        {p.employee_name} <span style={{ fontWeight: 600, color: '#475569' }}>({p.department_name})</span>
+                      <div style={{ fontWeight: 800, fontSize: '13px', color: 'var(--color-text-primary)' }}>
+                        {p.employee_name} <span style={{ fontWeight: 600, color: 'var(--color-text-secondary)' }}>({p.department_name})</span>
                       </div>
                       <div className="type-caption">
                         {t('Booked')}: {p.booked_count} • {t('Boarded')}: {p.boarded_count} • {t('No-Show')}: {p.no_show_count}

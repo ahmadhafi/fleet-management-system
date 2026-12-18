@@ -323,10 +323,18 @@ function isWavePastCutoff(serviceDate: string, departureTime: string, cutoffMinu
   return Date.now() >= depMs - cutoffMinutes * 60_000;
 }
 
-function hydrateRunsForWave(db: AppDatabase, waveId: number): Array<Record<string, any>> {
-  const waveRow = db.prepare('SELECT departure_time, shift_code FROM shuttle_waves WHERE id = ?').get(waveId) as
-    | { departure_time?: string; shift_code?: string }
-    | undefined;
+function hydrateRunsForWaves(db: AppDatabase, waveIds: number[]): Map<number, Array<Record<string, any>>> {
+  const result = new Map<number, Array<Record<string, any>>>();
+  const uniqueIds = Array.from(new Set(waveIds.map(Number).filter((id) => Number.isInteger(id) && id > 0)));
+  for (const id of uniqueIds) result.set(id, []);
+  if (uniqueIds.length === 0) return result;
+
+  const placeholders = uniqueIds.map(() => '?').join(',');
+  const waveRows = db
+    .prepare(`SELECT id, departure_time, shift_code FROM shuttle_waves WHERE id IN (${placeholders})`)
+    .all(...uniqueIds) as Array<{ id: number; departure_time?: string; shift_code?: string }>;
+  const waveById = new Map(waveRows.map((w) => [Number(w.id), w]));
+
   const rateCards = db.prepare('SELECT * FROM shuttle_rate_cards WHERE is_active = 1').all() as ShuttleRateCardLite[];
 
   const rows = db
@@ -345,10 +353,10 @@ function hydrateRunsForWave(db: AppDatabase, waveId: number): Array<Record<strin
        FROM shuttle_schedule_runs r
        LEFT JOIN shuttle_buses sb ON sb.id = r.bus_id
        LEFT JOIN users u ON u.id = COALESCE(r.driver_user_id, sb.driver_user_id)
-       WHERE r.wave_id = ?
-       ORDER BY r.id ASC`
+       WHERE r.wave_id IN (${placeholders})
+       ORDER BY r.wave_id ASC, r.id ASC`
     )
-    .all(waveId) as Array<Record<string, any>>;
+    .all(...uniqueIds) as Array<Record<string, any>>;
 
   const orderCountRows = db
     .prepare(
@@ -357,15 +365,21 @@ function hydrateRunsForWave(db: AppDatabase, waveId: number): Array<Record<strin
               COALESCE(SUM(CASE WHEN attendance_status = 'BOARDED' OR status = 'BOARDED' THEN passenger_count ELSE 0 END), 0) as boarded,
               COALESCE(SUM(CASE WHEN attendance_status = 'NO_SHOW' THEN passenger_count ELSE 0 END), 0) as no_show
        FROM shuttle_orders
-       WHERE wave_id = ? AND status != 'CANCELLED' AND assigned_run_id IS NOT NULL
+       WHERE wave_id IN (${placeholders}) AND status != 'CANCELLED' AND assigned_run_id IS NOT NULL
        GROUP BY assigned_run_id`
     )
-    .all(waveId) as Array<{ assigned_run_id: number; pax: number; boarded: number; no_show: number }>;
+    .all(...uniqueIds) as Array<{ assigned_run_id: number; pax: number; boarded: number; no_show: number }>;
+
   const countByRun = new Map<number, { pax: number; boarded: number; no_show: number }>(
-    orderCountRows.map((x) => [Number(x.assigned_run_id), { pax: Number(x.pax || 0), boarded: Number(x.boarded || 0), no_show: Number(x.no_show || 0) }])
+    orderCountRows.map((x) => [
+      Number(x.assigned_run_id),
+      { pax: Number(x.pax || 0), boarded: Number(x.boarded || 0), no_show: Number(x.no_show || 0) },
+    ])
   );
 
-  return rows.map((r) => {
+  for (const r of rows) {
+    const wId = Number(r.wave_id);
+    const waveRow = waveById.get(wId);
     const counts = countByRun.get(Number(r.id)) || { pax: 0, boarded: 0, no_show: 0 };
     const rateRes = resolveRunRateFromCards({
       vendorId: r.vendor_id ? Number(r.vendor_id) : null,
@@ -376,7 +390,8 @@ function hydrateRunsForWave(db: AppDatabase, waveId: number): Array<Record<strin
       rateCards,
     });
     const estRate = Number(r.unit_rate_idr || 0) > 0 ? Number(r.unit_rate_idr) : rateRes.unitRateIdr;
-    return {
+    const list = result.get(wId) || [];
+    list.push({
       ...r,
       stop_ids: parseJsonArray<number>(r.stop_ids_json, []),
       geometry: parseJsonArray<[number, number]>(r.geometry_json, []),
@@ -387,8 +402,15 @@ function hydrateRunsForWave(db: AppDatabase, waveId: number): Array<Record<strin
       estimated_rate_idr: estRate,
       effective_plate: r.replacement_plate || r.bus_default_replacement_plate || r.registration_plate || null,
       is_flexible_driver_override: Boolean(r.run_driver_user_id && Number(r.run_driver_user_id) !== Number(r.bus_default_driver_user_id || 0)),
-    };
-  });
+    });
+    result.set(wId, list);
+  }
+
+  return result;
+}
+
+function hydrateRunsForWave(db: AppDatabase, waveId: number): Array<Record<string, any>> {
+  return hydrateRunsForWaves(db, [waveId]).get(Number(waveId)) || [];
 }
 
 export function registerShuttleRoutes(app: Express): void {
@@ -687,6 +709,12 @@ export function registerShuttleRoutes(app: Express): void {
     const nextCat = bus_category ? (String(bus_category).toUpperCase() === 'MEDIUM_BUS' ? 'MEDIUM_BUS' : 'BIG_BUS') : existing.bus_category;
     const nextCap = seat_capacity !== undefined ? Math.max(8, Math.min(80, Math.round(Number(seat_capacity)))) : existing.seat_capacity;
 
+    const isFmOrAdmin = req.user!.role === 'ADM' || req.user!.role === 'FM';
+    if (!isFmOrAdmin && (nextCap !== Number(existing.seat_capacity) || nextCat !== existing.bus_category)) {
+      res.status(403).json({ error: 'Only Fleet Manager or Admin can modify bus seat capacity or bus category' });
+      return;
+    }
+
     let nextVendorId = vendor_id !== undefined ? (vendor_id ? Number(vendor_id) : null) : existing.vendor_id ?? null;
     let nextVendorName = vendor_name !== undefined ? String(vendor_name).trim() : existing.vendor_name;
     if (vendor_id !== undefined && nextVendorId) {
@@ -843,6 +871,8 @@ export function registerShuttleRoutes(app: Express): void {
           );
         }
       }
+      const nextIsActive = is_active !== undefined ? (is_active ? 1 : 0) : existing.is_active;
+      const passwordChanged = Boolean(password && String(password).trim().length >= 6);
       db.prepare(
         `UPDATE users
          SET nickname = ?, contact_number = ?, shuttle_bus_id = ?, is_active = ?
@@ -851,11 +881,14 @@ export function registerShuttleRoutes(app: Express): void {
         nickname !== undefined ? String(nickname).trim() : existing.nickname,
         contact_number !== undefined ? String(contact_number).trim() : existing.contact_number,
         nextBusId,
-        is_active !== undefined ? (is_active ? 1 : 0) : existing.is_active,
+        nextIsActive,
         targetUserId
       );
-      if (password && String(password).trim().length >= 6) {
+      if (passwordChanged) {
         db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(String(password).trim()), targetUserId);
+      }
+      if (passwordChanged || nextIsActive === 0) {
+        db.prepare('DELETE FROM sessions WHERE user_id = ?').run(targetUserId);
       }
     });
 
@@ -931,8 +964,9 @@ export function registerShuttleRoutes(app: Express): void {
       const waves = db
         .prepare('SELECT id FROM shuttle_waves WHERE service_date = ? AND direction = ? ORDER BY departure_time ASC')
         .all(serviceDate, direction) as Array<{ id: number }>;
+      const runsByWave = hydrateRunsForWaves(db, waves.map((w) => Number(w.id)));
       for (const w of waves) {
-        activeRuns.push(...(hydrateRunsForWave(db, w.id) as unknown as ShuttleRunView[]));
+        activeRuns.push(...((runsByWave.get(Number(w.id)) || []) as unknown as ShuttleRunView[]));
       }
     }
 
@@ -1066,9 +1100,13 @@ export function registerShuttleRoutes(app: Express): void {
     const { stops } = loadShuttleCatalogRows(db);
     const stopById = new Map<number, ShuttleStopRecord>(stops.map((s) => [s.id, s]));
 
-    const enrichedWaves = waves.map((w) => {
-      const runs = hydrateRunsForWave(db, Number(w.id));
-      const allOrders = db
+    const waveIds = waves.map((w) => Number(w.id));
+    const runsByWave = hydrateRunsForWaves(db, waveIds);
+
+    const ordersByWave = new Map<number, Array<Record<string, any>>>();
+    if (waveIds.length > 0) {
+      const placeholders = waveIds.map(() => '?').join(',');
+      const batchOrders = db
         .prepare(
           `SELECT o.*,
                   u.nickname as user_nickname, u.group_username,
@@ -1082,10 +1120,50 @@ export function registerShuttleRoutes(app: Express): void {
            JOIN shuttle_stops ps ON ps.id = o.pickup_stop_id
            JOIN shuttle_stops ds ON ds.id = o.dropoff_stop_id
            LEFT JOIN shuttle_schedule_runs r ON r.id = o.assigned_run_id
-           WHERE o.wave_id = ? AND o.status != 'CANCELLED'
+           WHERE o.wave_id IN (${placeholders}) AND o.status != 'CANCELLED'
            ORDER BY o.id ASC`
         )
-        .all(Number(w.id)) as Array<Record<string, any>>;
+        .all(...waveIds) as Array<Record<string, any>>;
+      for (const ord of batchOrders) {
+        const wid = Number(ord.wave_id);
+        const list = ordersByWave.get(wid) || [];
+        list.push(ord);
+        ordersByWave.set(wid, list);
+      }
+    }
+
+    const allDateRuns = db
+      .prepare(
+        `SELECT r.wave_id, w2.departure_time, w2.direction, r.bus_id, r.bus_code, r.route_label, r.trip_status
+         FROM shuttle_schedule_runs r
+         JOIN shuttle_waves w2 ON w2.id = r.wave_id
+         WHERE w2.service_date = ? AND r.bus_id IS NOT NULL`
+      )
+      .all(serviceDate) as Array<any>;
+
+    const userIdsToLookup = Array.from(
+      new Set(
+        waves
+          .flatMap((w) => [w.batch_submitted_by, w.batch_approved_by])
+          .map((id) => Number(id))
+          .filter((id) => Number.isFinite(id) && id > 0)
+      )
+    );
+    const userNicknameMap = new Map<number, string>();
+    if (userIdsToLookup.length > 0) {
+      const uPlaceholders = userIdsToLookup.map(() => '?').join(',');
+      const uRows = db
+        .prepare(`SELECT id, nickname FROM users WHERE id IN (${uPlaceholders})`)
+        .all(...userIdsToLookup) as Array<{ id: number; nickname: string }>;
+      for (const uRow of uRows) {
+        userNicknameMap.set(Number(uRow.id), uRow.nickname);
+      }
+    }
+
+    const enrichedWaves = waves.map((w) => {
+      const wid = Number(w.id);
+      const runs = runsByWave.get(wid) || [];
+      const allOrders = ordersByWave.get(wid) || [];
 
       const myOrders = allOrders.filter((o) => Number(o.user_id) === user.id);
       const isMyBusDriver = user.role === 'DRV' && user.shuttle_bus_id;
@@ -1137,27 +1215,16 @@ export function registerShuttleRoutes(app: Express): void {
       const estimatedBatchCostIdr = runs.reduce((acc: number, r: any) => acc + Number(r.estimated_rate_idr || 0), 0);
 
       // Adjacent wave bus conflict check across same service_date
-      const otherRunsOnDate = db
-        .prepare(
-          `SELECT r.wave_id, w2.departure_time, w2.direction, r.bus_id, r.bus_code, r.route_label, r.trip_status
-           FROM shuttle_schedule_runs r
-           JOIN shuttle_waves w2 ON w2.id = r.wave_id
-           WHERE w2.service_date = ? AND r.wave_id != ? AND r.bus_id IS NOT NULL`
-        )
-        .all(String(w.service_date), Number(w.id)) as Array<any>;
+      const otherRunsOnDate = allDateRuns.filter((r) => Number(r.wave_id) !== wid);
       const adjacentConflicts = detectAdjacentWaveBusConflicts({
-        targetWaveId: Number(w.id),
+        targetWaveId: wid,
         targetDepartureTime: String(w.departure_time),
         targetBusIds: runs.map((r: any) => Number(r.bus_id)).filter((id: number) => id > 0),
         otherWaveRuns: otherRunsOnDate,
       });
 
-      const batchSubmitter = w.batch_submitted_by
-        ? (db.prepare('SELECT nickname FROM users WHERE id = ?').get(Number(w.batch_submitted_by)) as { nickname?: string } | undefined)?.nickname || null
-        : null;
-      const batchApprover = w.batch_approved_by
-        ? (db.prepare('SELECT nickname FROM users WHERE id = ?').get(Number(w.batch_approved_by)) as { nickname?: string } | undefined)?.nickname || null
-        : null;
+      const batchSubmitter = w.batch_submitted_by ? userNicknameMap.get(Number(w.batch_submitted_by)) || null : null;
+      const batchApprover = w.batch_approved_by ? userNicknameMap.get(Number(w.batch_approved_by)) || null : null;
 
       return {
         ...w,
@@ -1982,6 +2049,43 @@ export function registerShuttleRoutes(app: Express): void {
     const lockedIdSet = new Set<number>(lockedExisting.map((lr) => Number(lr.id)));
     const unlockedIncoming = incomingRuns.filter((item: any) => !lockedIdSet.has(Number(item.id)));
 
+    const existingRunsById = new Map<number, any>(
+      (db.prepare('SELECT id, bus_id, seat_capacity, driver_user_id FROM shuttle_schedule_runs WHERE wave_id = ?').all(waveId) as Array<any>).map(
+        (r) => [Number(r.id), r]
+      )
+    );
+    const isFmOrAdmin = req.user!.role === 'ADM' || req.user!.role === 'FM';
+    if (!isFmOrAdmin) {
+      for (const item of unlockedIncoming) {
+        const busObj =
+          (item.bus_id ? busMap.get(Number(item.bus_id)) : undefined) ||
+          (item.bus_code ? busByCode.get(String(item.bus_code).trim().toUpperCase()) : undefined);
+        const prevRun = item.id ? existingRunsById.get(Number(item.id)) : undefined;
+        const baselineCap = prevRun ? Number(prevRun.seat_capacity) : Number(busObj?.seat_capacity || 45);
+        const requestedCap = item.seat_capacity !== undefined ? Math.max(8, Math.min(80, Math.round(Number(item.seat_capacity)))) : baselineCap;
+        if (requestedCap !== baselineCap) {
+          res.status(403).json({ error: 'Only Fleet Manager or Admin can modify run seat capacity' });
+          return;
+        }
+        const prevDriverId = prevRun?.driver_user_id ? Number(prevRun.driver_user_id) : null;
+        const hasExplicitDriver = item.run_driver_user_id !== undefined || item.driver_user_id !== undefined;
+        if (hasExplicitDriver) {
+          const requestedDriverId =
+            item.run_driver_user_id !== undefined
+              ? item.run_driver_user_id
+                ? Number(item.run_driver_user_id)
+                : null
+              : item.driver_user_id
+              ? Number(item.driver_user_id)
+              : null;
+          if (requestedDriverId !== prevDriverId) {
+            res.status(403).json({ error: 'Only Fleet Manager or Admin can assign or override flexible bus drivers' });
+            return;
+          }
+        }
+      }
+    }
+
     const prepared = await Promise.all(
       unlockedIncoming.map(async (item: any) => {
         const busObj =
@@ -2252,8 +2356,9 @@ export function registerShuttleRoutes(app: Express): void {
           )
           .all() as Array<any>);
 
+    const runsByWave = hydrateRunsForWaves(db, waves.map((w) => Number(w.id)));
     const batches = waves.map((w) => {
-      const runs = hydrateRunsForWave(db, Number(w.id));
+      const runs = runsByWave.get(Number(w.id)) || [];
       const totalPax = runs.reduce((a, r) => a + Number(r.passenger_count || 0), 0);
       const totalCap = runs.reduce((a, r) => a + Number(r.seat_capacity || 45), 0);
       const estCostIdr = runs.reduce((a, r) => a + Number(r.estimated_rate_idr || 0), 0);
@@ -2709,6 +2814,23 @@ export function registerShuttleRoutes(app: Express): void {
       if (!bus) {
         res.status(404).json({ error: 'Selected shuttle bus not found or inactive' });
         return;
+      }
+      if (user.role === 'DRV') {
+        const activeRun = db
+          .prepare(
+            `SELECT r.id, r.bus_code, COALESCE(r.driver_user_id, sb.driver_user_id) as active_driver_id
+             FROM shuttle_schedule_runs r
+             LEFT JOIN shuttle_buses sb ON sb.id = r.bus_id
+             WHERE r.bus_id = ? AND r.trip_status = 'IN_PROGRESS'
+             LIMIT 1`
+          )
+          .get(nextBusId) as { id: number; bus_code: string; active_driver_id: number | null } | undefined;
+        if (activeRun && activeRun.active_driver_id && Number(activeRun.active_driver_id) !== Number(targetUserId)) {
+          res.status(409).json({
+            error: `Bus ${activeRun.bus_code} is currently operating an active trip under another driver`,
+          });
+          return;
+        }
       }
     }
 
@@ -3452,8 +3574,18 @@ ${REPORT_PAGE_TOOLBAR_SCRIPT}
       return;
     }
 
-    const runs = hydrateRunsForWave(db, waveId).filter((r: any) => !busIdFilter || Number(r.bus_id) === busIdFilter);
-    const orders = db
+    const allHydratedRuns = hydrateRunsForWave(db, waveId).filter((r: any) => !busIdFilter || Number(r.bus_id) === busIdFilter);
+    const runs =
+      req.user!.role === 'DRV'
+        ? allHydratedRuns.filter((r: any) =>
+            canDriverOperateShuttleRun(db, req.user, {
+              bus_id: r.bus_id,
+              driver_user_id: r.run_driver_user_id ?? null,
+            })
+          )
+        : allHydratedRuns;
+    const allowedRunIds = new Set<number>(runs.map((r: any) => Number(r.id)));
+    const allOrders = db
       .prepare(
         `SELECT o.*, u.nickname as passenger_name, u.group_username, d.name as department_name,
                 ps.name as pickup_stop_name, ds.name as dropoff_stop_name
@@ -3466,6 +3598,7 @@ ${REPORT_PAGE_TOOLBAR_SCRIPT}
          ORDER BY o.assigned_run_id ASC, o.id ASC`
       )
       .all(waveId) as Array<any>;
+    const orders = req.user!.role === 'DRV' ? allOrders.filter((o) => allowedRunIds.has(Number(o.assigned_run_id))) : allOrders;
 
     const format = String(req.query.format || 'html').toLowerCase();
     if (format === 'pdf') {

@@ -1132,16 +1132,16 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                       borderRadius: '10px',
                       background:
                         activeWave.batch_approval_status === 'FM_APPROVED'
-                          ? '#ebf5ff'
+                          ? 'rgba(0, 114, 222, 0.08)'
                           : activeWave.batch_approval_status === 'REVISION_REQUESTED'
-                          ? '#fee2e2'
-                          : '#f8fafc',
+                          ? 'rgba(220, 38, 38, 0.08)'
+                          : 'var(--color-bg-subtle)',
                       border: `1.5px solid ${
                         activeWave.batch_approval_status === 'FM_APPROVED'
-                          ? '#93c5fd'
+                          ? 'rgba(0, 114, 222, 0.4)'
                           : activeWave.batch_approval_status === 'REVISION_REQUESTED'
-                          ? '#fca5a5'
-                          : '#cbd5e1'
+                          ? 'rgba(220, 38, 38, 0.45)'
+                          : 'var(--color-border)'
                       }`,
                       display: 'flex',
                       flexDirection: 'column',
@@ -1149,11 +1149,11 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                     }}
                   >
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-                      <div style={{ fontSize: '12.5px', fontWeight: 800, color: '#0f172a', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <div style={{ fontSize: '12.5px', fontWeight: 800, color: 'var(--color-text-primary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
                         <ShieldCheck size={15} color="#0072de" />
                         <span>
                           {t('Fleet Manager Batch Route & Bus Review')}: {editableRuns.length} {t('Buses')} • {t('Est. Cost')}:{' '}
-                          <span style={{ color: '#005bb5' }}>{formatIdr(activeWave.estimated_batch_cost_idr || 0)}</span>
+                          <span style={{ color: '#0072de' }}>{formatIdr(activeWave.estimated_batch_cost_idr || 0)}</span>
                         </span>
                       </div>
                       <div className="type-caption">
@@ -1166,7 +1166,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                     </div>
 
                     {activeWave.batch_approval_note && (
-                      <div style={{ fontSize: '11.5px', fontWeight: 700, color: '#334155' }}>
+                      <div style={{ fontSize: '11.5px', fontWeight: 700, color: 'var(--color-text-secondary)' }}>
                         {t('FM Note')}: {activeWave.batch_approval_note}
                       </div>
                     )}
@@ -1181,9 +1181,9 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                             fontWeight: 700,
                             padding: '4px 8px',
                             borderRadius: '8px',
-                            background: '#ffffff',
-                            border: '1px solid #cbd5e1',
-                            color: '#0f172a',
+                            background: 'var(--color-bg-card)',
+                            border: '1px solid var(--color-border)',
+                            color: 'var(--color-text-primary)',
                           }}
                         >
                           <strong style={{ color: '#0072de' }}>{r.bus_code}</strong>: {r.route_label} ({r.passenger_count || 0}/{r.seat_capacity || 45} {t('Seats')}) • {r.driver_name || t('Unassigned Driver')}
@@ -1538,6 +1538,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                         display: 'flex',
                         flexDirection: 'column',
                         gap: '8px',
+                        height: '100%',
                       }}
                     >
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
@@ -1656,7 +1657,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                       <div
                         style={{
                           display: 'grid',
-                          gridTemplateColumns: Number(run.id) > 0 && isFmOrAdmin && !isLockedRun ? '96px 1fr auto' : '96px 1fr',
+                          gridTemplateColumns: Number(run.id) > 0 && isFmOrAdmin && !isLockedRun ? 'minmax(74px, 96px) minmax(0, 1fr) auto' : 'minmax(74px, 96px) minmax(0, 1fr)',
                           gap: '5px',
                           alignItems: 'center',
                         }}
@@ -1875,7 +1876,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                         )}
                       </div>
 
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', marginTop: 'auto', paddingTop: '4px' }}>
                         <button
                           type="button"
                           className="gf-btn gf-btn-secondary gf-btn-sm pressable"
@@ -2272,7 +2273,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                       </button>
                     </div>
                     {/* FM & Admin Inline Bus Capacity, Category & Default Route Editor */}
-                    <div style={{ display: 'grid', gridTemplateColumns: '112px 74px 1fr', gap: '5px', alignItems: 'center' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(92px, 112px) minmax(60px, 74px) minmax(0, 1fr)', gap: '5px', alignItems: 'center' }}>
                       <select
                         className="gf-select"
                         style={{ height: '28px', padding: '2px 5px', fontSize: '11px', fontWeight: 700 }}
