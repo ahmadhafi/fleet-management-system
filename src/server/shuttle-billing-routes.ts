@@ -1664,6 +1664,44 @@ ${REPORT_PAGE_TOOLBAR_SCRIPT}
     const noShowRatePct = totalPax > 0 ? Math.round((totalNoShow / totalPax) * 100) : 0;
     const onTimeSlaPct = bap.items.length > 0 ? Math.round(((bap.items.length - totalLate) / bap.items.length) * 100) : 100;
 
+    // Repeat No-Show Employee / Department Reliability Report
+    const topNoShowRows = db
+      .prepare(
+        `SELECT o.user_id,
+                u.nickname as employee_name,
+                u.group_username,
+                COALESCE(d.name, 'General') as department_name,
+                COUNT(*) as booked_count,
+                SUM(CASE WHEN o.attendance_status = 'BOARDED' THEN 1 ELSE 0 END) as boarded_count,
+                SUM(CASE WHEN o.attendance_status = 'NO_SHOW' THEN 1 ELSE 0 END) as no_show_count
+         FROM shuttle_orders o
+         JOIN users u ON u.id = o.user_id
+         LEFT JOIN departments d ON d.id = u.department_id
+         WHERE o.service_date >= ? AND o.service_date <= ? AND o.status != 'CANCELLED'
+         GROUP BY o.user_id
+         HAVING no_show_count > 0
+         ORDER BY no_show_count DESC, booked_count DESC
+         LIMIT 20`
+      )
+      .all(periodStart, periodEnd) as Array<any>;
+
+    const topNoShowPassengers = topNoShowRows.map((r) => ({
+      user_id: Number(r.user_id),
+      employee_name: r.employee_name,
+      group_username: r.group_username,
+      department_name: r.department_name,
+      booked_count: Number(r.booked_count || 0),
+      boarded_count: Number(r.boarded_count || 0),
+      no_show_count: Number(r.no_show_count || 0),
+      no_show_rate_pct: Number(r.booked_count) > 0 ? Math.round((Number(r.no_show_count) / Number(r.booked_count)) * 100) : 0,
+    }));
+
+    const totalWaitlisted = (
+      db
+        .prepare("SELECT COUNT(*) as c FROM shuttle_orders WHERE service_date >= ? AND service_date <= ? AND status = 'WAITLISTED'")
+        .get(periodStart, periodEnd) as { c: number }
+    ).c;
+
     res.json({
       periodStart,
       periodEnd,
@@ -1672,6 +1710,7 @@ ${REPORT_PAGE_TOOLBAR_SCRIPT}
         totalPassengers: totalPax,
         totalBoarded,
         totalNoShow,
+        totalWaitlisted,
         overallLoadFactorPct,
         noShowRatePct,
         onTimeSlaPct,
@@ -1680,6 +1719,7 @@ ${REPORT_PAGE_TOOLBAR_SCRIPT}
       },
       routes: routes.sort((a, b) => a.loadFactorPct - b.loadFactorPct),
       downsizeRecommendations,
+      topNoShowPassengers,
     });
   });
 }

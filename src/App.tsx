@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
+import React, { Suspense, lazy, useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import {
   Car,
   ShieldCheck,
@@ -80,9 +80,9 @@ import { computeDriverActiveLeg, fetchBestRoadRoute, haversineMeters, type Drive
 import { SamsungBusLogo } from './components/SamsungBusLogo';
 import { CompanyCarIcon } from './components/CompanyCarIcon';
 import { RouteFields } from './components/RouteFields';
-import { ShuttleBusView } from './components/ShuttleBusView';
-import { ShuttleAdminPanel } from './components/ShuttleAdminPanel';
-import { ShuttleDriverView } from './components/ShuttleDriverView';
+const ShuttleBusView = lazy(() => import('./components/ShuttleBusView').then((m) => ({ default: m.ShuttleBusView })));
+const ShuttleAdminPanel = lazy(() => import('./components/ShuttleAdminPanel').then((m) => ({ default: m.ShuttleAdminPanel })));
+const ShuttleDriverView = lazy(() => import('./components/ShuttleDriverView').then((m) => ({ default: m.ShuttleDriverView })));
 import { getDriverAvatarDataUri, getVehiclePhotoIconUrl } from './components/CarAvatarArt';
 import { triggerSystemNotification } from './utils/notification';
 import { GojekWheelPicker, type DateOption } from './components/GojekWheelPicker';
@@ -679,9 +679,9 @@ export function App() {
   const [pushSubscribed, setPushSubscribed] = useState<boolean>(false);
   const [showInstallGuideModal, setShowInstallGuideModal] = useState<boolean>(false);
   const [latestApkMeta, setLatestApkMeta] = useState<{ versionCode: number; versionName: string; downloadUrl: string }>({
-    versionCode: 9,
-    versionName: '1.6.2',
-    downloadUrl: '/api/app/download-apk?v=1.6.2&c=9',
+    versionCode: 10,
+    versionName: '1.7.0',
+    downloadUrl: '/api/app/download-apk?v=1.7.0&c=10',
   });
   const [activeAlarmRinging, setActiveAlarmRinging] = useState<boolean>(false);
   const lastAppFocusAtRef = useRef<number>(Date.now());
@@ -3538,6 +3538,11 @@ export function App() {
           try {
             const payload = JSON.parse(event.data);
             if (!payload || !payload.type) return;
+
+            if (String(payload.type).startsWith('SHUTTLE_')) {
+              window.dispatchEvent(new CustomEvent('gf:shuttle-event', { detail: payload }));
+              return;
+            }
 
             if (payload.type === 'VEHICLE_UPDATED') {
               void syncTripsAndSchedule(true);
@@ -13191,20 +13196,22 @@ export function App() {
   if (isShuttleBusDriver) {
     return (
       <>
-        <ShuttleDriverView
-          user={user}
-          myCoords={myCoords}
-          locatingUser={locatingUser}
-          gpsOnline={Boolean(gpsNoticeAccepted && gpsReportingActive)}
-          onToggleGpsOnline={(online) => {
-            setGpsNoticeAccepted(online);
-            setGpsReportingActive(online);
-          }}
-          onLocateMe={() => detectAndReportUserLocation(false, undefined, true)}
-          onOpenProfile={handleOpenProfileModal}
-          onSignOut={handleLogout}
-          onActiveTripStateChange={setShuttleDriverInTrip}
-        />
+        <Suspense fallback={<div style={{ padding: '24px', textAlign: 'center', fontWeight: 700 }}>{t('Loading...')}</div>}>
+          <ShuttleDriverView
+            user={user}
+            myCoords={myCoords}
+            locatingUser={locatingUser}
+            gpsOnline={Boolean(gpsNoticeAccepted && gpsReportingActive)}
+            onToggleGpsOnline={(online) => {
+              setGpsNoticeAccepted(online);
+              setGpsReportingActive(online);
+            }}
+            onLocateMe={() => detectAndReportUserLocation(false, undefined, true)}
+            onOpenProfile={handleOpenProfileModal}
+            onSignOut={handleLogout}
+            onActiveTripStateChange={setShuttleDriverInTrip}
+          />
+        </Suspense>
         {renderSharedModals()}
       </>
     );
@@ -14781,7 +14788,11 @@ export function App() {
             );
           })()}
           {adminModule === 'EXPENSE_APPROVALS' && renderExpenseApprovalCenter()}
-          {adminModule === 'SHUTTLE_BUS' && <ShuttleAdminPanel user={user} onStatusBanner={setStatusBanner} />}
+          {adminModule === 'SHUTTLE_BUS' && (
+            <Suspense fallback={<div style={{ padding: '24px', textAlign: 'center', fontWeight: 700 }}>{t('Loading...')}</div>}>
+              <ShuttleAdminPanel user={user} onStatusBanner={setStatusBanner} />
+            </Suspense>
+          )}
           {showNotificationPromptBanner && (
             <div
               style={{
@@ -16256,6 +16267,29 @@ export function App() {
                       style={{ fontWeight: 800, fontSize: '12px', minHeight: '34px', padding: '0 12px', display: 'flex', alignItems: 'center', gap: '6px' }}
                     >
                       <Bell size={14} style={{ color: 'var(--color-samsung-blue)' }} /> {t('Test Notifications')}
+                    </button>
+                    <button
+                      id="admin-download-db-backup-btn"
+                      type="button"
+                      className="gf-btn gf-btn-secondary pressable"
+                      onClick={async () => {
+                        try {
+                          const tok = getStoredToken();
+                          const resp = await fetch('/api/admin/system/backups/download', {
+                            headers: tok ? { Authorization: `Bearer ${tok}` } : {},
+                          });
+                          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+                          const blob = await resp.blob();
+                          const stamp = new Date().toISOString().slice(0, 10);
+                          await saveBlobAsFile(blob, `galaxyfleet-backup-${stamp}.db`, 'application/x-sqlite3');
+                          setStatusBanner({ type: 'success', text: t('SQLite database backup downloaded safely.') });
+                        } catch (err: any) {
+                          setStatusBanner({ type: 'danger', text: err?.message || t('Failed to download SQLite backup.') });
+                        }
+                      }}
+                      style={{ fontWeight: 800, fontSize: '12px', minHeight: '34px', padding: '0 12px', display: 'flex', alignItems: 'center', gap: '6px' }}
+                    >
+                      <FileDown size={14} style={{ color: 'var(--color-samsung-blue)' }} /> {t('Backup Database (.db)')}
                     </button>
                     <button
                       type="button"
@@ -23106,22 +23140,24 @@ export function App() {
 
       if (customerHomeMode === 'SHUTTLE_BUS') {
         return (
-          <ShuttleBusView
-            user={user}
-            isPrivileged={Boolean(isPrivileged)}
-            myCoords={myCoords}
-            locatingUser={locatingUser}
-            onLocateMe={() => detectAndReportUserLocation(false, undefined, true)}
-            onBack={() => setCustomerHomeMode('SUPER_APP')}
-            onOpenAdminShuttle={
-              isPrivileged
-                ? () => {
-                    setAdminModule('SHUTTLE_BUS');
-                    setNavSection('ADMIN');
-                  }
-                : undefined
-            }
-          />
+          <Suspense fallback={<div style={{ padding: '24px', textAlign: 'center', fontWeight: 700 }}>{t('Loading...')}</div>}>
+            <ShuttleBusView
+              user={user}
+              isPrivileged={Boolean(isPrivileged)}
+              myCoords={myCoords}
+              locatingUser={locatingUser}
+              onLocateMe={() => detectAndReportUserLocation(false, undefined, true)}
+              onBack={() => setCustomerHomeMode('SUPER_APP')}
+              onOpenAdminShuttle={
+                isPrivileged
+                  ? () => {
+                      setAdminModule('SHUTTLE_BUS');
+                      setNavSection('ADMIN');
+                    }
+                  : undefined
+              }
+            />
+          </Suspense>
         );
       }
 

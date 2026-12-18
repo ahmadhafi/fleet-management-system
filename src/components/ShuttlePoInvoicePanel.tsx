@@ -985,6 +985,46 @@ export const ShuttlePoInvoicePanel: React.FC<ShuttlePoInvoicePanelProps> = ({
               </div>
             )}
           </div>
+
+          {/* Repeat No-Show Employees & Departments Reliability Insights */}
+          <div className="gf-card-flat" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <h3 className="type-title" style={{ margin: 0, fontSize: '15px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <AlertTriangle size={16} color="#dc2626" />
+              <span>{t('Repeat No-Show Reliability Report')}</span>
+            </h3>
+            {!analytics || (analytics.topNoShowPassengers || []).length === 0 ? (
+              <EmptyState message={t('No passenger no-shows recorded in this period.')} />
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                {analytics.topNoShowPassengers.map((p: any) => (
+                  <div
+                    key={p.user_id}
+                    style={{
+                      padding: '8px 10px',
+                      borderRadius: '9px',
+                      border: '1px solid #fecaca',
+                      background: '#fff5f5',
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: '8px',
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <div>
+                      <div style={{ fontWeight: 800, fontSize: '13px', color: '#0f172a' }}>
+                        {p.employee_name} <span style={{ fontWeight: 600, color: '#475569' }}>({p.department_name})</span>
+                      </div>
+                      <div className="type-caption">
+                        {t('Booked')}: {p.booked_count} • {t('Boarded')}: {p.boarded_count} • {t('No-Show')}: {p.no_show_count}
+                      </div>
+                    </div>
+                    <StatusBadge label={`${p.no_show_count} ${t('No-Show')} (${p.no_show_rate_pct}%)`} tone="red" />
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
     </div>

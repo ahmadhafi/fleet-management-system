@@ -16,6 +16,7 @@ public final class Prefs {
     private static final String KEY_USER_NICKNAME = "user_nickname";
     private static final String KEY_DRIVER_GPS_ACTIVE = "driver_gps_active";
     private static final String KEY_DRIVER_IN_TRIP = "driver_in_trip";
+    private static final String KEY_SHUTTLE_BUS_ID = "shuttle_bus_id";
     private static final String KEY_LAST_SEEN_NOTIF_PREFIX = "last_seen_notif_uid_";
     private static final String KEY_RECENT_ALERT_KEYS = "recent_alert_keys";
     private static final String KEY_PROMPTED_BATTERY_OPT = "prompted_battery_opt";
@@ -109,6 +110,14 @@ public final class Prefs {
         sp(ctx).edit().putBoolean(KEY_DRIVER_IN_TRIP, inTrip).apply();
     }
 
+    public static long getShuttleBusId(Context ctx) {
+        return sp(ctx).getLong(KEY_SHUTTLE_BUS_ID, 0L);
+    }
+
+    public static void setShuttleBusId(Context ctx, long busId) {
+        sp(ctx).edit().putLong(KEY_SHUTTLE_BUS_ID, Math.max(0L, busId)).apply();
+    }
+
     public static long getLastSeenNotifId(Context ctx, long userId) {
         if (userId <= 0) return -1L;
         return sp(ctx).getLong(KEY_LAST_SEEN_NOTIF_PREFIX + userId, -1L);
@@ -192,6 +201,7 @@ public final class Prefs {
                 .remove(KEY_USER_ROLE)
                 .remove(KEY_USER_NICKNAME)
                 .remove(KEY_DRIVER_IN_TRIP)
+                .remove(KEY_SHUTTLE_BUS_ID)
                 .apply();
     }
 }

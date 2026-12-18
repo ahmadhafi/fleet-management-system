@@ -22,6 +22,7 @@ import {
   Send,
   ShieldCheck,
   Trash2,
+  MessageSquare,
   UserPlus,
   Users,
   Wand2,
@@ -33,7 +34,7 @@ import { EmptyState, StatusBadge } from './ui';
 import { openPrintableHtmlDocument } from './ReceiptReportSheet';
 import { saveBlobAsFile } from './ReportPreviewModal';
 import { ShuttlePoInvoicePanel } from './ShuttlePoInvoicePanel';
-import { formatIdr } from '../utils/shuttleBilling';
+import { buildVendorDispatchSummaryText, formatIdr } from '../utils/shuttleBilling';
 import type { ShuttleDirection } from '../utils/shuttleCatalog';
 
 interface ShuttleAdminPanelProps {
@@ -197,10 +198,27 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
     [serviceDate]
   );
 
+  const sseDebounceRef = useRef<number | null>(null);
+
   useEffect(() => {
     loadAdminShuttleData(false);
-    const id = window.setInterval(() => loadAdminShuttleData(true), 12_000);
-    return () => window.clearInterval(id);
+    const id = window.setInterval(() => loadAdminShuttleData(true), 30_000);
+    const onShuttleEvent = () => {
+      if (sseDebounceRef.current !== null) return;
+      sseDebounceRef.current = window.setTimeout(() => {
+        sseDebounceRef.current = null;
+        loadAdminShuttleData(true);
+      }, 600);
+    };
+    window.addEventListener('gf:shuttle-event', onShuttleEvent);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener('gf:shuttle-event', onShuttleEvent);
+      if (sseDebounceRef.current !== null) {
+        window.clearTimeout(sseDebounceRef.current);
+        sseDebounceRef.current = null;
+      }
+    };
   }, [loadAdminShuttleData]);
 
   useEffect(() => {
@@ -1334,6 +1352,74 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                   >
                     <Copy size={14} /> {t('Clone 5 Workdays')}
                   </button>
+                  <button
+                    id="shuttle-copy-wa-vendor-btn"
+                    type="button"
+                    className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                    disabled={editableRuns.length === 0}
+                    onClick={async () => {
+                      const enriched = editableRuns.map((r) => {
+                        const busObj = buses.find((b) => Number(b.id) === Number(r.bus_id));
+                        return {
+                          bus_code: r.bus_code,
+                          vendor_name: r.vendor_name || busObj?.vendor_name || 'Charter Bus',
+                          route_label: r.route_label,
+                          seat_capacity: Number(r.seat_capacity || 45),
+                          passenger_count: Number(r.passenger_count || 0),
+                          driver_name: r.driver_name || busObj?.driver_name || null,
+                          replacement_plate: r.replacement_plate || busObj?.replacement_plate || null,
+                          registration_plate: busObj?.registration_plate || null,
+                        };
+                      });
+                      const text = buildVendorDispatchSummaryText({
+                        serviceDate: activeWave.service_date,
+                        departureTime: activeWave.departure_time,
+                        direction: activeWave.direction,
+                        waveTitle: activeWave.title,
+                        runs: enriched,
+                      });
+                      try {
+                        await navigator.clipboard.writeText(text);
+                        notify('success', t('PO Vendor WhatsApp dispatch summary copied to clipboard!'));
+                      } catch {
+                        notify('info', text.slice(0, 180));
+                      }
+                    }}
+                  >
+                    <Copy size={14} /> {t('Copy Dispatch (WA)')}
+                  </button>
+                  <button
+                    id="shuttle-share-wa-vendor-btn"
+                    type="button"
+                    className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                    disabled={editableRuns.length === 0}
+                    onClick={() => {
+                      const enriched = editableRuns.map((r) => {
+                        const busObj = buses.find((b) => Number(b.id) === Number(r.bus_id));
+                        return {
+                          bus_code: r.bus_code,
+                          vendor_name: r.vendor_name || busObj?.vendor_name || 'Charter Bus',
+                          route_label: r.route_label,
+                          seat_capacity: Number(r.seat_capacity || 45),
+                          passenger_count: Number(r.passenger_count || 0),
+                          driver_name: r.driver_name || busObj?.driver_name || null,
+                          replacement_plate: r.replacement_plate || busObj?.replacement_plate || null,
+                          registration_plate: busObj?.registration_plate || null,
+                        };
+                      });
+                      const text = buildVendorDispatchSummaryText({
+                        serviceDate: activeWave.service_date,
+                        departureTime: activeWave.departure_time,
+                        direction: activeWave.direction,
+                        waveTitle: activeWave.title,
+                        runs: enriched,
+                      });
+                      const waUrl = `https://wa.me/?text=${encodeURIComponent(text)}`;
+                      window.open(waUrl, '_blank', 'noopener,noreferrer');
+                    }}
+                  >
+                    <MessageSquare size={14} /> {t('Share to PO Vendor (WA)')}
+                  </button>
                 </div>
               </>
             )}
@@ -1456,6 +1542,12 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                           {run.fm_run_status && run.fm_run_status !== 'PENDING' && (
                             <StatusBadge label={`FM: ${t(run.fm_run_status)}`} tone={run.fm_run_status === 'APPROVED' ? 'blue' : 'red'} />
                           )}
+                          {['DELAYED', 'BREAKDOWN'].includes(String(run.incident_status || '').toUpperCase()) && (
+                            <StatusBadge
+                              label={`${t(run.incident_status)}${Number(run.delay_minutes || 0) > 0 ? ` +${run.delay_minutes}m` : ''}`}
+                              tone={run.incident_status === 'BREAKDOWN' ? 'red' : 'amber'}
+                            />
+                          )}
                         </div>
                         {Number(run.estimated_rate_idr || 0) > 0 && (
                           <span style={{ fontSize: '11px', fontWeight: 800, color: '#005bb5' }}>
@@ -1463,6 +1555,49 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                           </span>
                         )}
                       </div>
+
+                      {['DELAYED', 'BREAKDOWN'].includes(String(run.incident_status || '').toUpperCase()) && Number(run.id) > 0 && (
+                        <div
+                          style={{
+                            padding: '6px 8px',
+                            borderRadius: '8px',
+                            background: run.incident_status === 'BREAKDOWN' ? '#fee2e2' : '#fef3c7',
+                            color: run.incident_status === 'BREAKDOWN' ? '#991b1b' : '#92400e',
+                            fontSize: '11.5px',
+                            fontWeight: 700,
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: '6px',
+                          }}
+                        >
+                          <span>
+                            <AlertTriangle size={12} style={{ verticalAlign: 'middle', marginRight: '4px' }} />
+                            {run.delay_reason || t('Bus Delay Alert')}
+                          </span>
+                          <button
+                            type="button"
+                            className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                            style={{ minHeight: '24px', padding: '0 7px', fontSize: '10.5px' }}
+                            disabled={busy}
+                            onClick={async () => {
+                              setBusy(true);
+                              try {
+                                await apiRequest(`/api/shuttle/runs/${run.id}/incident`, {
+                                  method: 'POST',
+                                  body: JSON.stringify({ incident_status: 'RESOLVED' }),
+                                });
+                                notify('success', t('Bus incident alert cleared.'));
+                                await loadAdminShuttleData(true);
+                              } finally {
+                                setBusy(false);
+                              }
+                            }}
+                          >
+                            {t('Resolve')}
+                          </button>
+                        </div>
+                      )}
 
                       <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
                         <select

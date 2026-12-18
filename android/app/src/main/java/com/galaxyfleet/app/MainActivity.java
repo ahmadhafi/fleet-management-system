@@ -812,6 +812,11 @@ public class MainActivity extends AppCompatActivity {
         }
 
         @JavascriptInterface
+        public void setShuttleBusId(long busId) {
+            Prefs.setShuttleBusId(MainActivity.this, Math.max(0L, busId));
+        }
+
+        @JavascriptInterface
         public void clearSession() {
             boolean hadToken = !Prefs.getAuthToken(MainActivity.this).isEmpty();
             Prefs.clearSession(MainActivity.this);

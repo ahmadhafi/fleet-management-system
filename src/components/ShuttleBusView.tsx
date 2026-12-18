@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   Bus,
   CheckCircle2,
@@ -18,6 +19,7 @@ import {
 import { apiRequest, getStoredToken } from '../api';
 import { useAppLanguage } from '../utils/i18n';
 import { MapView, type ShuttleBusMapPin, type ShuttleMapOverlay, type ShuttleStopMapPin } from './MapView';
+import { QrCodeSvg } from './QrCodeSvg';
 import { StatusBadge, EmptyState } from './ui';
 import { openPrintableHtmlDocument } from './ReceiptReportSheet';
 import type { ShuttleDirection } from '../utils/shuttleCatalog';
@@ -139,12 +141,29 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
   );
 
   const hasAssignedBooking = useMemo(() => trackedOrders.some((x) => Boolean(x.assigned_run)), [trackedOrders]);
+  const sseDebounceRef = useRef<number | null>(null);
 
   useEffect(() => {
     loadShuttleData(false);
-    const intervalMs = activeTab === 'TICKET_BOARD' || hasAssignedBooking ? 6_000 : 12_000;
-    const id = window.setInterval(() => loadShuttleData(true), intervalMs);
-    return () => window.clearInterval(id);
+    // Use SSE live pushes for instant bus GPS/status updates + slow 30s safety fallback poll
+    const fallbackMs = activeTab === 'TICKET_BOARD' || hasAssignedBooking ? 30_000 : 45_000;
+    const id = window.setInterval(() => loadShuttleData(true), fallbackMs);
+    const onShuttleEvent = () => {
+      if (sseDebounceRef.current !== null) return;
+      sseDebounceRef.current = window.setTimeout(() => {
+        sseDebounceRef.current = null;
+        loadShuttleData(true);
+      }, 500);
+    };
+    window.addEventListener('gf:shuttle-event', onShuttleEvent);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener('gf:shuttle-event', onShuttleEvent);
+      if (sseDebounceRef.current !== null) {
+        window.clearTimeout(sseDebounceRef.current);
+        sseDebounceRef.current = null;
+      }
+    };
   }, [loadShuttleData, activeTab, hasAssignedBooking]);
 
   const activeTrackedOrder = useMemo(
@@ -1460,6 +1479,35 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                 {activeTrackedOrder.assigned_run.driver_name ? ` • ${t('Driver')}: ${activeTrackedOrder.assigned_run.driver_name}` : ''}
               </div>
 
+              {['DELAYED', 'BREAKDOWN'].includes(String(activeTrackedOrder.assigned_run.incident_status || '').toUpperCase()) && (
+                <div
+                  id="shuttle-passenger-incident-banner"
+                  style={{
+                    padding: '8px 10px',
+                    borderRadius: '9px',
+                    background:
+                      activeTrackedOrder.assigned_run.incident_status === 'BREAKDOWN' ? '#dc2626' : '#d97706',
+                    color: '#ffffff',
+                    fontSize: '12px',
+                    fontWeight: 800,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '7px',
+                  }}
+                >
+                  <AlertTriangle size={15} />
+                  <span>
+                    {activeTrackedOrder.assigned_run.incident_status === 'BREAKDOWN'
+                      ? t('Bus Breakdown / Unit Replacement')
+                      : t('Bus Delay Alert')}
+                    {Number(activeTrackedOrder.assigned_run.delay_minutes || 0) > 0
+                      ? ` (+${activeTrackedOrder.assigned_run.delay_minutes} ${t('min')})`
+                      : ''}
+                    {activeTrackedOrder.assigned_run.delay_reason ? ` — ${activeTrackedOrder.assigned_run.delay_reason}` : ''}
+                  </span>
+                </div>
+              )}
+
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(135px, 1fr))', gap: '8px' }}>
                 <div style={{ background: 'rgba(255,255,255,0.1)', borderRadius: '9px', padding: '8px 10px' }}>
                   <div style={{ fontSize: '10.5px', color: '#93c5fd', fontWeight: 700 }}>{t('Your Stop')}</div>
@@ -1579,14 +1627,21 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                           <span style={{ background: '#0072de', color: '#fff', fontWeight: 900, fontSize: '12px', padding: '3px 9px', borderRadius: '6px' }}>
-                            {order.assigned_bus_code || t('Awaiting Draft')}
+                            {order.assigned_bus_code || (order.status === 'WAITLISTED' ? t('WAITLISTED') : t('Awaiting Draft'))}
                           </span>
                           <span style={{ fontWeight: 800, fontSize: '13.5px' }}>
                             {wave.departure_time} WIB • {wave.direction === 'INBOUND' ? t('To Work') : t('Go Home')}
                           </span>
                         </div>
                         <div style={{ display: 'flex', gap: '5px', alignItems: 'center' }}>
-                          <StatusBadge label={t(order.status)} tone={order.status === 'CANCELLED' ? 'red' : 'blue'} />
+                          <StatusBadge
+                            label={
+                              order.status === 'WAITLISTED'
+                                ? `${t('WAITLISTED')}${order.waitlist_position ? ` #${order.waitlist_position}` : ''}`
+                                : t(order.status)
+                            }
+                            tone={order.status === 'CANCELLED' ? 'red' : order.status === 'WAITLISTED' ? 'amber' : 'blue'}
+                          />
                           {attStatus !== 'PENDING' && (
                             <StatusBadge label={t(attStatus)} tone={attStatus === 'BOARDED' ? 'blue' : 'red'} />
                           )}
@@ -1596,21 +1651,27 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                       {order.ticket_code && (
                         <div
                           style={{
-                            display: 'inline-flex',
+                            display: 'flex',
                             alignItems: 'center',
-                            gap: '8px',
-                            padding: '5px 9px',
-                            borderRadius: '8px',
+                            gap: '10px',
+                            padding: '8px 10px',
+                            borderRadius: '10px',
                             background: '#ebf5ff',
                             border: '1px dashed #0072de',
-                            fontSize: '12px',
-                            fontWeight: 900,
-                            color: '#005bb5',
-                            width: 'fit-content',
+                            flexWrap: 'wrap',
                           }}
                         >
-                          <Ticket size={14} />
-                          <span>{t('Boarding Code')}: {order.ticket_code}</span>
+                          <QrCodeSvg value={String(order.ticket_code)} size={74} label={`Shuttle QR ${order.ticket_code}`} />
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                            <div style={{ fontSize: '11px', fontWeight: 700, color: '#475569' }}>{t('QR Boarding Pass')}</div>
+                            <div style={{ fontSize: '13px', fontWeight: 900, color: '#005bb5', display: 'flex', alignItems: 'center', gap: '5px' }}>
+                              <Ticket size={14} />
+                              <span>{order.ticket_code}</span>
+                            </div>
+                            <div style={{ fontSize: '10.5px', color: '#475569' }}>
+                              {t('Show QR code to Bus Driver for 1-second check-in')}
+                            </div>
+                          </div>
                         </div>
                       )}
 

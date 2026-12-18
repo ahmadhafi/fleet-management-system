@@ -5822,18 +5822,18 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
 
         const verRes = await request(testApp).get('/api/app/version');
         expect(verRes.status).toBe(200);
-        expect(verRes.body.versionCode).toBe(9);
-        expect(verRes.body.versionName).toBe('1.6.2');
+        expect(verRes.body.versionCode).toBe(10);
+        expect(verRes.body.versionName).toBe('1.7.0');
         expect(verRes.body.soundVersion).toBeTruthy();
         expect(verRes.body.apkUrl).toBe('/GalaxyFleet.apk');
-        expect(verRes.body.downloadUrl).toBe('/api/app/download-apk?v=1.6.2&c=9');
+        expect(verRes.body.downloadUrl).toBe('/api/app/download-apk?v=1.7.0&c=10');
 
         const versionedApkDl = await request(testApp).get(verRes.body.downloadUrl);
         expect(versionedApkDl.status).toBe(200);
         expect(versionedApkDl.headers['content-type']).toContain('application/vnd.android.package-archive');
-        expect(versionedApkDl.headers['content-disposition']).toContain('GalaxyFleet-v1.6.2.apk');
+        expect(versionedApkDl.headers['content-disposition']).toContain('GalaxyFleet-v1.7.0.apk');
         expect(versionedApkDl.headers['cache-control']).toContain('no-store');
-        expect(versionedApkDl.headers['x-galaxyfleet-version']).toBe('1.6.2');
+        expect(versionedApkDl.headers['x-galaxyfleet-version']).toBe('1.7.0');
 
         const notifyWavRes = await request(testApp).get('/api/app/sound/notify.wav');
         expect(notifyWavRes.status).toBe(200);

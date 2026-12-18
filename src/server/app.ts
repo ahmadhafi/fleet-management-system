@@ -13,7 +13,9 @@ import { liveEvents, type LiveEvent } from './events.ts';
 import { searchIndonesianPois, reverseGeocodeIndonesianPoi } from './indonesian-pois.ts';
 import { buildSimplePdf, REPORT_PAGE_TOOLBAR_SCRIPT, type PdfLine } from './simple-pdf.ts';
 import { registerShuttleRoutes } from './shuttle-routes.ts';
+import { registerBackupRoutes } from './backup.ts';
 import { evaluateGanjilGenap, normalizeGanjilGenapMode } from '../utils/ganjilGenap.ts';
+import { evaluateBusStopGeofence } from '../utils/shuttleGeofence.ts';
 
 function computeDriverTodayDutyHours(
   db: AppDatabase,
@@ -10445,9 +10447,104 @@ export function createApp() {
         );
       }
 
+      let autoReachedStopIds: number[] = [];
+      let notifiedApproachingPassengers = 0;
+
+      if (permState === 'GRANTED' && latVal !== null && lonVal !== null && activeRun?.id) {
+        try {
+          const runRow = db
+            .prepare(
+              `SELECT id, bus_code, direction, trip_status, stop_ids_json, reached_stop_ids_json, current_stop_index
+               FROM shuttle_schedule_runs
+               WHERE id = ? AND trip_status = 'IN_PROGRESS'`
+            )
+            .get(Number(activeRun.id)) as any;
+
+          if (runRow) {
+            const stopIds: number[] = JSON.parse(runRow.stop_ids_json || '[]');
+            const alreadyReached: number[] = JSON.parse(runRow.reached_stop_ids_json || '[]');
+            if (stopIds.length > 0) {
+              const allStops = db
+                .prepare(`SELECT id, name, latitude, longitude, is_hub FROM shuttle_stops WHERE id IN (${stopIds.map(() => '?').join(',')})`)
+                .all(...stopIds) as Array<{ id: number; name: string; latitude: number; longitude: number; is_hub: number }>;
+              const stopMap = new Map(allStops.map((s) => [Number(s.id), s]));
+              const orderedStops = stopIds.map((sid) => stopMap.get(Number(sid))).filter(Boolean) as Array<{
+                id: number;
+                name: string;
+                latitude: number;
+                longitude: number;
+                is_hub: number;
+              }>;
+
+              const paxRows = db
+                .prepare(
+                  `SELECT id as order_id, user_id, pickup_stop_id, dropoff_stop_id, arriving_notified_at
+                   FROM shuttle_orders
+                   WHERE assigned_run_id = ? AND status != 'CANCELLED'`
+                )
+                .all(Number(runRow.id)) as Array<any>;
+
+              const evalRes = evaluateBusStopGeofence({
+                busLat: latVal,
+                busLon: lonVal,
+                orderedStops,
+                alreadyReachedStopIds: alreadyReached,
+                currentStopIndex: Number(runRow.current_stop_index || 0),
+                passengers: paxRows.map((p) => ({
+                  order_id: Number(p.order_id),
+                  user_id: Number(p.user_id),
+                  target_stop_id: runRow.direction === 'INBOUND' ? Number(p.pickup_stop_id) : Number(p.dropoff_stop_id),
+                  arriving_notified_at: p.arriving_notified_at || null,
+                })),
+              });
+
+              if (evalRes.newlyReachedStopIds.length > 0) {
+                autoReachedStopIds = evalRes.newlyReachedStopIds;
+                db.prepare(
+                  `UPDATE shuttle_schedule_runs
+                   SET reached_stop_ids_json = ?, current_stop_index = ?, updated_at = datetime('now')
+                   WHERE id = ?`
+                ).run(JSON.stringify(evalRes.updatedReachedStopIds), evalRes.nextStopIndex, Number(runRow.id));
+                for (const sid of evalRes.newlyReachedStopIds) {
+                  liveEvents.emit('update', { type: 'SHUTTLE_STOP_REACHED', runId: Number(runRow.id), stopId: sid, autoGeofence: true });
+                }
+              }
+
+              if (evalRes.passengersToNotify.length > 0) {
+                const nowIso = new Date().toISOString();
+                for (const item of evalRes.passengersToNotify) {
+                  db.prepare("UPDATE shuttle_orders SET arriving_notified_at = ?, updated_at = datetime('now') WHERE id = ?").run(
+                    nowIso,
+                    item.order_id
+                  );
+                  sendUserNotification(db, {
+                    userId: item.user_id,
+                    triggerType: 'SHUTTLE_BUS_ARRIVING',
+                    title: `Bus ${runRow.bus_code} Mendekati ${item.stop_name} (~${item.eta_minutes} mnt)`,
+                    body: `Shuttle Bus ${runRow.bus_code} berjarak ${item.distance_km} km (~${item.eta_minutes} menit) dari titik ${item.stop_name}. Mohon bersiap di titik jalan utama.`,
+                    relatedEntityType: 'SHUTTLE_RUN',
+                    relatedEntityId: Number(runRow.id),
+                  });
+                  notifiedApproachingPassengers++;
+                }
+              }
+            }
+          }
+        } catch {
+          // Geofence evaluation must never block GPS ingestion
+        }
+      }
+
       liveEvents.emit('update', { type: 'SHUTTLE_GPS_UPDATED', busId: resolvedBusId });
       const report = db.prepare('SELECT * FROM shuttle_bus_location_reports WHERE id = ?').get(Number(busGpsRes.lastInsertRowid));
-      res.status(201).json({ report, shuttle_bus_id: resolvedBusId });
+      res.status(201).json({
+        report,
+        shuttle_bus_id: resolvedBusId,
+        geofence: {
+          autoReachedStopIds,
+          notifiedApproachingPassengers,
+        },
+      });
       return;
     }
 
@@ -14746,8 +14843,8 @@ ${REPORT_PAGE_TOOLBAR_SCRIPT}
   });
 
   const appRoot = resolveAppRoot();
-  const LATEST_APK_VERSION_CODE = 9;
-  const LATEST_APK_VERSION_NAME = '1.6.2';
+  const LATEST_APK_VERSION_CODE = 10;
+  const LATEST_APK_VERSION_NAME = '1.7.0';
   const resolveApkPath = (): string | null => {
     const candidates = [
       path.join(appRoot, 'dist', 'GalaxyFleet.apk'),
@@ -14815,7 +14912,8 @@ ${REPORT_PAGE_TOOLBAR_SCRIPT}
       soundVersion,
       notifySoundUrl: '/api/app/sound/notify.wav',
       urgentSoundUrl: '/api/app/sound/urgent.wav',
-      releaseNotes: 'Perbaikan v1.6.2: tombol Print / Save PDF dan Close di semua halaman laporan kini selalu bisa ditekan (termasuk di aplikasi Android melalui dialog Cetak / Simpan sebagai PDF bawaan Android), tersedia tombol Download PDF, dan laporan tetap bisa dibuat walaupun datanya masih kosong.',
+      releaseNotes:
+        'Rilis v1.7.0: Dukungan penuh Shuttle Bus Driver Fleksibel (GPS layar mati mengikuti armada aktif), QR Code Boarding & scanner kamera, geofencing otomatis + notifikasi bus mendekat, broadcast keterlambatan/mogok bus, auto-waitlist, backup database SQLite 1-klik, dan pemuatan aplikasi lebih cepat.',
     });
   });
 
@@ -14868,6 +14966,7 @@ ${REPORT_PAGE_TOOLBAR_SCRIPT}
   });
 
   registerShuttleRoutes(app);
+  registerBackupRoutes(app);
 
   // Catch-all for unknown /api routes (AUTH-01: unauthenticated requests get 401)
   app.use('/api', requireAuth, (_req: Request, res: Response) => {

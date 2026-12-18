@@ -88,6 +88,11 @@ export function runInTransaction<T>(db: AppDatabase, fn: () => T): T {
 }
 
 let dbInstance: AppDatabase | null = null;
+let currentDbPath: string = '';
+
+export function getDbFilePath(): string {
+  return currentDbPath || process.env.DB_PATH || path.join(resolveAppRoot(), 'data', 'fleet-management-v2.db');
+}
 
 export function getDb(customPath?: string): AppDatabase {
   if (dbInstance && !customPath) return dbInstance;
@@ -96,6 +101,7 @@ export function getDb(customPath?: string): AppDatabase {
     customPath ||
     process.env.DB_PATH ||
     path.join(resolveAppRoot(), 'data', 'fleet-management-v2.db');
+  currentDbPath = resolvedPath;
 
   if (resolvedPath !== ':memory:') {
     const dir = path.dirname(resolvedPath);
@@ -1321,7 +1327,7 @@ function initializeSchema(db: AppDatabase) {
         pickup_stop_id INTEGER NOT NULL REFERENCES shuttle_stops(id),
         dropoff_stop_id INTEGER NOT NULL REFERENCES shuttle_stops(id),
         notes TEXT,
-        status TEXT NOT NULL DEFAULT 'ORDERED' CHECK (status IN ('ORDERED', 'ASSIGNED', 'BOARDED', 'CANCELLED')),
+        status TEXT NOT NULL DEFAULT 'ORDERED' CHECK (status IN ('ORDERED', 'ASSIGNED', 'WAITLISTED', 'BOARDED', 'CANCELLED')),
         assigned_run_id INTEGER REFERENCES shuttle_schedule_runs(id) ON DELETE SET NULL,
         created_at TEXT NOT NULL DEFAULT (datetime('now')),
         updated_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -1508,15 +1514,70 @@ function initializeSchema(db: AppDatabase) {
     'ALTER TABLE shuttle_schedule_runs ADD COLUMN sla_late_minutes INTEGER NOT NULL DEFAULT 0;',
     'ALTER TABLE shuttle_schedule_runs ADD COLUMN unit_rate_idr INTEGER NOT NULL DEFAULT 0;',
     'ALTER TABLE shuttle_schedule_runs ADD COLUMN driver_user_id INTEGER;',
+    "ALTER TABLE shuttle_schedule_runs ADD COLUMN incident_status TEXT NOT NULL DEFAULT 'NORMAL';",
+    'ALTER TABLE shuttle_schedule_runs ADD COLUMN delay_minutes INTEGER NOT NULL DEFAULT 0;',
+    'ALTER TABLE shuttle_schedule_runs ADD COLUMN delay_reason TEXT;',
+    'ALTER TABLE shuttle_schedule_runs ADD COLUMN incident_reported_at TEXT;',
     'ALTER TABLE shuttle_orders ADD COLUMN ticket_code TEXT;',
     "ALTER TABLE shuttle_orders ADD COLUMN attendance_status TEXT NOT NULL DEFAULT 'PENDING';",
     'ALTER TABLE shuttle_orders ADD COLUMN boarded_at TEXT;',
+    'ALTER TABLE shuttle_orders ADD COLUMN arriving_notified_at TEXT;',
+    'ALTER TABLE shuttle_orders ADD COLUMN waitlist_position INTEGER;',
   ];
   for (const ddl of shuttleColumnMigrations) {
     try {
       db.exec(ddl);
     } catch {}
   }
+
+  // Idempotently upgrade existing production shuttle_orders tables whose CHECK constraint predates 'WAITLISTED'
+  try {
+    const tbl = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'shuttle_orders'").get() as { sql?: string } | undefined;
+    if (tbl?.sql && !tbl.sql.includes('WAITLISTED')) {
+      db.exec('PRAGMA foreign_keys = OFF;');
+      try {
+        db.exec(`
+          CREATE TABLE shuttle_orders_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            wave_id INTEGER NOT NULL REFERENCES shuttle_waves(id) ON DELETE CASCADE,
+            service_date TEXT NOT NULL,
+            departure_time TEXT NOT NULL,
+            direction TEXT NOT NULL DEFAULT 'OUTBOUND' CHECK (direction IN ('INBOUND', 'OUTBOUND')),
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            passenger_count INTEGER NOT NULL DEFAULT 1,
+            pickup_stop_id INTEGER NOT NULL REFERENCES shuttle_stops(id),
+            dropoff_stop_id INTEGER NOT NULL REFERENCES shuttle_stops(id),
+            notes TEXT,
+            status TEXT NOT NULL DEFAULT 'ORDERED' CHECK (status IN ('ORDERED', 'ASSIGNED', 'WAITLISTED', 'BOARDED', 'CANCELLED')),
+            assigned_run_id INTEGER REFERENCES shuttle_schedule_runs(id) ON DELETE SET NULL,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            ticket_code TEXT,
+            attendance_status TEXT NOT NULL DEFAULT 'PENDING',
+            boarded_at TEXT,
+            arriving_notified_at TEXT,
+            waitlist_position INTEGER
+          );
+          INSERT INTO shuttle_orders_new (
+            id, wave_id, service_date, departure_time, direction, user_id, passenger_count,
+            pickup_stop_id, dropoff_stop_id, notes, status, assigned_run_id, created_at, updated_at,
+            ticket_code, attendance_status, boarded_at, arriving_notified_at, waitlist_position
+          )
+          SELECT
+            id, wave_id, service_date, departure_time, direction, user_id, passenger_count,
+            pickup_stop_id, dropoff_stop_id, notes, status, assigned_run_id, created_at, updated_at,
+            ticket_code, attendance_status, boarded_at, arriving_notified_at, waitlist_position
+          FROM shuttle_orders;
+          DROP TABLE shuttle_orders;
+          ALTER TABLE shuttle_orders_new RENAME TO shuttle_orders;
+          CREATE INDEX IF NOT EXISTS idx_shuttle_orders_wave ON shuttle_orders(wave_id, status);
+          CREATE INDEX IF NOT EXISTS idx_shuttle_orders_user ON shuttle_orders(user_id, service_date);
+        `);
+      } finally {
+        db.exec('PRAGMA foreign_keys = ON;');
+      }
+    }
+  } catch {}
 }
 
 /**

@@ -1276,5 +1276,222 @@ describe('Shuttle Bus Hardening (Paket A/B), Fleet Manager Batch Approval, PO, B
     expect(switchPoolRes.status).toBe(200);
     expect(switchPoolRes.body.shuttle_bus_id).toBeNull();
   });
+
+  it('supports QR boarding code encoding, GPS geofence auto-arrival & approaching alerts, delay/breakdown broadcast, auto-waitlist promotion, WhatsApp vendor dispatch, repeat no-show analytics & SQLite hot backup', async () => {
+    const { generateQrMatrix } = await import('../src/utils/qrCode.ts');
+    const { buildVendorDispatchSummaryText } = await import('../src/utils/shuttleBilling.ts');
+
+    // 1. QR Code Matrix (ISO Version 1 = 21x21 with top-left finder pattern)
+    const qr = generateQrMatrix('GF-SHT-000042');
+    expect(qr.length).toBe(21);
+    expect(qr[0].length).toBe(21);
+    expect(qr[0][0]).toBe(true);
+    expect(qr[0][6]).toBe(true);
+    expect(qr[3][3]).toBe(true);
+
+    // 2. WhatsApp PO Vendor Dispatch Summary Formatting
+    const waText = buildVendorDispatchSummaryText({
+      serviceDate: '2026-12-30',
+      departureTime: '16:35',
+      direction: 'OUTBOUND',
+      waveTitle: 'Shift 1 Pulang Normal (16:35 WIB)',
+      runs: [
+        {
+          bus_code: '36 XO',
+          vendor_name: 'PO Sinar Jaya Charter',
+          route_label: 'CIKARANG - TAMBUN',
+          seat_capacity: 45,
+          passenger_count: 38,
+          driver_name: 'Pak Budi Fleksibel',
+          registration_plate: 'B 7036 XAA',
+        },
+      ],
+    });
+    expect(waText).toContain('JADWAL SHUTTLE BUS SEIN-P');
+    expect(waText).toContain('PO Sinar Jaya Charter');
+    expect(waText).toContain('36 XO');
+    expect(waText).toContain('Pak Budi Fleksibel');
+
+    // 3. Setup a wave on 2026-12-30 with 1 bus run for geofencing, delay broadcast & auto-waitlist tests
+    const testDate = '2026-12-30';
+    const catRes = await request(app).get('/api/shuttle/catalog').set('Authorization', `Bearer ${fmToken}`);
+    const bus = catRes.body.buses[2];
+    const hubStop = catRes.body.stops.find((s: any) => Number(s.is_hub) === 1);
+    const stopTarget = catRes.body.stops.find((s: any) => Number(s.is_hub) !== 1);
+
+    const wavesRes = await request(app)
+      .get('/api/shuttle/waves')
+      .query({ service_date: testDate })
+      .set('Authorization', `Bearer ${empToken}`);
+    const wave = wavesRes.body.waves.find((w: any) => w.departure_time === '16:35' && w.direction === 'OUTBOUND');
+    expect(wave).toBeTruthy();
+
+    // Employee 1 books seat
+    const ord1 = await request(app)
+      .post('/api/shuttle/orders')
+      .set('Authorization', `Bearer ${empToken}`)
+      .send({
+        wave_id: wave.id,
+        service_date: testDate,
+        departure_time: '16:35',
+        direction: 'OUTBOUND',
+        pickup_stop_id: hubStop.id,
+        dropoff_stop_id: stopTarget.id,
+      });
+    expect(ord1.status).toBe(201);
+    const ord1Id = Number(ord1.body.order.id);
+
+    // Create a run with flexible driver and publish
+    const flexLogin = await request(app)
+      .post('/api/auth/login')
+      .send({ group_username: 'bus_flex_budi', password: 'password123' });
+    const flexDriverToken = flexLogin.body.token;
+    const flexDriverId = Number(flexLogin.body.user.id);
+
+    const putRuns = await request(app)
+      .put(`/api/shuttle/waves/${wave.id}/runs`)
+      .set('Authorization', `Bearer ${fmToken}`)
+      .send({
+        runs: [
+          {
+            bus_id: bus.id,
+            bus_code: bus.bus_code,
+            route_label: 'GEOFENCE TEST ROUTE',
+            corridor_code: stopTarget.corridor_code,
+            seat_capacity: 8,
+            driver_user_id: flexDriverId,
+            stop_ids: [stopTarget.id],
+            order_ids: [ord1Id],
+          },
+        ],
+      });
+    expect(putRuns.status).toBe(200);
+    const runId = Number(putRuns.body.runs[0].id);
+
+    // 4. Auto-Waitlist & Auto-Promotion on cancellation
+    // Simulate full bus (capacity=1 with 1 seat already taken by emp1)
+    getDb().prepare('UPDATE shuttle_schedule_runs SET seat_capacity = 1 WHERE id = ?').run(runId);
+
+    const ord2 = await request(app)
+      .post('/api/shuttle/orders')
+      .set('Authorization', `Bearer ${empSaraToken}`)
+      .send({
+        wave_id: wave.id,
+        service_date: testDate,
+        departure_time: '16:35',
+        direction: 'OUTBOUND',
+        pickup_stop_id: hubStop.id,
+        dropoff_stop_id: stopTarget.id,
+      });
+    expect(ord2.status).toBe(201);
+    expect(ord2.body.waitlisted).toBe(true);
+    expect(ord2.body.order.status).toBe('WAITLISTED');
+    expect(ord2.body.order.waitlist_position).toBe(1);
+    const ord2Id = Number(ord2.body.order.id);
+
+    // Employee 1 cancels -> Employee 2 (Sara) is automatically promoted to ASSIGNED!
+    const cancelOrd1 = await request(app)
+      .delete(`/api/shuttle/orders/${ord1Id}`)
+      .set('Authorization', `Bearer ${empToken}`);
+    expect(cancelOrd1.status).toBe(200);
+    expect(Number(cancelOrd1.body.promoted_order_id)).toBe(ord2Id);
+
+    const promotedRow = getDb().prepare('SELECT status, assigned_run_id, waitlist_position FROM shuttle_orders WHERE id = ?').get(ord2Id) as any;
+    expect(promotedRow.status).toBe('ASSIGNED');
+    expect(Number(promotedRow.assigned_run_id)).toBe(runId);
+    expect(promotedRow.waitlist_position).toBeNull();
+
+    // Publish & start run for GPS geofencing & incident broadcast test
+    const pubRes = await request(app)
+      .post(`/api/shuttle/waves/${wave.id}/publish`)
+      .set('Authorization', `Bearer ${fmToken}`);
+    expect(pubRes.status).toBe(200);
+
+    const startRes = await request(app)
+      .post(`/api/shuttle/runs/${runId}/start`)
+      .set('Authorization', `Bearer ${flexDriverToken}`)
+      .send({ latitude: Number(hubStop.latitude), longitude: Number(hubStop.longitude) });
+    expect(startRes.status).toBe(200);
+
+    // 5. GPS Geofencing: bus approaches within ~1.0 km of stopTarget -> auto-notifies Sara ONCE
+    const approachingLat = Number(stopTarget.latitude) + 0.008; // ~0.89 km north
+    const approachingLon = Number(stopTarget.longitude);
+    const gpsApproach = await request(app)
+      .post('/api/driver/location')
+      .set('Authorization', `Bearer ${flexDriverToken}`)
+      .send({ latitude: approachingLat, longitude: approachingLon, accuracy: 10 });
+    expect(gpsApproach.status).toBe(201);
+    expect(gpsApproach.body.geofence.notifiedApproachingPassengers).toBe(1);
+
+    // Second ping still approaching must NOT double-notify
+    const gpsApproach2 = await request(app)
+      .post('/api/driver/location')
+      .set('Authorization', `Bearer ${flexDriverToken}`)
+      .send({ latitude: approachingLat - 0.001, longitude: approachingLon, accuracy: 10 });
+    expect(gpsApproach2.status).toBe(201);
+    expect(gpsApproach2.body.geofence.notifiedApproachingPassengers).toBe(0);
+
+    // Bus enters <= 250 m of stopTarget -> auto-marks stop as REACHED!
+    const gpsArrive = await request(app)
+      .post('/api/driver/location')
+      .set('Authorization', `Bearer ${flexDriverToken}`)
+      .send({ latitude: Number(stopTarget.latitude) + 0.0005, longitude: Number(stopTarget.longitude), accuracy: 8 });
+    expect(gpsArrive.status).toBe(201);
+    expect(gpsArrive.body.geofence.autoReachedStopIds).toContain(Number(stopTarget.id));
+
+    // 6. Bus Delay / Breakdown Broadcast -> notifies passenger & shows in my-bus-tracking
+    const incRes = await request(app)
+      .post(`/api/shuttle/runs/${runId}/incident`)
+      .set('Authorization', `Bearer ${flexDriverToken}`)
+      .send({
+        incident_status: 'DELAYED',
+        delay_minutes: 20,
+        delay_reason: 'Macet Tol Cikarang KM 31',
+        replacement_plate: 'B 9911 CAD',
+      });
+    expect(incRes.status).toBe(200);
+    expect(incRes.body.notifiedPassengers).toBe(1);
+    expect(incRes.body.run.incident_status).toBe('DELAYED');
+    expect(incRes.body.run.delay_minutes).toBe(20);
+
+    const trackSara = await request(app)
+      .get('/api/shuttle/my-bus-tracking')
+      .query({ service_date: testDate })
+      .set('Authorization', `Bearer ${empSaraToken}`);
+    expect(trackSara.status).toBe(200);
+    const saraItem = trackSara.body.tracked_orders.find((x: any) => Number(x.order_id) === ord2Id);
+    expect(saraItem.assigned_run.incident_status).toBe('DELAYED');
+    expect(saraItem.assigned_run.delay_minutes).toBe(20);
+    expect(saraItem.assigned_run.delay_reason).toBe('Macet Tol Cikarang KM 31');
+    expect(saraItem.assigned_run.effective_plate).toBe('B 9911 CAD');
+
+    // 7. Repeat No-Show Insights present in Load Factor analytics
+    const analyticsRes = await request(app)
+      .get('/api/shuttle/analytics/load-factor')
+      .query({ period_month: '2026-12' })
+      .set('Authorization', `Bearer ${fmToken}`);
+    expect(analyticsRes.status).toBe(200);
+    expect(Array.isArray(analyticsRes.body.topNoShowPassengers)).toBe(true);
+
+    // 8. Admin 1-Click SQLite Hot Backup (create, list, download valid SQLite header; non-ADM forbidden)
+    const nonAdmBackup = await request(app)
+      .get('/api/admin/system/backups')
+      .set('Authorization', `Bearer ${empToken}`);
+    expect(nonAdmBackup.status).toBe(403);
+
+    const createBk = await request(app)
+      .post('/api/admin/system/backups/create')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(createBk.status).toBe(201);
+    expect(createBk.body.backup.filename).toMatch(/^galaxyfleet-backup-.*\.db$/);
+    expect(createBk.body.backup.size_bytes).toBeGreaterThan(4096);
+
+    const dlBk = await request(app)
+      .get('/api/admin/system/backups/download')
+      .query({ filename: createBk.body.backup.filename })
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(dlBk.status).toBe(200);
+    expect(Buffer.from(dlBk.body).toString('utf8', 0, 15)).toBe('SQLite format 3');
+  });
 });
 

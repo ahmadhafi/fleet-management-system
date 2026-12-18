@@ -305,3 +305,61 @@ export function formatIdr(amount: number): string {
   const n = Math.round(Number(amount || 0));
   return `Rp ${n.toLocaleString('id-ID')}`;
 }
+
+export interface VendorDispatchRunLine {
+  bus_code: string;
+  vendor_name?: string | null;
+  route_label: string;
+  seat_capacity?: number;
+  passenger_count?: number;
+  driver_name?: string | null;
+  replacement_plate?: string | null;
+  registration_plate?: string | null;
+}
+
+export function buildVendorDispatchSummaryText(params: {
+  serviceDate: string;
+  departureTime: string;
+  direction: string;
+  waveTitle?: string;
+  runs: VendorDispatchRunLine[];
+  vendorFilter?: string | null;
+}): string {
+  const dirLabel = params.direction === 'INBOUND' ? 'BERANGKAT (-> SEIN-P)' : 'PULANG (SEIN-P ->)';
+  const filtered = params.vendorFilter
+    ? params.runs.filter((r) => (r.vendor_name || 'Charter Bus') === params.vendorFilter)
+    : params.runs;
+
+  const grouped = new Map<string, VendorDispatchRunLine[]>();
+  for (const r of filtered) {
+    const vName = String(r.vendor_name || 'Charter Bus').trim();
+    const list = grouped.get(vName) || [];
+    list.push(r);
+    grouped.set(vName, list);
+  }
+
+  const lines: string[] = [
+    `*JADWAL SHUTTLE BUS SEIN-P*`,
+    `Tanggal: ${params.serviceDate} | Jam: ${params.departureTime} WIB | ${dirLabel}`,
+  ];
+  if (params.waveTitle) {
+    lines.push(`Gelombang: ${params.waveTitle}`);
+  }
+  lines.push(`Total Armada: ${filtered.length} Bus`);
+  lines.push('');
+
+  for (const [vendor, vRuns] of grouped.entries()) {
+    lines.push(`*[PO: ${vendor}] (${vRuns.length} Bus)*`);
+    vRuns.forEach((r, idx) => {
+      const plate = r.replacement_plate ? `Plat Pengganti: ${r.replacement_plate}` : r.registration_plate || '-';
+      const drv = r.driver_name || 'Pool Fleksibel';
+      lines.push(
+        `${idx + 1}. *${r.bus_code}* | ${String(r.route_label || '').toUpperCase()} | ${r.passenger_count || 0}/${r.seat_capacity || 45} Seat | Supir: ${drv} | ${plate}`
+      );
+    });
+    lines.push('');
+  }
+
+  lines.push(`Mohon armada stand-by 15 menit sebelum jadwal & aktifkan GPS GalaxyFleet.`);
+  return lines.join('\n');
+}

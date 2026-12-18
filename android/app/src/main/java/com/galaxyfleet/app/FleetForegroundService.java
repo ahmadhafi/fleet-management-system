@@ -649,6 +649,10 @@ public class FleetForegroundService extends Service {
                 payload.put("captured_at", isoCapture);
                 payload.put("permission_state", "GRANTED");
                 payload.put("phone_state", phoneState);
+                long activeShuttleBusId = Prefs.getShuttleBusId(this);
+                if (activeShuttleBusId > 0L) {
+                    payload.put("shuttle_bus_id", activeShuttleBusId);
+                }
 
                 String server = Prefs.getServerUrl(this);
                 int status = postJson(server + "/api/gps/report", token, payload.toString());
