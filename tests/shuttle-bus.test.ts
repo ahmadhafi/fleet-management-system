@@ -392,7 +392,7 @@ describe('SEIN-P Shuttle Bus System & Separate Bus Driver GPS Tracking', () => {
 
     const overrideRes = await request(app)
       .put(`/api/shuttle/waves/${overtimeWave.id}/runs`)
-      .set('Authorization', `Bearer ${hwsToken}`)
+      .set('Authorization', `Bearer ${adminToken}`)
       .send({ runs: updatedRunsPayload });
     expect(overrideRes.status).toBe(200);
     expect(overrideRes.body.runs.some((r: any) => String(r.route_label).includes('(OVERTIME)'))).toBe(true);
@@ -1640,6 +1640,146 @@ describe('Shuttle Bus Hardening (Paket A/B), Fleet Manager Batch Approval, PO, B
       .set('Authorization', `Bearer ${drv2Token}`);
     expect(staleSessionRes.status).toBe(401);
   });
+
+  it('supports FM/Admin flexible bus_code, manual stop order, driver-by-bus assignment, and AI Route Merging insights (Accept Merge & Keep Separate)', async () => {
+    const catRes = await request(app)
+      .get('/api/shuttle/catalog')
+      .set('Authorization', `Bearer ${adminToken}`);
+    const bus1 = catRes.body.buses[2];
+    const bus2 = catRes.body.buses[3];
+    const hub = catRes.body.stops.find((s: any) => Number(s.is_hub) === 1);
+    const nonHubStops = catRes.body.stops.filter((s: any) => !s.is_hub);
+    // Pick two stops on the same corridor so AI optimizer scores a clean merge opportunity
+    const stopA = nonHubStops[0];
+    const stopB = nonHubStops.find((s: any) => s.id !== stopA.id && s.corridor_code === stopA.corridor_code) || nonHubStops[1];
+
+    // 1. Create a flexible shuttle bus driver & assign directly BY BUS via PATCH /api/shuttle/buses/:id
+    const drvCreate = await request(app)
+      .post('/api/shuttle/bus-drivers')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        nickname: 'By-Bus Driver',
+        group_username: 'by_bus_driver',
+        password: 'Password123!',
+      });
+    expect(drvCreate.status).toBe(201);
+    const drvId = Number(drvCreate.body.busDriver.id);
+
+    // HWS blocked from assigning driver by bus or changing bus_code
+    const hwsPatchBus = await request(app)
+      .patch(`/api/shuttle/buses/${bus1.id}`)
+      .set('Authorization', `Bearer ${hwsToken}`)
+      .send({ driver_user_id: drvId, bus_code: 'HACK-01' });
+    expect(hwsPatchBus.status).toBe(403);
+
+    // FM assigns driver directly by bus + customizes bus_code
+    const fmPatchBus = await request(app)
+      .patch(`/api/shuttle/buses/${bus1.id}`)
+      .set('Authorization', `Bearer ${fmToken}`)
+      .send({ driver_user_id: drvId });
+    expect(fmPatchBus.status).toBe(200);
+    expect(Number(fmPatchBus.body.bus.driver_user_id)).toBe(drvId);
+    expect(fmPatchBus.body.bus.driver_name).toBe('By-Bus Driver');
+
+    // 2. Create 2 low-occupancy runs on a fresh date with custom bus_code & preserved manual stop order
+    const aiDate = '2027-01-15';
+    const wavesRes = await request(app)
+      .get('/api/shuttle/waves')
+      .query({ service_date: aiDate })
+      .set('Authorization', `Bearer ${fmToken}`);
+    const wave = wavesRes.body.waves.find((w: any) => w.departure_time === '16:35' && w.direction === 'OUTBOUND');
+
+    const o1 = await request(app)
+      .post('/api/shuttle/orders')
+      .set('Authorization', `Bearer ${empToken}`)
+      .send({ wave_id: wave.id, pickup_stop_id: hub.id, dropoff_stop_id: stopA.id, passenger_count: 1 });
+    expect(o1.status).toBe(201);
+
+    const o2 = await request(app)
+      .post('/api/shuttle/orders')
+      .set('Authorization', `Bearer ${empSaraToken}`)
+      .send({ wave_id: wave.id, pickup_stop_id: hub.id, dropoff_stop_id: stopB.id, passenger_count: 1 });
+    expect(o2.status).toBe(201);
+
+    // HWS blocked from arranging runs directly
+    const hwsPut = await request(app)
+      .put(`/api/shuttle/waves/${wave.id}/runs`)
+      .set('Authorization', `Bearer ${hwsToken}`)
+      .send({ runs: [] });
+    expect(hwsPut.status).toBe(403);
+
+    const fmPut = await request(app)
+      .put(`/api/shuttle/waves/${wave.id}/runs`)
+      .set('Authorization', `Bearer ${fmToken}`)
+      .send({
+        runs: [
+          {
+            bus_id: bus1.id,
+            bus_code: 'CUSTOM-01A',
+            route_label: 'BEKASI A',
+            corridor_code: stopA.corridor_code,
+            seat_capacity: 45,
+            stop_ids: [stopB.id, stopA.id],
+            preserve_stop_order: true,
+            order_ids: [o1.body.order.id],
+          },
+          {
+            bus_id: bus2.id,
+            bus_code: 'CUSTOM-02B',
+            route_label: 'BEKASI B',
+            corridor_code: stopB.corridor_code,
+            seat_capacity: 45,
+            stop_ids: [stopB.id],
+            order_ids: [o2.body.order.id],
+          },
+        ],
+      });
+    expect(fmPut.status).toBe(200);
+    const run1 = fmPut.body.runs.find((r: any) => r.bus_code === 'CUSTOM-01A');
+    const run2 = fmPut.body.runs.find((r: any) => r.bus_code === 'CUSTOM-02B');
+    expect(run1).toBeTruthy();
+    expect(run2).toBeTruthy();
+    // Custom stop order preserved after SEIN-P hub
+    expect(run1.stop_ids[0]).toBe(hub.id);
+    expect(run1.stop_ids[1]).toBe(stopB.id);
+    expect(run1.stop_ids[2]).toBe(stopA.id);
+
+    // 3. Fetch AI Route Merging Insights -> recommends merging the 2 under-utilized same-corridor buses
+    const aiRes = await request(app)
+      .get(`/api/shuttle/waves/${wave.id}/ai-merge-insights`)
+      .query({ skip_llm: '1' })
+      .set('Authorization', `Bearer ${fmToken}`);
+    expect(aiRes.status).toBe(200);
+    expect(aiRes.body.insight.potentialBusesSaved).toBe(1);
+    expect(aiRes.body.insight.suggestions.length).toBe(1);
+    expect(aiRes.body.insight.potentialSavingsIdr).toBeGreaterThan(0);
+
+    // 4. Test KEEP_SEPARATE decision first
+    const keepSepRes = await request(app)
+      .post(`/api/shuttle/waves/${wave.id}/ai-merge-decision`)
+      .set('Authorization', `Bearer ${fmToken}`)
+      .send({ action: 'KEEP_SEPARATE', note: 'VIP guest requires dedicated bus' });
+    expect(keepSepRes.status).toBe(200);
+    expect(keepSepRes.body.decision).toBe('KEPT_SEPARATE');
+    expect(keepSepRes.body.runs.length).toBe(2);
+
+    // 5. Test ACCEPT_MERGE decision -> merges 2 runs into 1 and moves both passengers cleanly
+    const sug = aiRes.body.insight.suggestions[0];
+    const acceptRes = await request(app)
+      .post(`/api/shuttle/waves/${wave.id}/ai-merge-decision`)
+      .set('Authorization', `Bearer ${fmToken}`)
+      .send({
+        action: 'ACCEPT_MERGE',
+        source_run_ids: sug.sourceRunIds,
+        merged_bus_code: sug.targetBusCode,
+        merged_route_label: sug.mergedRouteLabel,
+      });
+    expect(acceptRes.status).toBe(200);
+    expect(acceptRes.body.decision).toBe('ACCEPTED_MERGE');
+    expect(acceptRes.body.runs.length).toBe(1);
+    expect(acceptRes.body.runs[0].passenger_count).toBe(2);
+  });
 });
+
 
 

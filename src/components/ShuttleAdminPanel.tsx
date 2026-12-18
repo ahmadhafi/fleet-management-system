@@ -21,6 +21,7 @@ import {
   Save,
   Send,
   ShieldCheck,
+  Sparkles,
   Trash2,
   MessageSquare,
   UserPlus,
@@ -75,7 +76,7 @@ function formatIndonesianBoardHeading(dateStr: string, departureTime: string): s
 }
 
 export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onStatusBanner }) => {
-  const { t } = useAppLanguage();
+  const { t, lang } = useAppLanguage();
   const isFmOrAdmin = !user || user.role === 'FM' || user.role === 'ADM';
   const [subTab, setSubTab] = useState<
     'SCHEDULE_BOARD' | 'LIVE_GPS' | 'BUSES_DRIVERS' | 'MAIN_ROAD_STOPS' | 'PO_VENDOR' | 'BAP_INVOICE' | 'LOAD_FACTOR'
@@ -97,6 +98,9 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
   const [selectedRunId, setSelectedRunId] = useState<number | null>(null);
   const [focusedLiveBusId, setFocusedLiveBusId] = useState<number | null>(null);
   const [mapExpanded, setMapExpanded] = useState<boolean>(false);
+  const [aiMergeData, setAiMergeData] = useState<{ insight: any; waveDecision: any } | null>(null);
+  const [aiLoading, setAiLoading] = useState<boolean>(false);
+  const [expandedPaxRunKey, setExpandedPaxRunKey] = useState<string | null>(null);
 
   // Auto-draft tuning + new wave form + FM batch review note
   const [dedicatedThreshold, setDedicatedThreshold] = useState<string>('7');
@@ -116,6 +120,8 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
     Record<
       number,
       {
+        bus_code: string;
+        driver_user_id: string;
         seat_capacity: string;
         bus_category: 'BIG_BUS' | 'MEDIUM_BUS';
         default_route_label: string;
@@ -236,6 +242,66 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
     () => waves.find((w) => Number(w.id) === Number(selectedWaveId)) || waves[0] || null,
     [waves, selectedWaveId]
   );
+
+  const loadAiMergeInsights = useCallback(async (waveId: number | null) => {
+    if (!waveId) {
+      setAiMergeData(null);
+      return;
+    }
+    setAiLoading(true);
+    try {
+      const res = await apiRequest(`/api/shuttle/waves/${waveId}/ai-merge-insights`);
+      setAiMergeData(res);
+    } catch {
+      setAiMergeData(null);
+    } finally {
+      setAiLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!activeWave?.id) {
+      setAiMergeData(null);
+      return;
+    }
+    loadAiMergeInsights(Number(activeWave.id));
+  }, [activeWave?.id, activeWave?.runs?.length, activeWave?.total_passengers, loadAiMergeInsights]);
+
+  const handleAiMergeDecision = async (
+    action: 'ACCEPT_MERGE' | 'KEEP_SEPARATE',
+    suggestion?: {
+      sourceRunIds: [number, number];
+      targetBusCode: string;
+      mergedRouteLabel: string;
+    }
+  ) => {
+    if (!activeWave) return;
+    setBusy(true);
+    try {
+      await apiRequest(`/api/shuttle/waves/${activeWave.id}/ai-merge-decision`, {
+        method: 'POST',
+        body: JSON.stringify({
+          action,
+          source_run_ids: suggestion?.sourceRunIds,
+          merged_bus_code: suggestion?.targetBusCode,
+          merged_route_label: suggestion?.mergedRouteLabel,
+        }),
+      });
+      notify(
+        'success',
+        action === 'ACCEPT_MERGE'
+          ? t('AI route merge applied cleanly.')
+          : t('Schedule kept separate without route merging.')
+      );
+      setRunsDirty(false);
+      await loadAdminShuttleData(true);
+      await loadAiMergeInsights(Number(activeWave.id));
+    } catch (err: any) {
+      notify('danger', t(err?.message || 'Failed to apply AI route merge decision.'));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const syncEditableRunsFromWave = useCallback((waveObj: any | null) => {
     if (!waveObj) {
@@ -456,12 +522,8 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
           .filter((oid: number) => {
             const ord = orders.find((o) => Number(o.id) === oid);
             if (!ord || claimed.has(oid)) return false;
-            const targetStop = activeWave.direction === 'OUTBOUND' ? Number(ord.dropoff_stop_id) : Number(ord.pickup_stop_id);
-            if (stopSet.has(targetStop) || stopSet.size === 0) {
-              claimed.add(oid);
-              return true;
-            }
-            return false;
+            claimed.add(oid);
+            return true;
           });
         return { ...r, _keptOrderIds: kept, _stopSet: stopSet };
       });
@@ -487,6 +549,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
             seat_capacity: Math.max(8, Math.min(80, Math.round(Number(r.seat_capacity || 45)))),
             driver_user_id: r.run_driver_user_id ? Number(r.run_driver_user_id) : null,
             stop_ids: r.stop_ids || [],
+            preserve_stop_order: Boolean(r.preserve_stop_order),
             order_ids: r._keptOrderIds,
           })),
         }),
@@ -494,6 +557,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
       setRunsDirty(false);
       notify('success', t('Manual schedule overrides saved cleanly.'));
       await loadAdminShuttleData(true);
+      await loadAiMergeInsights(Number(activeWave.id));
     } catch (err: any) {
       notify('danger', err?.message || 'Failed to save manual schedule edits.');
     } finally {
@@ -1265,6 +1329,153 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                   </div>
                 )}
 
+                {/* AI Route Merging & Efficiency Insights Panel for FM & PIC */}
+                {aiMergeData?.insight && (
+                  <div
+                    id="shuttle-ai-merge-insights-card"
+                    style={{
+                      padding: '12px',
+                      borderRadius: '11px',
+                      background: 'rgba(0, 114, 222, 0.06)',
+                      border: '1.5px solid rgba(0, 114, 222, 0.35)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '10px',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap' }}>
+                        <Sparkles size={16} color="#0072de" />
+                        <strong style={{ fontSize: '13.5px', color: 'var(--color-text-primary)' }}>
+                          {t('AI Route Merging & Efficiency Insight')}
+                        </strong>
+                        <StatusBadge
+                          label={aiMergeData.insight.engine === 'GEMINI_ENHANCED' ? t('Gemini AI Enhanced') : t('AI Smart Optimizer')}
+                          tone="blue"
+                        />
+                        {aiMergeData.waveDecision?.status && aiMergeData.waveDecision.status !== 'PENDING' && (
+                          <StatusBadge
+                            label={
+                              aiMergeData.waveDecision.status === 'ACCEPTED_MERGE'
+                                ? t('Merge Accepted')
+                                : t('Kept Separate (No Merge)')
+                            }
+                            tone={aiMergeData.waveDecision.status === 'ACCEPTED_MERGE' ? 'blue' : 'amber'}
+                          />
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                        style={{ minHeight: '28px', padding: '0 8px', fontSize: '11px' }}
+                        disabled={aiLoading || busy}
+                        onClick={() => loadAiMergeInsights(Number(activeWave.id))}
+                      >
+                        <RefreshCw size={12} /> {t('Refresh AI')}
+                      </button>
+                    </div>
+
+                    <div style={{ fontSize: '12.5px', color: 'var(--color-text-primary)', lineHeight: 1.45 }}>
+                      {lang === 'id' ? aiMergeData.insight.aiSummaryId : aiMergeData.insight.aiSummaryEn}
+                    </div>
+
+                    {/* Symmetrical 3-KPI efficiency summary */}
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '8px', alignItems: 'stretch' }}>
+                      <div className="gf-card-flat" style={{ padding: '8px 10px', height: '100%' }}>
+                        <div className="type-caption">{t('Buses Saved')}</div>
+                        <div style={{ fontSize: '16px', fontWeight: 900, color: '#0072de' }}>
+                          {aiMergeData.insight.baselineBusCount} -&gt; {aiMergeData.insight.optimizedBusCount} ({aiMergeData.insight.potentialBusesSaved})
+                        </div>
+                      </div>
+                      <div className="gf-card-flat" style={{ padding: '8px 10px', height: '100%' }}>
+                        <div className="type-caption">{t('Load Factor Efficiency')}</div>
+                        <div style={{ fontSize: '16px', fontWeight: 900, color: 'var(--color-text-primary)' }}>
+                          {aiMergeData.insight.baselineLoadFactorPct}% -&gt; {aiMergeData.insight.optimizedLoadFactorPct}%
+                        </div>
+                      </div>
+                      <div className="gf-card-flat" style={{ padding: '8px 10px', height: '100%' }}>
+                        <div className="type-caption">{t('Est. Wave Savings')}</div>
+                        <div style={{ fontSize: '16px', fontWeight: 900, color: '#0072de' }}>
+                          {formatIdr(aiMergeData.insight.potentialSavingsIdr || 0)}
+                        </div>
+                      </div>
+                    </div>
+
+                    {aiMergeData.waveDecision?.note && (
+                      <div className="type-caption">
+                        <strong>{t('PIC Decision')}:</strong> {aiMergeData.waveDecision.note}
+                        {aiMergeData.waveDecision.decided_by_name ? ` (${aiMergeData.waveDecision.decided_by_name})` : ''}
+                      </div>
+                    )}
+
+                    {/* Actionable Route Merge Suggestions */}
+                    {Array.isArray(aiMergeData.insight.suggestions) && aiMergeData.insight.suggestions.length > 0 && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '7px' }}>
+                        {aiMergeData.insight.suggestions.map((sug: any) => (
+                          <div
+                            key={sug.id}
+                            style={{
+                              padding: '10px',
+                              borderRadius: '9px',
+                              background: 'var(--color-bg-card)',
+                              border: '1px solid var(--color-border)',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: '6px',
+                            }}
+                          >
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                              <div style={{ fontSize: '12.5px', fontWeight: 800, color: 'var(--color-text-primary)' }}>
+                                <span style={{ color: '#0072de' }}>{sug.sourceBusCodes[0]}</span> +{' '}
+                                <span style={{ color: '#0072de' }}>{sug.sourceBusCodes[1]}</span> -&gt; {sug.mergedRouteLabel}
+                              </div>
+                              <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap' }}>
+                                <StatusBadge label={`${t('Score')} ${sug.efficiencyScore}/100`} tone="blue" />
+                                <StatusBadge label={`${sug.combinedPassengers}/${sug.targetSeatCapacity} Pax (${sug.afterLoadFactorPct}%)`} tone="neutral" />
+                                <StatusBadge label={`+${sug.estimatedDetourKm} km / +${sug.estimatedExtraMinutes}m`} tone="amber" />
+                              </div>
+                            </div>
+                            <div style={{ fontSize: '11.5px', color: 'var(--color-text-secondary)', lineHeight: 1.4 }}>
+                              {lang === 'id' ? sug.reasonId : sug.reasonEn}
+                            </div>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                              <span style={{ fontSize: '12px', fontWeight: 800, color: '#0072de' }}>
+                                {t('Save')} ~{formatIdr(sug.estimatedSavingsIdr || 0)}
+                              </span>
+                              {isFmOrAdmin && (
+                                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                                  <button
+                                    type="button"
+                                    className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                                    disabled={busy}
+                                    onClick={() =>
+                                      handleAiMergeDecision('ACCEPT_MERGE', {
+                                        sourceRunIds: sug.sourceRunIds,
+                                        targetBusCode: sug.targetBusCode,
+                                        mergedRouteLabel: sug.mergedRouteLabel,
+                                      })
+                                    }
+                                  >
+                                    <CheckCircle2 size={13} /> {t('Accept Merge')}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                                    disabled={busy}
+                                    onClick={() => handleAiMergeDecision('KEEP_SEPARATE')}
+                                  >
+                                    {t('Keep Separate (No Merge)')}
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* Shift & Consolidation / OT Rule Banner */}
                 {(activeWave.ot_status_note || activeWave.rule_note) && (
                   <div
@@ -1606,13 +1817,13 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                         </div>
                       )}
 
-                      <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(108px, 125px) minmax(82px, 102px) minmax(0, 1fr)', gap: '5px', alignItems: 'center' }}>
                         <select
                           aria-label="NO BUS"
                           className="gf-select"
-                          style={{ width: '125px', padding: '5px 8px', height: '34px', fontWeight: 800 }}
+                          style={{ padding: '5px 7px', height: '34px', fontWeight: 800, fontSize: '12px' }}
                           value={run.bus_id || ''}
-                          disabled={isLockedRun}
+                          disabled={isLockedRun || !isFmOrAdmin}
                           onChange={(e) => {
                             const nextId = e.target.value ? Number(e.target.value) : null;
                             const busObj = nextId ? buses.find((b) => Number(b.id) === nextId) : null;
@@ -1640,11 +1851,25 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                           ))}
                         </select>
                         <input
+                          aria-label={t('Bus Code')}
                           type="text"
                           className="gf-input"
-                          style={{ flex: 1, height: '34px', padding: '5px 8px', fontWeight: 800, fontSize: '12px' }}
+                          style={{ height: '34px', padding: '5px 7px', fontWeight: 900, fontSize: '12px', color: '#0072de' }}
+                          placeholder={t('Bus Code')}
+                          value={run.bus_code || ''}
+                          disabled={isLockedRun || !isFmOrAdmin}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setEditableRuns((prev) => prev.map((item, i) => (i === idx ? { ...item, bus_code: val } : item)));
+                            setRunsDirty(true);
+                          }}
+                        />
+                        <input
+                          type="text"
+                          className="gf-input"
+                          style={{ height: '34px', padding: '5px 8px', fontWeight: 800, fontSize: '12px' }}
                           value={run.route_label}
-                          disabled={isLockedRun}
+                          disabled={isLockedRun || !isFmOrAdmin}
                           onChange={(e) => {
                             const val = e.target.value;
                             setEditableRuns((prev) => prev.map((item, i) => (i === idx ? { ...item, route_label: val } : item)));
@@ -1737,6 +1962,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                                 await apiRequest(`/api/shuttle/runs/${run.id}`, {
                                   method: 'PATCH',
                                   body: JSON.stringify({
+                                    bus_code: run.bus_code,
                                     seat_capacity: Math.max(8, Math.min(80, Math.round(Number(run.seat_capacity || 45)))),
                                     driver_user_id: run.run_driver_user_id ? Number(run.run_driver_user_id) : null,
                                     route_label: run.route_label,
@@ -1766,7 +1992,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                           </span>
                           <span>{run.driver_name || t('Unassigned Driver')}</span>
                         </div>
-                        <div style={{ height: '6px', background: '#e2e8f0', borderRadius: '9999px', overflow: 'hidden' }}>
+                        <div style={{ height: '6px', background: 'var(--color-bg-subtle)', borderRadius: '9999px', overflow: 'hidden' }}>
                           <div style={{ width: `${pct}%`, height: '100%', background: paxCount > cap ? '#dc2626' : '#0072de' }} />
                         </div>
                       </div>
@@ -1804,35 +2030,79 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                         </div>
                       )}
 
-                      {/* Main-road stop chips + quick add stop */}
+                      {/* Main-road stop chips with reorder (< / >) + add/remove stops */}
                       <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
-                        {(run.stop_ids || []).map((sid: number) => {
+                        {(run.stop_ids || []).map((sid: number, sIdx: number) => {
                           const st = stopMap.get(Number(sid));
                           if (!st) return null;
+                          const canReorder = !isLockedRun && isFmOrAdmin && !st.is_hub;
                           return (
                             <span
-                              key={sid}
+                              key={`${sid}-${sIdx}`}
                               style={{
                                 fontSize: '11px',
                                 fontWeight: 700,
                                 padding: '2px 7px',
                                 borderRadius: '6px',
-                                background: '#f1f5f9',
-                                border: '1px solid #cbd5e1',
+                                background: 'var(--color-bg-subtle)',
+                                color: 'var(--color-text-primary)',
+                                border: '1px solid var(--color-border)',
                                 display: 'inline-flex',
                                 alignItems: 'center',
                                 gap: '4px',
                               }}
                             >
-                              {st.short_label || st.name}
-                              {!isLockedRun && (
+                              {canReorder && sIdx > 0 && (
+                                <button
+                                  type="button"
+                                  title={t('Move Stop Earlier')}
+                                  style={{ border: 'none', background: 'transparent', color: '#0072de', fontWeight: 900, cursor: 'pointer', padding: '0 1px' }}
+                                  onClick={() => {
+                                    setEditableRuns((prev) =>
+                                      prev.map((item, i) => {
+                                        if (i !== idx) return item;
+                                        const arr = [...(item.stop_ids || [])];
+                                        [arr[sIdx - 1], arr[sIdx]] = [arr[sIdx], arr[sIdx - 1]];
+                                        return { ...item, stop_ids: arr, preserve_stop_order: true };
+                                      })
+                                    );
+                                    setRunsDirty(true);
+                                  }}
+                                >
+                                  &lt;
+                                </button>
+                              )}
+                              <span>{st.short_label || st.name}</span>
+                              {canReorder && sIdx < (run.stop_ids || []).length - 1 && (
+                                <button
+                                  type="button"
+                                  title={t('Move Stop Later')}
+                                  style={{ border: 'none', background: 'transparent', color: '#0072de', fontWeight: 900, cursor: 'pointer', padding: '0 1px' }}
+                                  onClick={() => {
+                                    setEditableRuns((prev) =>
+                                      prev.map((item, i) => {
+                                        if (i !== idx) return item;
+                                        const arr = [...(item.stop_ids || [])];
+                                        [arr[sIdx], arr[sIdx + 1]] = [arr[sIdx + 1], arr[sIdx]];
+                                        return { ...item, stop_ids: arr, preserve_stop_order: true };
+                                      })
+                                    );
+                                    setRunsDirty(true);
+                                  }}
+                                >
+                                  &gt;
+                                </button>
+                              )}
+                              {!isLockedRun && isFmOrAdmin && (
                                 <button
                                   type="button"
                                   style={{ border: 'none', background: 'transparent', color: '#dc2626', fontWeight: 900, cursor: 'pointer', padding: 0 }}
                                   onClick={() => {
                                     setEditableRuns((prev) =>
                                       prev.map((item, i) =>
-                                        i === idx ? { ...item, stop_ids: (item.stop_ids || []).filter((x: number) => Number(x) !== Number(sid)) } : item
+                                        i === idx
+                                          ? { ...item, stop_ids: (item.stop_ids || []).filter((x: number) => Number(x) !== Number(sid)), preserve_stop_order: true }
+                                          : item
                                       )
                                     );
                                     setRunsDirty(true);
@@ -1844,7 +2114,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                             </span>
                           );
                         })}
-                        {!isLockedRun && (
+                        {!isLockedRun && isFmOrAdmin && (
                           <select
                             aria-label="Add main road stop"
                             className="gf-select"
@@ -1859,6 +2129,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                                     ? {
                                         ...item,
                                         stop_ids: (item.stop_ids || []).includes(addId) ? item.stop_ids : [...(item.stop_ids || []), addId],
+                                        preserve_stop_order: true,
                                       }
                                     : item
                                 )
@@ -1875,6 +2146,105 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                           </select>
                         )}
                       </div>
+
+                      {/* Booking-based passenger list with flexible Move to Bus reassignment (FM/Admin) */}
+                      {(() => {
+                        const runKey = String(run.id || `tmp-${idx}`);
+                        const runOrders = (activeWave?.orders || []).filter((o: any) => (run.order_ids || []).includes(Number(o.id)));
+                        const isExpanded = expandedPaxRunKey === runKey;
+                        return (
+                          <div style={{ borderTop: '1px dashed var(--color-border)', paddingTop: '6px' }}>
+                            <button
+                              type="button"
+                              className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                              style={{ minHeight: '24px', padding: '0 7px', fontSize: '11px', width: '100%', justifyContent: 'space-between' }}
+                              onClick={() => setExpandedPaxRunKey(isExpanded ? null : runKey)}
+                            >
+                              <span>
+                                <Users size={11} style={{ verticalAlign: 'middle' }} /> {t('Booked Passengers')} ({runOrders.length})
+                              </span>
+                              <span>{isExpanded ? t('Hide') : t('Arrange')}</span>
+                            </button>
+                            {isExpanded && (
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '6px', maxHeight: '160px', overflowY: 'auto' }}>
+                                {runOrders.length === 0 ? (
+                                  <div className="type-caption" style={{ fontSize: '11px' }}>
+                                    {t('No passengers assigned to this bus yet.')}
+                                  </div>
+                                ) : (
+                                  runOrders.map((ord: any) => (
+                                    <div
+                                      key={ord.id}
+                                      style={{
+                                        display: 'flex',
+                                        justifyContent: 'space-between',
+                                        alignItems: 'center',
+                                        gap: '6px',
+                                        padding: '4px 6px',
+                                        borderRadius: '6px',
+                                        background: 'var(--color-bg-subtle)',
+                                        border: '1px solid var(--color-border)',
+                                        fontSize: '11px',
+                                      }}
+                                    >
+                                      <div style={{ minWidth: 0 }}>
+                                        <div style={{ fontWeight: 700, color: 'var(--color-text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                          {ord.user_nickname}
+                                        </div>
+                                        <div className="type-caption" style={{ fontSize: '10px' }}>
+                                          {activeWave.direction === 'OUTBOUND' ? ord.dropoff_short_label || ord.dropoff_stop_name : ord.pickup_short_label || ord.pickup_stop_name}
+                                        </div>
+                                      </div>
+                                      {!isLockedRun && isFmOrAdmin && editableRuns.length > 1 && (
+                                        <select
+                                          aria-label={t('Move to Bus')}
+                                          className="gf-select"
+                                          style={{ height: '24px', padding: '0 4px', fontSize: '10.5px', width: '102px' }}
+                                          value={String(idx)}
+                                          onChange={(e) => {
+                                            const targetIdx = Number(e.target.value);
+                                            if (targetIdx === idx) return;
+                                            const targetStopId =
+                                              activeWave.direction === 'OUTBOUND' ? Number(ord.dropoff_stop_id) : Number(ord.pickup_stop_id);
+                                            setEditableRuns((prev) =>
+                                              prev.map((item, i) => {
+                                                if (i === idx) {
+                                                  return {
+                                                    ...item,
+                                                    order_ids: (item.order_ids || []).filter((oid: number) => Number(oid) !== Number(ord.id)),
+                                                  };
+                                                }
+                                                if (i === targetIdx) {
+                                                  const nextOrders = (item.order_ids || []).includes(Number(ord.id))
+                                                    ? item.order_ids
+                                                    : [...(item.order_ids || []), Number(ord.id)];
+                                                  const nextStops =
+                                                    targetStopId && !(item.stop_ids || []).includes(targetStopId)
+                                                      ? [...(item.stop_ids || []), targetStopId]
+                                                      : item.stop_ids || [];
+                                                  return { ...item, order_ids: nextOrders, stop_ids: nextStops };
+                                                }
+                                                return item;
+                                              })
+                                            );
+                                            setRunsDirty(true);
+                                          }}
+                                        >
+                                          {editableRuns.map((er, eIdx) => (
+                                            <option key={er.id || eIdx} value={String(eIdx)}>
+                                              {er.bus_code || `BUS #${eIdx + 1}`}
+                                            </option>
+                                          ))}
+                                        </select>
+                                      )}
+                                    </div>
+                                  ))
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
 
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', marginTop: 'auto', paddingTop: '4px' }}>
                         <button
@@ -2226,6 +2596,8 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
             <div style={{ display: 'flex', flexDirection: 'column', gap: '7px', maxHeight: '520px', overflowY: 'auto' }}>
               {buses.map((b) => {
                 const draft = busComplianceDraft[b.id] || {
+                  bus_code: String(b.bus_code || ''),
+                  driver_user_id: b.driver_user_id ? String(b.driver_user_id) : '',
                   seat_capacity: String(b.seat_capacity ?? 45),
                   bus_category: (String(b.bus_category || 'BIG_BUS').toUpperCase() === 'MEDIUM_BUS' ? 'MEDIUM_BUS' : 'BIG_BUS') as
                     | 'BIG_BUS'
@@ -2271,6 +2643,46 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                       >
                         {Number(b.is_active) === 1 ? t('Active') : t('Disabled')}
                       </button>
+                    </div>
+                    {/* FM & Admin Inline Bus Code + Assign Driver by Bus */}
+                    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(86px, 108px) minmax(0, 1fr)', gap: '5px', alignItems: 'center' }}>
+                      <input
+                        aria-label={t('Bus Code')}
+                        type="text"
+                        className="gf-input"
+                        style={{ height: '28px', padding: '2px 6px', fontSize: '11.5px', fontWeight: 900, color: '#0072de' }}
+                        placeholder={t('Bus Code')}
+                        disabled={!isFmOrAdmin}
+                        value={draft.bus_code}
+                        onChange={(e) =>
+                          setBusComplianceDraft((m) => ({
+                            ...m,
+                            [b.id]: { ...draft, bus_code: e.target.value },
+                          }))
+                        }
+                      />
+                      <select
+                        aria-label={t('Assign Driver by Bus')}
+                        className="gf-select"
+                        style={{ height: '28px', padding: '2px 6px', fontSize: '11px', fontWeight: 700 }}
+                        disabled={!isFmOrAdmin}
+                        value={draft.driver_user_id}
+                        onChange={(e) =>
+                          setBusComplianceDraft((m) => ({
+                            ...m,
+                            [b.id]: { ...draft, driver_user_id: e.target.value },
+                          }))
+                        }
+                      >
+                        <option value="">{t('Flexible Pool (No Fixed Driver)')}</option>
+                        {busDrivers
+                          .filter((d) => Number(d.is_active) === 1)
+                          .map((d) => (
+                            <option key={d.id} value={String(d.id)}>
+                              {d.nickname} {d.bus_code ? `(${d.bus_code})` : `(${t('Flexible Pool')})`}
+                            </option>
+                          ))}
+                      </select>
                     </div>
                     {/* FM & Admin Inline Bus Capacity, Category & Default Route Editor */}
                     <div style={{ display: 'grid', gridTemplateColumns: 'minmax(92px, 112px) minmax(60px, 74px) minmax(0, 1fr)', gap: '5px', alignItems: 'center' }}>
@@ -2370,6 +2782,8 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                             await apiRequest(`/api/shuttle/buses/${b.id}`, {
                               method: 'PATCH',
                               body: JSON.stringify({
+                                bus_code: draft.bus_code.trim() || b.bus_code,
+                                driver_user_id: draft.driver_user_id ? Number(draft.driver_user_id) : null,
                                 bus_category: draft.bus_category,
                                 seat_capacity: parsedCap,
                                 default_route_label: draft.default_route_label || null,
