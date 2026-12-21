@@ -44,7 +44,9 @@ function escHtml(v: unknown): string {
 }
 
 function csvCell(v: unknown): string {
-  return `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const raw = String(v ?? '');
+  const safe = /^[=+@\t\r]/.test(raw) || (/^-.+/.test(raw) && !/^-\d+(\.\d+)?$/.test(raw)) ? `'${raw}` : raw;
+  return `"${safe.replace(/"/g, '""')}"`;
 }
 
 export interface BapRunRow {

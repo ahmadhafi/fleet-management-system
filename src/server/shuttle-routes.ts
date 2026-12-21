@@ -3489,6 +3489,7 @@ export function registerShuttleRoutes(app: Express): void {
     if (!user) return false;
     if (user.role === 'ADM' || user.role === 'FM') return true;
     if (user.role !== 'DRV') return false;
+    if (user.driver_kind && user.driver_kind !== 'SHUTTLE_BUS') return false;
     // Explicit flexible run assignment takes precedence
     if (run.driver_user_id != null) {
       return Number(run.driver_user_id) === Number(user.id);
@@ -3510,6 +3511,10 @@ export function registerShuttleRoutes(app: Express): void {
   app.get('/api/shuttle/driver/my-runs', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), (req: Request, res: Response) => {
     const db = getDb();
     const user = req.user!;
+    if (user.role === 'DRV' && user.driver_kind && user.driver_kind !== 'SHUTTLE_BUS') {
+      res.status(403).json({ error: 'Shuttle bus driver endpoints require a SHUTTLE_BUS driver account.' });
+      return;
+    }
     const explicitBusId = req.query.bus_id ? Number(req.query.bus_id) : null;
     const serviceDate = req.query.service_date ? String(req.query.service_date).trim() : null;
 
@@ -3523,23 +3528,40 @@ export function registerShuttleRoutes(app: Express): void {
       )
       .all() as Array<ShuttleBusRecord & { replacement_plate?: string | null }>;
 
+    const busIdsOwnedByDriver = new Set<number>();
+    if (user.shuttle_bus_id) {
+      busIdsOwnedByDriver.add(Number(user.shuttle_bus_id));
+    }
+    for (const b of availableBuses) {
+      if (b.driver_user_id && Number(b.driver_user_id) === Number(user.id)) {
+        busIdsOwnedByDriver.add(Number(b.id));
+      }
+    }
+
+    if (explicitBusId && user.role === 'DRV') {
+      const hasAssignedRunOnBus = Boolean(
+        db
+          .prepare("SELECT 1 FROM shuttle_schedule_runs WHERE bus_id = ? AND driver_user_id = ? AND status = 'PUBLISHED' LIMIT 1")
+          .get(explicitBusId, user.id)
+      );
+      if (!busIdsOwnedByDriver.has(explicitBusId) && !hasAssignedRunOnBus) {
+        res.status(403).json({ error: 'You are not authorized to access passenger manifests for another shuttle bus.' });
+        return;
+      }
+    }
+
     // Driver's default / currently selected bus (optional for Flexible Pool Drivers)
     const linkedBus = explicitBusId
       ? (db.prepare('SELECT * FROM shuttle_buses WHERE id = ?').get(explicitBusId) as ShuttleBusRecord | undefined)
       : user.shuttle_bus_id
       ? (db.prepare('SELECT * FROM shuttle_buses WHERE id = ?').get(Number(user.shuttle_bus_id)) as ShuttleBusRecord | undefined)
       : (db.prepare('SELECT * FROM shuttle_buses WHERE driver_user_id = ? LIMIT 1').get(user.id) as ShuttleBusRecord | undefined);
+    if (linkedBus?.id && (user.role !== 'DRV' || !explicitBusId)) {
+      busIdsOwnedByDriver.add(Number(linkedBus.id));
+    }
 
     const { stops } = loadShuttleCatalogRows(db);
     const stopById = new Map<number, ShuttleStopRecord>(stops.map((s) => [s.id, s]));
-
-    const busIdsOwnedByDriver = new Set<number>();
-    if (linkedBus?.id) busIdsOwnedByDriver.add(Number(linkedBus.id));
-    for (const b of availableBuses) {
-      if (b.driver_user_id && Number(b.driver_user_id) === Number(user.id)) {
-        busIdsOwnedByDriver.add(Number(b.id));
-      }
-    }
 
     let runRows: Array<any> = [];
     if (explicitBusId) {
@@ -3701,6 +3723,10 @@ export function registerShuttleRoutes(app: Express): void {
   app.post('/api/shuttle/driver/switch-bus', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), (req: Request, res: Response) => {
     const db = getDb();
     const user = req.user!;
+    if (user.role === 'DRV' && user.driver_kind && user.driver_kind !== 'SHUTTLE_BUS') {
+      res.status(403).json({ error: 'Only shuttle bus drivers can select or switch an active shuttle bus.' });
+      return;
+    }
     const targetUserId =
       (user.role === 'ADM' || user.role === 'FM') && req.body?.driver_user_id
         ? Number(req.body.driver_user_id)
@@ -3745,7 +3771,28 @@ export function registerShuttleRoutes(app: Express): void {
   app.post('/api/shuttle/driver/status', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), (req: Request, res: Response) => {
     const db = getDb();
     const user = req.user!;
-    let busId = req.body?.shuttle_bus_id ? Number(req.body.shuttle_bus_id) : null;
+    if (user.role === 'DRV' && user.driver_kind && user.driver_kind !== 'SHUTTLE_BUS') {
+      res.status(403).json({ error: 'Only shuttle bus drivers can report shuttle bus GPS status.' });
+      return;
+    }
+    const explicitBusId = req.body?.shuttle_bus_id ? Number(req.body.shuttle_bus_id) : null;
+    if (explicitBusId && user.role === 'DRV') {
+      const ownsBus =
+        (user.shuttle_bus_id && Number(user.shuttle_bus_id) === explicitBusId) ||
+        Boolean(db.prepare('SELECT 1 FROM shuttle_buses WHERE id = ? AND driver_user_id = ?').get(explicitBusId, user.id)) ||
+        Boolean(
+          db
+            .prepare(
+              "SELECT 1 FROM shuttle_schedule_runs WHERE bus_id = ? AND driver_user_id = ? AND status = 'PUBLISHED' AND trip_status IN ('IN_PROGRESS', 'SCHEDULED') LIMIT 1"
+            )
+            .get(explicitBusId, user.id)
+        );
+      if (!ownsBus) {
+        res.status(403).json({ error: 'You are not authorized to update GPS status for another shuttle bus.' });
+        return;
+      }
+    }
+    let busId = explicitBusId;
     if (!busId) {
       // Check active flexible run assigned to this driver first
       const activeRun = db
@@ -4982,7 +5029,11 @@ ${REPORT_PAGE_TOOLBAR_SCRIPT}
       )
       .all(waveId) as Array<any>;
 
-    const csvCell = (val: unknown) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+    const csvCell = (val: unknown) => {
+      const raw = String(val ?? '');
+      const safe = /^[=+@\t\r]/.test(raw) || (/^-.+/.test(raw) && !/^-\d+(\.\d+)?$/.test(raw)) ? `'${raw}` : raw;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
     const csvLines = [
       ['Service Date', 'Departure Time', 'Direction', 'NO BUS', 'Replacement Plate', 'RUTE BUS', 'Ticket Code', 'Passenger', 'Group', 'Seats', 'Pick-Up Stop', 'Drop-Off Stop', 'Status', 'Attendance']
         .map(csvCell)

@@ -469,6 +469,23 @@ export function createApp() {
     lockedUntil: number;
   }
   const failedLoginAttempts = new Map<string, AuthAttempt>();
+  const publicAuthRateMap = new Map<string, { count: number; windowStart: number }>();
+
+  const checkPublicAuthRateLimit = (req: Request, bucket: string, maxPer5Min = 25): boolean => {
+    const clientIp = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1').split(',')[0].trim();
+    const key = `${bucket}::${clientIp}`;
+    const now = Date.now();
+    const cur = publicAuthRateMap.get(key);
+    if (!cur || now - cur.windowStart > 300_000) {
+      publicAuthRateMap.set(key, { count: 1, windowStart: now });
+      return true;
+    }
+    if (cur.count >= maxPer5Min) {
+      return false;
+    }
+    cur.count += 1;
+    return true;
+  };
 
   // Cleanup expired lockout entries periodically
   const cleanupTimer = setInterval(() => {
@@ -476,6 +493,11 @@ export function createApp() {
     for (const [key, val] of failedLoginAttempts.entries()) {
       if (val.lockedUntil < now && now - val.firstAttemptAt > 600_000) {
         failedLoginAttempts.delete(key);
+      }
+    }
+    for (const [key, val] of publicAuthRateMap.entries()) {
+      if (now - val.windowStart > 300_000) {
+        publicAuthRateMap.delete(key);
       }
     }
   }, 300_000);
@@ -487,6 +509,10 @@ export function createApp() {
 
   // Privacy-first registration: requires ONLY nickname, department_id, group_username, password
   app.post('/api/auth/register', (req: Request, res: Response) => {
+    if (!checkPublicAuthRateLimit(req, 'register', 25)) {
+      res.status(429).json({ error: 'Too many registration attempts from this IP. Please wait a few minutes.' });
+      return;
+    }
     const db = getDb();
     const { nickname, department_id, group_username, password, requested_role, contact_number } = req.body ?? {};
 
@@ -570,6 +596,10 @@ export function createApp() {
 
   // Public Forgot Password Request (Admin-assisted direct reset + free WhatsApp Admin contact link)
   app.post('/api/auth/forgot-password', (req: Request, res: Response) => {
+    if (!checkPublicAuthRateLimit(req, 'forgot-password', 20)) {
+      res.status(429).json({ error: 'Too many password reset requests from this IP. Please wait a few minutes.' });
+      return;
+    }
     const db = getDb();
     const { group_username, username, contact_number, notes } = req.body ?? {};
     const rawUser = String(group_username || username || '').trim();
@@ -10321,9 +10351,35 @@ export function createApp() {
     const user = req.user!;
     const { latitude, longitude, accuracy_meters, capture_time, captured_at, permission_state, phone_state, driver_profile_id, shuttle_bus_id } = req.body ?? {};
 
-    const targetDriverProfileId = user.driver_profile_id || (driver_profile_id ? Number(driver_profile_id) : 1);
+    const targetDriverProfileId =
+      user.role === 'DRV'
+        ? user.driver_profile_id || 1
+        : user.driver_profile_id || (driver_profile_id ? Number(driver_profile_id) : 1);
     const requestedShuttleBusId = shuttle_bus_id ? Number(shuttle_bus_id) : null;
-    const isShuttleDriver = user.driver_kind === 'SHUTTLE_BUS' || Boolean(user.shuttle_bus_id) || Boolean(requestedShuttleBusId);
+    if (requestedShuttleBusId && user.role === 'DRV') {
+      if (user.driver_kind && user.driver_kind !== 'SHUTTLE_BUS') {
+        res.status(403).json({ error: 'Only shuttle bus drivers can report shuttle bus GPS telemetry.' });
+        return;
+      }
+      const ownsBus =
+        (user.shuttle_bus_id && Number(user.shuttle_bus_id) === requestedShuttleBusId) ||
+        Boolean(db.prepare('SELECT 1 FROM shuttle_buses WHERE id = ? AND driver_user_id = ?').get(requestedShuttleBusId, user.id)) ||
+        Boolean(
+          db
+            .prepare(
+              "SELECT 1 FROM shuttle_schedule_runs WHERE bus_id = ? AND driver_user_id = ? AND status = 'PUBLISHED' AND trip_status IN ('IN_PROGRESS', 'SCHEDULED') LIMIT 1"
+            )
+            .get(requestedShuttleBusId, user.id)
+        );
+      if (!ownsBus) {
+        res.status(403).json({ error: 'You are not authorized to report GPS telemetry for another shuttle bus.' });
+        return;
+      }
+    }
+    const isShuttleDriver =
+      user.driver_kind === 'SHUTTLE_BUS' ||
+      Boolean(user.shuttle_bus_id) ||
+      (user.role !== 'DRV' && Boolean(requestedShuttleBusId));
     const permState = permission_state || 'GRANTED';
     if (!['GRANTED', 'DENIED', 'UNAVAILABLE'].includes(permState)) {
       res.status(400).json({ error: 'Invalid permission_state' });
@@ -11822,7 +11878,11 @@ export function createApp() {
   app.get('/api/analytics/cost-allocation.csv', requireAuth, requireRoles(['ADM', 'FM', 'HWS']), (req: Request, res: Response) => {
     const db = getDb();
     const data = buildCostEfficiencyAndAllocation(db, String(req.query.month || ''));
-    const csvCell = (val: unknown) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+    const csvCell = (val: unknown) => {
+      const raw = String(val ?? '');
+      const safe = /^[=+@\t\r]/.test(raw) || (/^-.+/.test(raw) && !/^-\d+(\.\d+)?$/.test(raw)) ? `'${raw}` : raw;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
     const lines = [
       ['Month', 'Department', 'Code', 'Completed Trips', 'Total KM', 'Parking (IDR)', 'Toll (IDR)', 'Gas/EV (IDR)', 'Maintenance (IDR)', 'Other (IDR)', 'Total Operational Funds (IDR)'].map(csvCell).join(','),
       ...data.department_allocation.map((d) =>
@@ -11949,7 +12009,11 @@ export function createApp() {
   app.get('/api/analytics/driver-overtime.csv', requireAuth, requireRoles(['ADM', 'FM', 'HWS']), (req: Request, res: Response) => {
     const db = getDb();
     const data = buildDriverDutySummary(db, String(req.query.month || ''));
-    const csvCell = (val: unknown) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+    const csvCell = (val: unknown) => {
+      const raw = String(val ?? '');
+      const safe = /^[=+@\t\r]/.test(raw) || (/^-.+/.test(raw) && !/^-\d+(\.\d+)?$/.test(raw)) ? `'${raw}` : raw;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
     const lines = [
       ['Month', 'Driver Name', 'Work Days', 'Total Duty Hours', 'Regular Hours (<=9h/d)', 'Overtime Hours (>9h/d)', 'Meal Allowance Days', 'Today Duty Hours', 'Fatigue Level'].map(csvCell).join(','),
       ...data.drivers.map((d) =>
@@ -14834,8 +14898,8 @@ ${REPORT_PAGE_TOOLBAR_SCRIPT}
   });
 
   const appRoot = resolveAppRoot();
-  const LATEST_APK_VERSION_CODE = 11;
-  const LATEST_APK_VERSION_NAME = '1.8.0';
+  const LATEST_APK_VERSION_CODE = 12;
+  const LATEST_APK_VERSION_NAME = '1.9.0';
   const resolveApkPath = (): string | null => {
     const candidates = [
       path.join(appRoot, 'dist', 'GalaxyFleet.apk'),
@@ -14904,7 +14968,33 @@ ${REPORT_PAGE_TOOLBAR_SCRIPT}
       notifySoundUrl: '/api/app/sound/notify.wav',
       urgentSoundUrl: '/api/app/sound/urgent.wav',
       releaseNotes:
-        'Rilis v1.8.0: Perbaikan izin kamera langsung (WebView Camera Permission) untuk Scan QR Rute Bus & Tiket Penumpang, dukungan foto QR cadangan, QR tetap per rute (mis. Cakung, Blok M, Jatinegara) siap cetak & perbesar layar penuh, serta AI penggabungan rute.',
+        'Rilis v1.9.0: Update APK otomatis saat login + ringkasan fitur terbaru (What\'s New), pemesanan bus 3 langkah (batas H-1 14:30 WIB & pembatalan s/d 1 jam sebelum berangkat), pencarian titik jemput/turun individual dengan AI penggabungan rute terdekat, HUD navigasi multi-titik untuk pengemudi bus, serta penguatan keamanan lintas armada.',
+      whatsNew: [
+        {
+          id: 'auto-apk-update',
+          title: 'Automatic APK Update & Release Notes on Login',
+          description:
+            'Automatically checks and downloads the latest GalaxyFleet Android update upon sign-in while keeping your session active, and presents a clear summary of new improvements.',
+        },
+        {
+          id: 'simple-booking-cutoff',
+          title: 'Simplified 3-Tap Shuttle Booking & H-1 14:30 WIB Cut-Off',
+          description:
+            'Book up to 5 days in advance with closed waves automatically locked after H-1 14:30 WIB, free cancellation up to 1 hour before departure, and Emergency Production extra-time / late-booking approval.',
+        },
+        {
+          id: 'individual-stops-ai',
+          title: 'Individual Pick-Up / Drop-Off Search & Proximity AI Route Merging',
+          description:
+            'Search individual FM/Admin-approved main-road locations (To Work: Pick-Up -> SEIN-P; Go Home: SEIN-P -> Drop-Off) with GPS proximity AI suggestions to merge nearby routes.',
+        },
+        {
+          id: 'driver-multistop-qr',
+          title: 'Multi-Stop Bus Driver HUD, Fixed Route QR & Security Hardening',
+          description:
+            'Ordered PICKUP / DROP-OFF / PASS-THROUGH stop checklist with 1-tap Google Maps waypoints, <=300m approaching alerts, fixed printable Route QR posters, and stricter driver/manifest security.',
+        },
+      ],
     });
   });
 

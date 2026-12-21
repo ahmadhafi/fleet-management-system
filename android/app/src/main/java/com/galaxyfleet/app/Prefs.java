@@ -45,6 +45,32 @@ public final class Prefs {
         return clean;
     }
 
+    public static boolean isAllowedServerUrl(String url) {
+        if (url == null) return false;
+        String clean = url.trim();
+        if (clean.isEmpty()) return true;
+        if (!clean.startsWith("http://") && !clean.startsWith("https://")) {
+            clean = "https://" + clean;
+        }
+        try {
+            android.net.Uri uri = android.net.Uri.parse(clean);
+            String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase(java.util.Locale.ROOT) : "";
+            String host = uri.getHost() != null ? uri.getHost().toLowerCase(java.util.Locale.ROOT) : "";
+            if (host.isEmpty()) return false;
+            if ("https".equals(scheme)) return true;
+            if ("http".equals(scheme)) {
+                return "localhost".equals(host)
+                        || "127.0.0.1".equals(host)
+                        || "10.0.2.2".equals(host)
+                        || host.startsWith("192.168.")
+                        || host.startsWith("10.");
+            }
+            return false;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     public static void setServerUrl(Context ctx, String url) {
         if (url == null) return;
         String clean = url.trim();
@@ -55,6 +81,9 @@ public final class Prefs {
             clean = DEFAULT_SERVER_URL;
         } else if (!clean.startsWith("http://") && !clean.startsWith("https://")) {
             clean = "https://" + clean;
+        }
+        if (!isAllowedServerUrl(clean)) {
+            return;
         }
         sp(ctx).edit().putString(KEY_SERVER_URL, clean).apply();
     }

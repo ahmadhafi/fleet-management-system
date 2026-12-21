@@ -2087,4 +2087,135 @@ describe('Shuttle Bus Hardening (Paket A/B), Fleet Manager Batch Approval, PO, B
       .send({ wave_id: wave2000.id, pickup_stop_id: nonHub.id, dropoff_stop_id: hub.id, passenger_count: 1 });
     expect(reopenedBook.status).toBe(201);
   });
+
+  it('blocks COMPANY_CAR drivers and cross-bus IDOR/GPS spoofing, and neutralizes CSV formula injection', async () => {
+    const db = getDb();
+    const buses = db.prepare('SELECT id, bus_code FROM shuttle_buses WHERE is_active = 1 ORDER BY id ASC LIMIT 2').all() as Array<{
+      id: number;
+      bus_code: string;
+    }>;
+    expect(buses.length).toBeGreaterThanOrEqual(2);
+    const [bus1, bus2] = buses;
+
+    // 1. Create & login as a dedicated COMPANY_CAR driver
+    const carDrvCreate = await request(app)
+      .post('/api/users')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        nickname: 'Sec Company Car Driver',
+        group_username: 'sec_car_drv',
+        password: 'CarPassword@123',
+        role: 'DRV',
+        department_id: 1,
+      });
+    expect(carDrvCreate.status).toBe(201);
+    const carDrvLogin = await request(app).post('/api/auth/login').send({ group_username: 'sec_car_drv', password: 'CarPassword@123' });
+    expect(carDrvLogin.status).toBe(200);
+    const carDrvToken = carDrvLogin.body.token;
+
+    // COMPANY_CAR driver must be blocked (403) from shuttle bus driver endpoints
+    const carMyRuns = await request(app)
+      .get(`/api/shuttle/driver/my-runs?bus_id=${bus1.id}`)
+      .set('Authorization', `Bearer ${carDrvToken}`);
+    expect(carMyRuns.status).toBe(403);
+
+    const carSwitch = await request(app)
+      .post('/api/shuttle/driver/switch-bus')
+      .set('Authorization', `Bearer ${carDrvToken}`)
+      .send({ shuttle_bus_id: bus1.id });
+    expect(carSwitch.status).toBe(403);
+
+    const carStatus = await request(app)
+      .post('/api/shuttle/driver/status')
+      .set('Authorization', `Bearer ${carDrvToken}`)
+      .send({ shuttle_bus_id: bus1.id, is_online: true, latitude: -6.28, longitude: 107.13 });
+    expect(carStatus.status).toBe(403);
+
+    const carGpsSpoof = await request(app)
+      .post('/api/driver/location')
+      .set('Authorization', `Bearer ${carDrvToken}`)
+      .send({ shuttle_bus_id: bus1.id, latitude: -6.28, longitude: 107.13, permission_state: 'GRANTED' });
+    expect(carGpsSpoof.status).toBe(403);
+
+    // 2. Create a SHUTTLE_BUS driver assigned strictly to bus1 -> must be blocked (403) from accessing/spoofing bus2
+    const sDrvCreate = await request(app)
+      .post('/api/shuttle/bus-drivers')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        nickname: 'Sec Bus1 Driver',
+        group_username: 'sec_bus1_drv',
+        password: 'BusPassword@123',
+        shuttle_bus_id: bus1.id,
+      });
+    expect(sDrvCreate.status).toBe(201);
+    const sDrvLogin = await request(app).post('/api/auth/login').send({ group_username: 'sec_bus1_drv', password: 'BusPassword@123' });
+    expect(sDrvLogin.status).toBe(200);
+    const sDrvToken = sDrvLogin.body.token;
+
+    // Allowed for own bus1
+    const ownRuns = await request(app)
+      .get(`/api/shuttle/driver/my-runs?bus_id=${bus1.id}`)
+      .set('Authorization', `Bearer ${sDrvToken}`);
+    expect(ownRuns.status).toBe(200);
+
+    // Blocked (403) for another bus2
+    const otherRuns = await request(app)
+      .get(`/api/shuttle/driver/my-runs?bus_id=${bus2.id}`)
+      .set('Authorization', `Bearer ${sDrvToken}`);
+    expect(otherRuns.status).toBe(403);
+
+    const otherStatus = await request(app)
+      .post('/api/shuttle/driver/status')
+      .set('Authorization', `Bearer ${sDrvToken}`)
+      .send({ shuttle_bus_id: bus2.id, is_online: true, latitude: -6.28, longitude: 107.13 });
+    expect(otherStatus.status).toBe(403);
+
+    const otherGps = await request(app)
+      .post('/api/driver/location')
+      .set('Authorization', `Bearer ${sDrvToken}`)
+      .send({ shuttle_bus_id: bus2.id, latitude: -6.28, longitude: 107.13, permission_state: 'GRANTED' });
+    expect(otherGps.status).toBe(403);
+
+    // 3. CSV Formula Injection protection on shuttle manifest export
+    const targetDate = offsetWibDate(3);
+    const wavesRes = await request(app)
+      .get('/api/shuttle/waves')
+      .query({ service_date: targetDate })
+      .set('Authorization', `Bearer ${adminToken}`);
+    const wave = wavesRes.body.waves[0];
+    expect(wave).toBeTruthy();
+
+    const csvUserRes = await request(app)
+      .post('/api/users')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        nickname: '=CMD("calc")',
+        group_username: 'csv_inj_emp',
+        password: 'Password123!',
+        role: 'EMP',
+        department_id: 1,
+      });
+    expect(csvUserRes.status).toBe(201);
+    const csvUserLogin = await request(app).post('/api/auth/login').send({ group_username: 'csv_inj_emp', password: 'Password123!' });
+    const csvToken = csvUserLogin.body.token;
+
+    const hub = db.prepare('SELECT id FROM shuttle_stops WHERE is_hub = 1 LIMIT 1').get() as { id: number };
+    const nonHub = db.prepare('SELECT id FROM shuttle_stops WHERE is_hub = 0 AND is_active = 1 LIMIT 1').get() as { id: number };
+    const pickupId = wave.direction === 'INBOUND' ? nonHub.id : hub.id;
+    const dropoffId = wave.direction === 'INBOUND' ? hub.id : nonHub.id;
+
+    const orderRes = await request(app)
+      .post('/api/shuttle/orders')
+      .set('Authorization', `Bearer ${csvToken}`)
+      .send({ wave_id: wave.id, pickup_stop_id: pickupId, dropoff_stop_id: dropoffId, passenger_count: 1 });
+    expect(orderRes.status).toBe(201);
+
+    const csvRes = await request(app)
+      .get(`/api/shuttle/waves/${wave.id}/manifest.csv`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(csvRes.status).toBe(200);
+    // Formula cell MUST be prefixed with a single quote inside the quoted CSV cell
+    expect(csvRes.text).toContain(`"'=CMD(""calc"")"`);
+    expect(csvRes.text).not.toContain(`"=CMD(""calc"")"`);
+  });
 });

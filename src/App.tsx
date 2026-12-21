@@ -55,6 +55,7 @@ import {
   Maximize2,
   Minimize2,
   Settings,
+  Sparkles,
 } from 'lucide-react';
 import { apiRequest, getStoredToken, setStoredToken, urlBase64ToUint8Array } from './api';
 import { AppShell, AdminShell, type NavSection, type AdminModule } from './components/AppShell';
@@ -62,6 +63,7 @@ import { DriverScheduleCalendar, isHistoryTripRecord, todayLocalDateStr } from '
 import { BottomSheet, type SnapPoint } from './components/BottomSheet';
 import { ReceiptReportSheet, RECEIPT_REPORT_CATEGORIES, openPrintableHtmlDocument } from './components/ReceiptReportSheet';
 import { ReportPreviewHost, saveBlobAsFile } from './components/ReportPreviewModal';
+import { WhatsNewModal } from './components/WhatsNewModal';
 import {
   MapView,
   estimateRouteMetrics,
@@ -105,12 +107,44 @@ export interface GalaxyFleetNativeBridge {
   stopAlarm?: () => void;
   isAlarmRinging?: () => boolean;
   openBatterySettings?: () => void;
+  openAppSettings?: () => void;
+  getAppVersion?: () => string;
+  getAppVersionCode?: () => number;
+  checkForAppUpdate?: () => void;
+  autoUpdateOnLogin?: () => void;
 }
 
 declare global {
   interface Window {
     GalaxyFleetNative?: GalaxyFleetNativeBridge;
   }
+}
+
+function isInstalledApkOutdated(
+  installedVersionName: string | null,
+  installedVersionCode: number | null,
+  latestVersionName: string,
+  latestVersionCode: number
+): boolean {
+  if (installedVersionCode !== null && Number.isFinite(installedVersionCode) && installedVersionCode > 0 && latestVersionCode > 0) {
+    return installedVersionCode < latestVersionCode;
+  }
+  if (!installedVersionName) return false;
+  const parseParts = (v: string) =>
+    String(v)
+      .replace(/^v/i, '')
+      .split('.')
+      .map((n) => Number.parseInt(n, 10) || 0);
+  const a = parseParts(installedVersionName);
+  const b = parseParts(latestVersionName);
+  const len = Math.max(a.length, b.length, 3);
+  for (let i = 0; i < len; i++) {
+    const av = a[i] ?? 0;
+    const bv = b[i] ?? 0;
+    if (av < bv) return true;
+    if (av > bv) return false;
+  }
+  return false;
 }
 
 const LAST_ACTIVITY_STORAGE_KEY = 'gf_last_activity_ms';
@@ -678,11 +712,15 @@ export function App() {
   const [deferredInstallPrompt, setDeferredInstallPrompt] = useState<any>(null);
   const [pushSubscribed, setPushSubscribed] = useState<boolean>(false);
   const [showInstallGuideModal, setShowInstallGuideModal] = useState<boolean>(false);
-  const [latestApkMeta, setLatestApkMeta] = useState<{ versionCode: number; versionName: string; downloadUrl: string }>({
-    versionCode: 11,
-    versionName: '1.8.0',
-    downloadUrl: '/api/app/download-apk?v=1.8.0&c=11',
+  const [latestApkMeta, setLatestApkMeta] = useState<{ versionCode: number; versionName: string; downloadUrl: string; loaded?: boolean }>({
+    versionCode: 12,
+    versionName: '1.9.0',
+    downloadUrl: '/api/app/download-apk?v=1.9.0&c=12',
+    loaded: false,
   });
+  const [showWhatsNewModal, setShowWhatsNewModal] = useState<boolean>(false);
+  const [autoUpdateTriggered, setAutoUpdateTriggered] = useState<boolean>(false);
+  const loginUpdateCheckedKeyRef = useRef<string>('');
   const [activeAlarmRinging, setActiveAlarmRinging] = useState<boolean>(false);
   const lastAppFocusAtRef = useRef<number>(Date.now());
   const alarmSilencedAtRef = useRef<number>(0);
@@ -871,19 +909,97 @@ export function App() {
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!active || !data || !data.versionName) return;
-        const code = Number(data.versionCode || 9);
+        const code = Number(data.versionCode || 12);
         const name = String(data.versionName);
         setLatestApkMeta({
           versionCode: code,
           versionName: name,
           downloadUrl: String(data.downloadUrl || `/api/app/download-apk?v=${encodeURIComponent(name)}&c=${code}`),
+          loaded: true,
         });
       })
-      .catch(() => {});
+      .catch(() => {
+        if (active) {
+          setLatestApkMeta((prev) => ({ ...prev, loaded: true }));
+        }
+      });
     return () => {
       active = false;
     };
   }, []);
+
+  const isNativeApkEnv = typeof window !== 'undefined' && Boolean(window.GalaxyFleetNative);
+  const installedApkVersion = useMemo(() => {
+    if (!isNativeApkEnv) return null;
+    try {
+      const v = window.GalaxyFleetNative?.getAppVersion?.();
+      return v ? String(v).trim() : null;
+    } catch {
+      return null;
+    }
+  }, [isNativeApkEnv]);
+
+  const installedApkCode = useMemo(() => {
+    if (!isNativeApkEnv) return null;
+    try {
+      const c = window.GalaxyFleetNative?.getAppVersionCode?.();
+      const num = Number(c);
+      return Number.isFinite(num) && num > 0 ? num : null;
+    } catch {
+      return null;
+    }
+  }, [isNativeApkEnv]);
+
+  const isApkOutdated = useMemo(
+    () =>
+      isNativeApkEnv &&
+      isInstalledApkOutdated(installedApkVersion, installedApkCode, latestApkMeta.versionName, latestApkMeta.versionCode),
+    [isNativeApkEnv, installedApkVersion, installedApkCode, latestApkMeta.versionName, latestApkMeta.versionCode]
+  );
+
+  const handleTriggerNativeApkUpdate = useCallback(() => {
+    if (typeof window === 'undefined' || !window.GalaxyFleetNative) return;
+    try {
+      if (typeof window.GalaxyFleetNative.autoUpdateOnLogin === 'function') {
+        window.GalaxyFleetNative.autoUpdateOnLogin();
+      } else if (typeof window.GalaxyFleetNative.checkForAppUpdate === 'function') {
+        window.GalaxyFleetNative.checkForAppUpdate();
+      }
+      setAutoUpdateTriggered(true);
+    } catch {}
+  }, []);
+
+  const handleCloseWhatsNew = useCallback(() => {
+    if (user?.id) {
+      try {
+        localStorage.setItem(`gf_whats_new_seen_${user.id}`, latestApkMeta.versionName);
+      } catch {}
+    }
+    setShowWhatsNewModal(false);
+  }, [user?.id, latestApkMeta.versionName]);
+
+  // Automatically trigger APK update on login (for outdated Android APKs) & present What's New once per version
+  useEffect(() => {
+    if (!user?.id || !latestApkMeta.loaded) return;
+    const checkKey = `${user.id}::${latestApkMeta.versionName}::${latestApkMeta.versionCode}`;
+    if (loginUpdateCheckedKeyRef.current === checkKey) return;
+    loginUpdateCheckedKeyRef.current = checkKey;
+
+    if (isNativeApkEnv && isApkOutdated) {
+      handleTriggerNativeApkUpdate();
+      setShowWhatsNewModal(true);
+      return;
+    }
+
+    try {
+      const seenVersion = localStorage.getItem(`gf_whats_new_seen_${user.id}`);
+      if (seenVersion !== latestApkMeta.versionName) {
+        setShowWhatsNewModal(true);
+      }
+    } catch {
+      setShowWhatsNewModal(true);
+    }
+  }, [user?.id, latestApkMeta.loaded, latestApkMeta.versionName, latestApkMeta.versionCode, isNativeApkEnv, isApkOutdated, handleTriggerNativeApkUpdate]);
 
   // Navigation & Presentation State
   const [navSection, setNavSection] = useState<NavSection>('HOME');
@@ -2853,6 +2969,9 @@ export function App() {
       setShowProfileModal(false);
       setShowSettingsModal(false);
       setShowAdminNotifTesterModal(false);
+      setShowWhatsNewModal(false);
+      setAutoUpdateTriggered(false);
+      loginUpdateCheckedKeyRef.current = '';
       try {
         window.GalaxyFleetNative?.stopAlarm?.();
         window.GalaxyFleetNative?.clearSession?.();
@@ -2877,6 +2996,9 @@ export function App() {
     setShowProfileModal(false);
     setShowSettingsModal(false);
     setShowAdminNotifTesterModal(false);
+    setShowWhatsNewModal(false);
+    setAutoUpdateTriggered(false);
+    loginUpdateCheckedKeyRef.current = '';
     try {
       await apiRequest('/api/auth/logout', { method: 'POST' });
     } catch {
@@ -11311,6 +11433,17 @@ export function App() {
                     }}
                   />
                 )}
+                <ListRow
+                  icon={<Sparkles size={18} style={{ color: 'var(--color-samsung-blue)' }} />}
+                  title={t("What's New in GalaxyFleet")}
+                  subtitle={`${t('View latest release notes & app updates')} (v${latestApkMeta.versionName})`}
+                  showChevron
+                  id="settings-open-whats-new-btn"
+                  onClick={() => {
+                    setShowSettingsModal(false);
+                    setShowWhatsNewModal(true);
+                  }}
+                />
                 {!(typeof window !== 'undefined' && window.GalaxyFleetNative) && (
                   <ListRow
                     icon={<Smartphone size={18} />}
@@ -11322,7 +11455,7 @@ export function App() {
                 )}
               </div>
 
-              {typeof window !== 'undefined' && window.GalaxyFleetNative ? (
+              {isNativeApkEnv ? (
                 <div
                   style={{
                     padding: '12px 14px',
@@ -11336,7 +11469,9 @@ export function App() {
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 700, fontSize: '13px', color: 'var(--color-text-primary)' }}>
                     <Smartphone size={16} style={{ color: 'var(--color-samsung-blue)' }} />
-                    <span>{t('Installed App')} • GalaxyFleet Android v1.6.2</span>
+                    <span>
+                      {t('Installed App')} • GalaxyFleet Android v{installedApkVersion || latestApkMeta.versionName}
+                    </span>
                   </div>
                   <div className="type-caption">
                     {t('Stay updated effortlessly with automatic background checks.')}
@@ -11355,6 +11490,21 @@ export function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {user && (
+        <WhatsNewModal
+          isOpen={showWhatsNewModal}
+          onClose={handleCloseWhatsNew}
+          latestVersionName={latestApkMeta.versionName}
+          latestVersionCode={latestApkMeta.versionCode}
+          downloadUrl={latestApkMeta.downloadUrl}
+          isNativeApk={isNativeApkEnv}
+          installedApkVersion={installedApkVersion}
+          isApkOutdated={isApkOutdated}
+          autoUpdateTriggered={autoUpdateTriggered}
+          onTriggerNativeUpdate={handleTriggerNativeApkUpdate}
+        />
       )}
 
       {activeAlarmRinging && user && (

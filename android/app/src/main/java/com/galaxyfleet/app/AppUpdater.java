@@ -29,7 +29,9 @@ public final class AppUpdater {
     private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final AtomicBoolean DOWNLOADING = new AtomicBoolean(false);
-    private static final String USER_AGENT = "GalaxyFleetAndroidAPK/1.1";
+    private static final String USER_AGENT = "GalaxyFleetAndroidAPK/1.9";
+    private static volatile File pendingApkFile = null;
+    private static volatile long lastAutoLoginTriggerMs = 0L;
 
     private AppUpdater() {}
 
@@ -56,6 +58,18 @@ public final class AppUpdater {
         }
     }
 
+    /** Resumes APK installation automatically once the user grants 'Install unknown apps' and returns to the app. */
+    public static void resumePendingInstallIfAllowed(Activity activity) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+        File pending = pendingApkFile;
+        if (pending == null || !pending.exists()) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !activity.getPackageManager().canRequestPackageInstalls()) {
+            return;
+        }
+        pendingApkFile = null;
+        launchInstaller(activity, pending);
+    }
+
     /** Silently downloads updated alert WAVs from server when soundVersion changes (zero user action). */
     public static void syncRemoteSoundsAsync(Context ctx) {
         final Context appCtx = ctx.getApplicationContext();
@@ -64,6 +78,50 @@ public final class AppUpdater {
                 JSONObject meta = fetchVersionManifest(appCtx);
                 if (meta != null) {
                     syncSoundsFromManifest(appCtx, meta);
+                }
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    /**
+     * Triggered automatically whenever a user logs in (or opens an authenticated session).
+     * Immediately downloads and launches the latest APK update if remoteCode > localCode without waiting for manual Settings clicks.
+     */
+    public static void autoUpdateOnLogin(Activity activity) {
+        if (activity == null || activity.isFinishing()) return;
+        long now = System.currentTimeMillis();
+        if (now - lastAutoLoginTriggerMs < 90_000L || DOWNLOADING.get()) {
+            return;
+        }
+        lastAutoLoginTriggerMs = now;
+        final Context appCtx = activity.getApplicationContext();
+
+        EXECUTOR.execute(() -> {
+            try {
+                JSONObject meta = fetchVersionManifest(appCtx);
+                if (meta == null) return;
+                syncSoundsFromManifest(appCtx, meta);
+
+                long remoteCode = meta.optLong("versionCode", 0L);
+                long localCode = getInstalledVersionCode(appCtx);
+                boolean apkAvailable = meta.optBoolean("apkAvailable", true);
+                String remoteName = meta.optString("versionName", String.valueOf(remoteCode));
+                String apkRelUrl = meta.optString("downloadUrl", meta.optString("apkUrl", "/GalaxyFleet.apk"));
+                if (apkRelUrl == null || apkRelUrl.trim().isEmpty()) {
+                    apkRelUrl = meta.optString("apkUrl", "/GalaxyFleet.apk");
+                }
+
+                if (apkAvailable && remoteCode > localCode) {
+                    final String fullApkUrl = resolveUrl(Prefs.getServerUrl(appCtx), apkRelUrl);
+                    MAIN.post(() -> {
+                        if (activity.isFinishing() || activity.isDestroyed()) return;
+                        Toast.makeText(
+                                appCtx,
+                                "Update GalaxyFleet v" + remoteName + " tersedia. Mengunduh otomatis...",
+                                Toast.LENGTH_LONG
+                        ).show();
+                        downloadAndInstallApk(activity, fullApkUrl, remoteCode);
+                    });
                 }
             } catch (Throwable ignored) {}
         });
@@ -98,13 +156,14 @@ public final class AppUpdater {
                 long localCode = getInstalledVersionCode(appCtx);
                 boolean apkAvailable = meta.optBoolean("apkAvailable", true);
                 String remoteName = meta.optString("versionName", String.valueOf(remoteCode));
-                String apkRelUrl = meta.optString("apkUrl", "/GalaxyFleet.apk");
+                String apkRelUrl = meta.optString("downloadUrl", meta.optString("apkUrl", "/GalaxyFleet.apk"));
+                if (apkRelUrl == null || apkRelUrl.trim().isEmpty()) {
+                    apkRelUrl = meta.optString("apkUrl", "/GalaxyFleet.apk");
+                }
                 String notes = meta.optString("releaseNotes", "Pembaruan aplikasi GalaxyFleet tersedia.");
 
                 if (apkAvailable && remoteCode > localCode) {
-                    String fullApkUrl = apkRelUrl.startsWith("http")
-                            ? apkRelUrl
-                            : Prefs.getServerUrl(appCtx) + (apkRelUrl.startsWith("/") ? apkRelUrl : "/" + apkRelUrl);
+                    String fullApkUrl = resolveUrl(Prefs.getServerUrl(appCtx), apkRelUrl);
                     MAIN.post(() -> {
                         if (activity.isFinishing() || activity.isDestroyed()) return;
                         new AlertDialog.Builder(activity)
@@ -162,9 +221,10 @@ public final class AppUpdater {
         if (activity.isFinishing() || activity.isDestroyed()) return;
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !activity.getPackageManager().canRequestPackageInstalls()) {
+                pendingApkFile = apkFile;
                 new AlertDialog.Builder(activity)
                         .setTitle("Izinkan Update Otomatis")
-                        .setMessage("Aktifkan 'Izinkan dari sumber ini' satu kali saja agar GalaxyFleet bisa langsung memasang pembaruan berikutnya secara otomatis.")
+                        .setMessage("Aktifkan 'Izinkan dari sumber ini' satu kali saja agar GalaxyFleet bisa langsung memasang pembaruan secara otomatis saat kembali ke aplikasi.")
                         .setPositiveButton("Buka Pengaturan", (d, w) -> {
                             try {
                                 Intent permIntent = new Intent(
@@ -179,6 +239,7 @@ public final class AppUpdater {
                 return;
             }
 
+            pendingApkFile = null;
             Uri apkUri = FileProvider.getUriForFile(
                     activity,
                     activity.getPackageName() + ".fileprovider",

@@ -159,7 +159,7 @@ export function registerBackupRoutes(app: Express): void {
       let targetName = '';
 
       if (requested) {
-        if (!BACKUP_FILE_RE.test(requested)) {
+        if (!BACKUP_FILE_RE.test(requested) || path.basename(requested) !== requested || requested.includes('..')) {
           res.status(400).json({ error: 'Invalid backup filename' });
           return;
         }

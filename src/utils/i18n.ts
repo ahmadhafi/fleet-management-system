@@ -2350,6 +2350,8 @@ export const TRANSLATION_ITEMS: TranslationItem[] = [
   { en: 'Repeat No-Show Reliability Report', id: 'Laporan Kedisiplinan No-Show Berulang', ko: '반복 노쇼(No-Show) 현황 리포트' },
   { en: 'No passenger no-shows recorded in this period.', id: 'Tidak ada penumpang No-Show tercatat pada periode ini.', ko: '해당 기간에 기록된 노쇼 탑승객이 없습니다.' },
   { en: 'Bus is currently full; you will be auto-confirmed if a seat opens.', id: 'Bus saat ini penuh; Anda akan otomatis terkonfirmasi jika ada kursi kosong.', ko: '현재 버스가 만석입니다. 빈 좌석이 생기면 자동으로 확정됩니다.' },
+  { en: "What's New in GalaxyFleet", id: 'Apa yang Baru di GalaxyFleet', ko: 'GalaxyFleet 새 기능 안내' },
+  { en: 'View latest release notes & app updates', id: 'Lihat catatan rilis & pembaruan aplikasi terbaru', ko: '최신 릴리스 노트 및 앱 업데이트 보기' },
 ];
 
 /**

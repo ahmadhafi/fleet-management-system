@@ -74,6 +74,25 @@ public class MainActivity extends AppCompatActivity {
     private Uri pendingCameraPhotoUri;
     private PermissionRequest pendingWebPermissionRequest;
     private boolean fsiDialogShown = false;
+    private volatile String lastLoadedWebUrl = "";
+
+    private boolean isTrustedOriginUrl(String rawUrl) {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) return false;
+        try {
+            Uri uri = Uri.parse(rawUrl.trim());
+            String host = uri.getHost() != null ? uri.getHost().toLowerCase(Locale.ROOT) : "";
+            if (host.isEmpty()) return false;
+            String serverHost = Uri.parse(Prefs.getServerUrl(MainActivity.this)).getHost();
+            return (serverHost != null && host.equalsIgnoreCase(serverHost))
+                    || host.equals("galaxyfleet.web.id")
+                    || host.endsWith(".galaxyfleet.web.id")
+                    || "localhost".equals(host)
+                    || "127.0.0.1".equals(host)
+                    || "10.0.2.2".equals(host);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
 
     private final ActivityResultLauncher<Intent> fileChooserLauncher = registerForActivityResult(
             new ActivityResultContracts.StartActivityForResult(),
@@ -176,6 +195,7 @@ public class MainActivity extends AppCompatActivity {
         super.onResume();
         stopActiveAlarmAndOverlay();
         CookieManager.getInstance().flush();
+        AppUpdater.resumePendingInstallIfAllowed(this);
     }
 
     @Override
@@ -270,11 +290,12 @@ public class MainActivity extends AppCompatActivity {
         ws.setDomStorageEnabled(true);
         ws.setDatabaseEnabled(true);
         ws.setGeolocationEnabled(true);
-        ws.setAllowFileAccess(true);
+        ws.setAllowFileAccess(false);
+        ws.setAllowContentAccess(true);
         ws.setMediaPlaybackRequiresUserGesture(false);
         ws.setCacheMode(WebSettings.LOAD_DEFAULT);
         ws.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        ws.setUserAgentString(ws.getUserAgentString() + " GalaxyFleetAndroidAPK/1.0");
+        ws.setUserAgentString(ws.getUserAgentString() + " GalaxyFleetAndroidAPK/1.9");
 
         CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);
@@ -306,16 +327,20 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 pageLoadFailed = false;
+                lastLoadedWebUrl = url != null ? url : "";
                 super.onPageStarted(view, url, favicon);
             }
 
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
+                lastLoadedWebUrl = url != null ? url : "";
                 if (!pageLoadFailed) {
                     offlineOverlay.setVisibility(View.GONE);
                 }
-                injectNativeTokenWatcher(view);
+                if (isTrustedOriginUrl(url)) {
+                    injectNativeTokenWatcher(view);
+                }
             }
 
             @Override
@@ -356,7 +381,8 @@ public class MainActivity extends AppCompatActivity {
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
             public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback callback) {
-                callback.invoke(origin, true, false);
+                boolean trusted = isTrustedOriginUrl(origin);
+                callback.invoke(origin, trusted, false);
             }
 
             @Override
@@ -861,6 +887,7 @@ public class MainActivity extends AppCompatActivity {
     public class NativeBridge {
         @JavascriptInterface
         public void syncDriverState(String token, String role, String nickname, boolean gpsActive, boolean inTrip) {
+            if (!isTrustedOriginUrl(lastLoadedWebUrl)) return;
             if (token == null || token.trim().isEmpty()) {
                 clearSession();
                 return;
@@ -882,11 +909,15 @@ public class MainActivity extends AppCompatActivity {
                 if (tokenChanged || roleChanged) {
                     maybePromptDriverBackgroundRequirements();
                 }
+                if (tokenChanged) {
+                    AppUpdater.autoUpdateOnLogin(MainActivity.this);
+                }
             });
         }
 
         @JavascriptInterface
         public void syncTokenAuto(String token) {
+            if (!isTrustedOriginUrl(lastLoadedWebUrl)) return;
             if (token == null || token.trim().isEmpty()) return;
             boolean isNew = !token.trim().equals(Prefs.getAuthToken(MainActivity.this));
             if (!isNew) return;
@@ -894,11 +925,13 @@ public class MainActivity extends AppCompatActivity {
             runOnUiThread(() -> {
                 startOrSyncService();
                 maybePromptDriverBackgroundRequirements();
+                AppUpdater.autoUpdateOnLogin(MainActivity.this);
             });
         }
 
         @JavascriptInterface
         public void setShuttleBusId(long busId) {
+            if (!isTrustedOriginUrl(lastLoadedWebUrl)) return;
             Prefs.setShuttleBusId(MainActivity.this, Math.max(0L, busId));
         }
 
@@ -913,6 +946,7 @@ public class MainActivity extends AppCompatActivity {
 
         @JavascriptInterface
         public void triggerTestAlert(int delaySeconds) {
+            if (!isTrustedOriginUrl(lastLoadedWebUrl)) return;
             try {
                 Intent svc = new Intent(MainActivity.this, FleetForegroundService.class);
                 svc.setAction(FleetForegroundService.ACTION_TRIGGER_TEST_ALERT);
@@ -955,6 +989,8 @@ public class MainActivity extends AppCompatActivity {
 
         @JavascriptInterface
         public void setServerUrl(String url) {
+            if (!isTrustedOriginUrl(lastLoadedWebUrl)) return;
+            if (!Prefs.isAllowedServerUrl(url)) return;
             Prefs.setServerUrl(MainActivity.this, url);
             runOnUiThread(MainActivity.this::loadMainPage);
         }
@@ -962,6 +998,11 @@ public class MainActivity extends AppCompatActivity {
         @JavascriptInterface
         public void checkForAppUpdate() {
             runOnUiThread(() -> AppUpdater.checkAndPromptAppUpdate(MainActivity.this, true));
+        }
+
+        @JavascriptInterface
+        public void autoUpdateOnLogin() {
+            runOnUiThread(() -> AppUpdater.autoUpdateOnLogin(MainActivity.this));
         }
 
         @JavascriptInterface
@@ -1020,9 +1061,14 @@ public class MainActivity extends AppCompatActivity {
         /** Save a base64-encoded file (e.g. report PDF) into the public Downloads folder and open it. */
         @JavascriptInterface
         public boolean saveBase64File(String base64, String fileName, String mimeType) {
+            if (!isTrustedOriginUrl(lastLoadedWebUrl)) return false;
             try {
                 byte[] bytes = android.util.Base64.decode(base64, android.util.Base64.DEFAULT);
-                String name = (fileName == null || fileName.trim().isEmpty()) ? "GalaxyFleet_Report.pdf" : fileName.trim();
+                String rawName = (fileName == null || fileName.trim().isEmpty()) ? "GalaxyFleet_Report.pdf" : fileName.trim();
+                String name = new File(rawName).getName().replaceAll("[^a-zA-Z0-9._-]", "_");
+                if (name.isEmpty() || ".".equals(name) || "..".equals(name)) {
+                    name = "GalaxyFleet_Report.pdf";
+                }
                 String mime = (mimeType == null || mimeType.trim().isEmpty()) ? "application/pdf" : mimeType.trim();
                 Uri uri;
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -1067,6 +1113,11 @@ public class MainActivity extends AppCompatActivity {
         @JavascriptInterface
         public String getAppVersion() {
             return AppUpdater.getInstalledVersionName(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public long getAppVersionCode() {
+            return AppUpdater.getInstalledVersionCode(MainActivity.this);
         }
 
         @JavascriptInterface
