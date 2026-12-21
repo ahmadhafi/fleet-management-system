@@ -173,6 +173,14 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
     sequence_order: '35',
     est_minutes_from_hub: '25',
   });
+  const [editingStopId, setEditingStopId] = useState<number | null>(null);
+  const [editStopForm, setEditStopForm] = useState({
+    name: '',
+    road_name: '',
+    road_type: 'PRIMARY_ARTERIAL' as 'TOLL_EXIT' | 'PRIMARY_ARTERIAL',
+    latitude: '',
+    longitude: '',
+  });
 
   const notify = (type: 'success' | 'info' | 'danger', text: string) => {
     onStatusBanner?.({ type, text });
@@ -3144,43 +3152,149 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
           </form>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-            {nonHubStops.map((s) => (
-              <div
-                key={s.id}
-                style={{
-                  padding: '8px 10px',
-                  borderRadius: '10px',
-                  border: '1px solid var(--color-border)',
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  gap: '8px',
-                  flexWrap: 'wrap',
-                }}
-              >
-                <div>
-                  <div style={{ fontWeight: 800, fontSize: '13px' }}>
-                    {s.name} <span style={{ color: '#0072de' }}>[{t(s.road_type)}]</span>
-                  </div>
-                  <div className="type-caption">
-                    {s.corridor_name} • {s.road_name} • ~{s.est_minutes_from_hub}m
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  className="gf-btn gf-btn-secondary gf-btn-sm pressable"
-                  onClick={async () => {
-                    await apiRequest(`/api/shuttle/stops/${s.id}`, {
-                      method: 'PATCH',
-                      body: JSON.stringify({ is_active: Number(s.is_active) === 1 ? 0 : 1 }),
-                    });
-                    await loadAdminShuttleData(true);
+            {nonHubStops.map((s) => {
+              const isEditing = editingStopId === Number(s.id);
+              return (
+                <div
+                  key={s.id}
+                  style={{
+                    padding: '8px 10px',
+                    borderRadius: '10px',
+                    border: '1px solid var(--color-border)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '8px',
                   }}
                 >
-                  {Number(s.is_active) === 1 ? t('Active') : t('Disabled')}
-                </button>
-              </div>
-            ))}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <div>
+                      <div style={{ fontWeight: 800, fontSize: '13px' }}>
+                        {s.name} <span style={{ color: '#0072de' }}>[{t(s.road_type)}]</span>
+                      </div>
+                      <div className="type-caption">
+                        {s.corridor_name} • {s.road_name} • ~{s.est_minutes_from_hub}m
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                        onClick={() => {
+                          if (isEditing) {
+                            setEditingStopId(null);
+                          } else {
+                            setEditingStopId(Number(s.id));
+                            setEditStopForm({
+                              name: String(s.name || ''),
+                              road_name: String(s.road_name || ''),
+                              road_type: (s.road_type === 'TOLL_EXIT' ? 'TOLL_EXIT' : 'PRIMARY_ARTERIAL'),
+                              latitude: String(s.latitude ?? ''),
+                              longitude: String(s.longitude ?? ''),
+                            });
+                          }
+                        }}
+                      >
+                        {isEditing ? t('Cancel') : t('Edit')}
+                      </button>
+                      <button
+                        type="button"
+                        className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                        onClick={async () => {
+                          await apiRequest(`/api/shuttle/stops/${s.id}`, {
+                            method: 'PATCH',
+                            body: JSON.stringify({ is_active: Number(s.is_active) === 1 ? 0 : 1 }),
+                          });
+                          await loadAdminShuttleData(true);
+                        }}
+                      >
+                        {Number(s.is_active) === 1 ? t('Active') : t('Disabled')}
+                      </button>
+                    </div>
+                  </div>
+                  {isEditing && (
+                    <div
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))',
+                        gap: '6px',
+                        paddingTop: '6px',
+                        borderTop: '1px solid var(--color-border)',
+                      }}
+                    >
+                      <input
+                        type="text"
+                        className="gf-input"
+                        placeholder={t('Point Name')}
+                        value={editStopForm.name}
+                        onChange={(e) => setEditStopForm((p) => ({ ...p, name: e.target.value }))}
+                      />
+                      <input
+                        type="text"
+                        className="gf-input"
+                        placeholder={t('Road Name')}
+                        value={editStopForm.road_name}
+                        onChange={(e) => setEditStopForm((p) => ({ ...p, road_name: e.target.value }))}
+                      />
+                      <select
+                        className="gf-select"
+                        value={editStopForm.road_type}
+                        onChange={(e) =>
+                          setEditStopForm((p) => ({ ...p, road_type: e.target.value as 'TOLL_EXIT' | 'PRIMARY_ARTERIAL' }))
+                        }
+                      >
+                        <option value="TOLL_EXIT">TOLL_EXIT</option>
+                        <option value="PRIMARY_ARTERIAL">PRIMARY_ARTERIAL</option>
+                      </select>
+                      <input
+                        type="number"
+                        step="0.000001"
+                        className="gf-input"
+                        placeholder="Latitude"
+                        value={editStopForm.latitude}
+                        onChange={(e) => setEditStopForm((p) => ({ ...p, latitude: e.target.value }))}
+                      />
+                      <input
+                        type="number"
+                        step="0.000001"
+                        className="gf-input"
+                        placeholder="Longitude"
+                        value={editStopForm.longitude}
+                        onChange={(e) => setEditStopForm((p) => ({ ...p, longitude: e.target.value }))}
+                      />
+                      <button
+                        type="button"
+                        className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                        disabled={busy || !editStopForm.name.trim()}
+                        onClick={async () => {
+                          setBusy(true);
+                          try {
+                            await apiRequest(`/api/shuttle/stops/${s.id}`, {
+                              method: 'PATCH',
+                              body: JSON.stringify({
+                                name: editStopForm.name.trim(),
+                                road_name: editStopForm.road_name.trim(),
+                                road_type: editStopForm.road_type,
+                                latitude: Number(editStopForm.latitude),
+                                longitude: Number(editStopForm.longitude),
+                              }),
+                            });
+                            setEditingStopId(null);
+                            notify('success', t('Individual pick-up/drop-off point updated.'));
+                            await loadAdminShuttleData(true);
+                          } catch (err: any) {
+                            notify('danger', t(err?.message || 'Failed to update stop point.'));
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                      >
+                        {t('Save Point')}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </div>
         </div>

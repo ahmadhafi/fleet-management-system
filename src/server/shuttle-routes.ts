@@ -252,8 +252,11 @@ async function calculateMainRoadBusRoute(
 
 function ensureDefaultWavesForDate(db: AppDatabase, serviceDate: string) {
   const ins = db.prepare(`
-    INSERT OR IGNORE INTO shuttle_waves (service_date, departure_time, direction, title, shift_code, is_ot_active, status)
-    VALUES (?, ?, ?, ?, ?, 0, 'OPEN')
+    INSERT OR IGNORE INTO shuttle_waves (
+      service_date, departure_time, direction, title, shift_code, is_ot_active,
+      booking_deadline_days_before, booking_deadline_time, status
+    )
+    VALUES (?, ?, ?, ?, ?, 0, ?, ?, 'OPEN')
   `);
   const updTitle = db.prepare(`
     UPDATE shuttle_waves
@@ -261,7 +264,15 @@ function ensureDefaultWavesForDate(db: AppDatabase, serviceDate: string) {
     WHERE service_date = ? AND departure_time = ? AND direction = ? AND status = 'OPEN'
   `);
   for (const w of DEFAULT_SHUTTLE_WAVES) {
-    ins.run(serviceDate, w.departureTime, w.direction, w.title, w.shiftCode);
+    ins.run(
+      serviceDate,
+      w.departureTime,
+      w.direction,
+      w.title,
+      w.shiftCode,
+      DEFAULT_BOOKING_DEADLINE_DAYS_BEFORE,
+      DEFAULT_BOOKING_DEADLINE_TIME
+    );
     updTitle.run(w.title, w.shiftCode, serviceDate, w.departureTime, w.direction);
   }
   // Remove legacy 06:00 INBOUND wave only if it has zero orders and zero runs

@@ -1556,6 +1556,13 @@ function initializeSchema(db: AppDatabase) {
     } catch {}
   }
 
+  // Upgrade existing upcoming waves created under the old 14:00 default to the new 14:30 WIB default
+  try {
+    db.exec(
+      "UPDATE shuttle_waves SET booking_deadline_time = '14:30' WHERE booking_deadline_time = '14:00' AND service_date >= date('now', '+7 hours');"
+    );
+  } catch {}
+
   // Idempotently upgrade existing production shuttle_orders tables whose CHECK constraint predates 'WAITLISTED'
   try {
     const tbl = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'shuttle_orders'").get() as { sql?: string } | undefined;

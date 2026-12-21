@@ -1635,83 +1635,175 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
             );
           })()}
 
-          {/* Step 3: Simple Single-Field Stop Picker (Factory Hub auto-locked, quick search + Usual Stop + any hangout/mall stop) */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '7px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-              <label className="type-caption" style={{ fontWeight: 700, margin: 0 }}>
-                {orderDirection === 'OUTBOUND'
-                  ? `3. ${t('SEIN-P Factory')} → ${t('Choose Drop-Off Stop')} *`
-                  : `3. ${t('Choose Pick-Up Stop')} → ${t('SEIN-P Factory')} *`}
-              </label>
-              {usualStopId && (() => {
-                const us = nonHubStops.find((s) => String(s.id) === usualStopId);
-                if (!us) return null;
-                return (
-                  <button
-                    type="button"
-                    className="gf-chip pressable"
-                    style={{ fontSize: '11px', padding: '3px 8px' }}
-                    onClick={() => {
-                      if (orderDirection === 'OUTBOUND') setDropoffStopId(String(us.id));
-                      else setPickupStopId(String(us.id));
-                      setStopSearch('');
-                    }}
-                  >
-                    {t('My Usual Stop')}: {us.short_label || us.name}
-                  </button>
-                );
-              })()}
-            </div>
+          {/* Step 3: Individual Pick-Up / Drop-Off Point Search (Approved by FM/Admin only — AI merges nearby points) */}
+          {(() => {
+            const activeStopId = orderDirection === 'OUTBOUND' ? dropoffStopId : pickupStopId;
+            const setActiveStopId = orderDirection === 'OUTBOUND' ? setDropoffStopId : setPickupStopId;
+            const selectedPoint = nonHubStops.find((s) => String(s.id) === String(activeStopId)) || null;
+            const q = stopSearch.trim().toLowerCase();
+            const matchingIndividualPoints = nonHubStops.filter((s) => {
+              if (!q) return true;
+              const hay = `${s.name || ''} ${s.short_label || ''} ${s.road_name || ''} ${s.corridor_name || ''}`.toLowerCase();
+              return hay.includes(q);
+            });
 
-            <input
-              id="shuttle-stop-quick-search"
-              type="text"
-              className="gf-input"
-              style={{ height: '36px', fontSize: '12.5px' }}
-              placeholder={t('Search stop, mall, or area (e.g. Cikarang, Summarecon, Blok M)...')}
-              value={stopSearch}
-              onChange={(e) => setStopSearch(e.target.value)}
-            />
+            return (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <label className="type-caption" style={{ fontWeight: 700, margin: 0 }}>
+                    {orderDirection === 'OUTBOUND'
+                      ? `3. ${t('Pick-Up')}: ${t('SEIN-P Factory')} → ${t('Drop-Off Point')} *`
+                      : `3. ${t('Pick-Up Point')} * → ${t('Drop-Off')}: ${t('SEIN-P Factory')}`}
+                  </label>
+                  {usualStopId && (() => {
+                    const us = nonHubStops.find((s) => String(s.id) === usualStopId);
+                    if (!us) return null;
+                    return (
+                      <button
+                        type="button"
+                        className="gf-chip pressable"
+                        style={{ fontSize: '11px', padding: '3px 8px' }}
+                        onClick={() => {
+                          setActiveStopId(String(us.id));
+                          setStopSearch('');
+                        }}
+                      >
+                        {t('My Usual Stop')}: {us.name}
+                      </button>
+                    );
+                  })()}
+                </div>
 
-            {orderDirection === 'OUTBOUND' ? (
-              <select
-                id="shuttle-order-dropoff-select"
-                className="gf-select"
-                value={dropoffStopId}
-                onChange={(e) => setDropoffStopId(e.target.value)}
-              >
-                {stopsByCorridor.map((g) => (
-                  <optgroup key={g.code} label={g.name}>
-                    {g.stops.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name} — {s.road_name} [{s.road_type === 'TOLL_EXIT' ? t('Toll Exit') : t('Main Road')}]
-                      </option>
-                    ))}
-                  </optgroup>
-                ))}
-              </select>
-            ) : (
-              <select
-                id="shuttle-order-pickup-select"
-                className="gf-select"
-                value={pickupStopId}
-                onChange={(e) => setPickupStopId(e.target.value)}
-              >
-                {stopsByCorridor.map((g) => (
-                  <optgroup key={g.code} label={g.name}>
-                    {g.stops.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name} — {s.road_name} [{s.road_type === 'TOLL_EXIT' ? t('Toll Exit') : t('Main Road')}]
-                      </option>
-                    ))}
-                  </optgroup>
-                ))}
-              </select>
-            )}
-            <div className="type-caption" style={{ fontSize: '11px' }}>
-              {t('You can pick a different stop for any day (e.g. mall, hangout, or shopping area along approved bus routes).')}
-            </div>
-          </div>
+                {/* Clear Pick-Up / Drop-Off Policy Summary */}
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: '1fr 1fr',
+                    gap: '6px',
+                    padding: '8px 10px',
+                    borderRadius: '10px',
+                    background: 'var(--color-bg-subtle)',
+                    border: '1px solid var(--color-border)',
+                    fontSize: '11.5px',
+                  }}
+                >
+                  <div>
+                    <div className="type-caption" style={{ fontSize: '10px', fontWeight: 800, textTransform: 'uppercase' }}>
+                      {t('Pick-Up')}
+                    </div>
+                    <div style={{ fontWeight: 800, color: orderDirection === 'OUTBOUND' ? '#005bb5' : 'var(--color-text-primary)' }}>
+                      {orderDirection === 'OUTBOUND'
+                        ? t('SEIN-P Factory')
+                        : selectedPoint
+                        ? selectedPoint.name
+                        : t('Search below')}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="type-caption" style={{ fontSize: '10px', fontWeight: 800, textTransform: 'uppercase' }}>
+                      {t('Drop-Off')}
+                    </div>
+                    <div style={{ fontWeight: 800, color: orderDirection === 'INBOUND' ? '#005bb5' : 'var(--color-text-primary)' }}>
+                      {orderDirection === 'INBOUND'
+                        ? t('SEIN-P Factory')
+                        : selectedPoint
+                        ? selectedPoint.name
+                        : t('Search below')}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Search Approved Individual Points */}
+                <div style={{ position: 'relative' }}>
+                  <input
+                    id="shuttle-stop-quick-search"
+                    type="text"
+                    className="gf-input"
+                    style={{ height: '38px', fontSize: '12.5px' }}
+                    placeholder={t('Search FM/Admin approved point (e.g. BTC, Exit Tol Bekasi Timur, Plaza Jababeka)...')}
+                    value={stopSearch}
+                    onChange={(e) => setStopSearch(e.target.value)}
+                  />
+                </div>
+
+                {/* Flat Individual Pick-Up / Drop-Off Point List (Approved by FM/Admin only) */}
+                <div
+                  id={orderDirection === 'OUTBOUND' ? 'shuttle-order-dropoff-list' : 'shuttle-order-pickup-list'}
+                  style={{
+                    maxHeight: '195px',
+                    overflowY: 'auto',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '5px',
+                    padding: '6px',
+                    borderRadius: '10px',
+                    border: '1px solid var(--color-border)',
+                    background: 'var(--color-bg-card)',
+                  }}
+                >
+                  {matchingIndividualPoints.length === 0 ? (
+                    <div className="type-caption" style={{ padding: '10px', textAlign: 'center' }}>
+                      {t('No approved point matches your search. Only locations set by Fleet Manager / Admin can be selected.')}
+                    </div>
+                  ) : (
+                    matchingIndividualPoints.map((s) => {
+                      const isSelected = String(s.id) === String(activeStopId);
+                      return (
+                        <button
+                          key={s.id}
+                          type="button"
+                          className="pressable"
+                          onClick={() => {
+                            setActiveStopId(String(s.id));
+                            setStopSearch('');
+                          }}
+                          style={{
+                            textAlign: 'left',
+                            padding: '8px 10px',
+                            borderRadius: '8px',
+                            border: `1.5px solid ${isSelected ? '#0072de' : 'transparent'}`,
+                            background: isSelected ? 'rgba(0, 114, 222, 0.1)' : 'var(--color-bg-subtle)',
+                            cursor: 'pointer',
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: '8px',
+                          }}
+                        >
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ fontWeight: 800, fontSize: '12.5px', color: isSelected ? '#005bb5' : 'var(--color-text-primary)' }}>
+                              {s.name}
+                            </div>
+                            <div className="type-caption" style={{ fontSize: '11px' }}>
+                              {s.road_name}
+                            </div>
+                          </div>
+                          <span
+                            style={{
+                              fontSize: '9.5px',
+                              fontWeight: 800,
+                              padding: '2px 6px',
+                              borderRadius: '999px',
+                              background: s.road_type === 'TOLL_EXIT' ? 'rgba(0, 114, 222, 0.14)' : '#e2e8f0',
+                              color: s.road_type === 'TOLL_EXIT' ? '#005bb5' : '#475569',
+                              whiteSpace: 'nowrap',
+                              flexShrink: 0,
+                            }}
+                          >
+                            {s.road_type === 'TOLL_EXIT' ? t('Toll Exit') : t('Main Road')}
+                          </span>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+
+                <div className="type-caption" style={{ fontSize: '11px' }}>
+                  {t('Pick any individual point set by FM/Admin. Nearby points are automatically grouped by AI for efficient bus routes.')}
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Locked 1 Seat Per Account + Optional Notes */}
           <div style={{ display: 'grid', gridTemplateColumns: '145px 1fr', gap: '8px' }}>

@@ -108,6 +108,32 @@ const computeRunCentroid = (
   return { lat, lon };
 };
 
+const computeMinStopPairKm = (
+  a: AiOptimizerRunInput,
+  b: AiOptimizerRunInput,
+  stopMap: Map<number, ShuttleStopRecord>
+): { minKm: number; pairNames: [string, string] | null } => {
+  const ptsA = (a.stop_ids || [])
+    .map((id) => stopMap.get(Number(id)))
+    .filter((s): s is ShuttleStopRecord => Boolean(s && !s.is_hub && Number.isFinite(s.latitude) && Number.isFinite(s.longitude)));
+  const ptsB = (b.stop_ids || [])
+    .map((id) => stopMap.get(Number(id)))
+    .filter((s): s is ShuttleStopRecord => Boolean(s && !s.is_hub && Number.isFinite(s.latitude) && Number.isFinite(s.longitude)));
+  if (ptsA.length === 0 || ptsB.length === 0) return { minKm: 99, pairNames: null };
+  let minKm = Infinity;
+  let pairNames: [string, string] | null = null;
+  for (const sa of ptsA) {
+    for (const sb of ptsB) {
+      const d = haversineKm(Number(sa.latitude), Number(sa.longitude), Number(sb.latitude), Number(sb.longitude));
+      if (d < minKm) {
+        minKm = d;
+        pairNames = [sa.short_label || sa.name, sb.short_label || sb.name];
+      }
+    }
+  }
+  return { minKm: Number(minKm.toFixed(1)), pairNames };
+};
+
 export function analyzeWaveRouteMerging(input: {
   waveId: number;
   direction: 'INBOUND' | 'OUTBOUND';
@@ -157,6 +183,8 @@ export function analyzeWaveRouteMerging(input: {
       const cA = computeRunCentroid(a, stopMap);
       const cB = computeRunCentroid(b, stopMap);
       const centroidDistKm = cA && cB ? Number(haversineKm(cA.lat, cA.lon, cB.lat, cB.lon).toFixed(1)) : 6.0;
+      const { minKm: nearestStopKm, pairNames: nearestPair } = computeMinStopPairKm(a, b, stopMap);
+      const effectiveDistKm = Number(Math.min(centroidDistKm, nearestStopKm).toFixed(1));
 
       const axisA = resolveAxisGroup(a.corridor_code);
       const axisB = resolveAxisGroup(b.corridor_code);
@@ -168,9 +196,9 @@ export function analyzeWaveRouteMerging(input: {
         axisA === 'GENERAL' ||
         axisB === 'GENERAL';
 
-      // Avoid suggesting merges across opposite directions (e.g. Karawang East + Bekasi West) unless very close
-      if (!sameAxis && centroidDistKm > 9) continue;
-      if (centroidDistKm > 20) continue;
+      // Merge nearby individual pick-up/drop-off points (<= 8 km) even across neighboring sub-routes
+      if (!sameAxis && effectiveDistKm > 8) continue;
+      if (effectiveDistKm > 20) continue;
 
       const beforeCapSum = capA + capB;
       const beforeLoadFactorPct = beforeCapSum > 0 ? Math.round((combinedPax / beforeCapSum) * 100) : 0;
@@ -179,16 +207,17 @@ export function analyzeWaveRouteMerging(input: {
       // Only suggest merging if at least one bus is under-utilized (< 60% load) or combined load <= 90%
       if (beforeLoadFactorPct >= 65 && paxA >= 20 && paxB >= 20) continue;
 
-      const estimatedDetourKm = Number(Math.max(1.2, centroidDistKm * 0.65).toFixed(1));
-      const estimatedExtraMinutes = Math.max(4, Math.round(estimatedDetourKm * 2.1));
+      const estimatedDetourKm = Number(Math.max(0.8, effectiveDistKm * 0.65).toFixed(1));
+      const estimatedExtraMinutes = Math.max(3, Math.round(estimatedDetourKm * 2.1));
       const estimatedSavingsIdr = Math.max(0, Number(eliminated.estimated_rate_idr || target.estimated_rate_idr || 650000));
 
-      // Efficiency score (0..100): rewards higher load factor gain, low detour, and same corridor/axis
+      // Efficiency score (0..100): rewards higher load factor gain, close individual stop pairs, and same corridor/axis
       let score = 55;
       score += Math.min(25, Math.round((afterLoadFactorPct - beforeLoadFactorPct) * 0.6));
       if (sameCorridor) score += 12;
       else if (sameAxis) score += 6;
-      if (estimatedDetourKm <= 5) score += 8;
+      if (nearestStopKm <= 5) score += 8;
+      else if (estimatedDetourKm <= 5) score += 6;
       else if (estimatedDetourKm > 11) score -= 12;
       if (afterLoadFactorPct > 92) score -= 8;
       const efficiencyScore = Math.max(25, Math.min(99, score));
@@ -208,13 +237,16 @@ export function analyzeWaveRouteMerging(input: {
       const recommendation: 'RECOMMEND_MERGE' | 'OPTIONAL_MERGE' =
         efficiencyScore >= 68 && estimatedDetourKm <= 12 ? 'RECOMMEND_MERGE' : 'OPTIONAL_MERGE';
 
+      const pairHintEn = nearestPair ? ` Nearby individual stops ${nearestPair[0]} & ${nearestPair[1]} are ${nearestStopKm} km apart.` : '';
+      const pairHintId = nearestPair ? ` Titik terdekat ${nearestPair[0]} & ${nearestPair[1]} berjarak ${nearestStopKm} km.` : '';
+
       const reasonEn = sameCorridor
-        ? `Both buses run the same corridor (${a.corridor_code}) with low combined occupancy (${combinedPax}/${targetCap} seats). Merging eliminates 1 bus with ~${estimatedDetourKm} km detour (+${estimatedExtraMinutes} min).`
-        : `Adjacent same-axis routes (${cleanLabelA} & ${cleanLabelB}) total ${combinedPax}/${targetCap} seats (${beforeLoadFactorPct}% -> ${afterLoadFactorPct}% load factor). Merging saves 1 bus (~${estimatedDetourKm} km detour, +${estimatedExtraMinutes} min).`;
+        ? `Both buses run the same corridor (${a.corridor_code}) with low combined occupancy (${combinedPax}/${targetCap} seats).${pairHintEn} Merging eliminates 1 bus with ~${estimatedDetourKm} km detour (+${estimatedExtraMinutes} min).`
+        : `Adjacent same-axis routes (${cleanLabelA} & ${cleanLabelB}) total ${combinedPax}/${targetCap} seats (${beforeLoadFactorPct}% -> ${afterLoadFactorPct}% load factor).${pairHintEn} Merging saves 1 bus (~${estimatedDetourKm} km detour, +${estimatedExtraMinutes} min).`;
 
       const reasonId = sameCorridor
-        ? `Kedua bus berada di koridor sama (${a.corridor_code}) dengan total okupansi rendah (${combinedPax}/${targetCap} kursi). Penggabungan menghemat 1 bus dengan deviasi ~${estimatedDetourKm} km (+${estimatedExtraMinutes} mnt).`
-        : `Rute searah (${cleanLabelA} & ${cleanLabelB}) total hanya ${combinedPax}/${targetCap} kursi (okupansi ${beforeLoadFactorPct}% -> ${afterLoadFactorPct}%). Penggabungan menghemat 1 unit bus (deviasi ~${estimatedDetourKm} km, +${estimatedExtraMinutes} mnt).`;
+        ? `Kedua bus berada di koridor sama (${a.corridor_code}) dengan total okupansi rendah (${combinedPax}/${targetCap} kursi).${pairHintId} Penggabungan menghemat 1 bus dengan deviasi ~${estimatedDetourKm} km (+${estimatedExtraMinutes} mnt).`
+        : `Rute searah (${cleanLabelA} & ${cleanLabelB}) total hanya ${combinedPax}/${targetCap} kursi (okupansi ${beforeLoadFactorPct}% -> ${afterLoadFactorPct}%).${pairHintId} Penggabungan menghemat 1 unit bus (deviasi ~${estimatedDetourKm} km, +${estimatedExtraMinutes} mnt).`;
 
       candidates.push({
         a,
