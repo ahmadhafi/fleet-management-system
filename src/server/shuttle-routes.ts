@@ -317,7 +317,9 @@ function parseJsonArray<T>(raw: unknown, fallback: T[]): T[] {
 }
 
 const DEFAULT_BOOKING_DEADLINE_DAYS_BEFORE = 1;
-const DEFAULT_BOOKING_DEADLINE_TIME = '14:00';
+const DEFAULT_BOOKING_DEADLINE_TIME = '14:30';
+const DEFAULT_CANCEL_CUTOFF_MINUTES = 60;
+const MAX_ADVANCE_BOOKING_DAYS = 5;
 
 function subtractDaysIsoDate(isoDate: string, days: number): string {
   const [y, m, d] = isoDate.split('-').map(Number);
@@ -325,13 +327,59 @@ function subtractDaysIsoDate(isoDate: string, days: number): string {
   return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
 }
 
+function diffDaysFromTodayWib(isoDate: string): number {
+  const today = getTodayWibDateStr();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return 0;
+  const [ty, tm, td] = today.split('-').map(Number);
+  const [sy, sm, sd] = isoDate.split('-').map(Number);
+  const todayUtc = Date.UTC(ty, tm - 1, td);
+  const targetUtc = Date.UTC(sy, sm - 1, sd);
+  return Math.round((targetUtc - todayUtc) / 86_400_000);
+}
+
+function isDateBeyondAdvanceLimit(isoDate: string, maxDays = MAX_ADVANCE_BOOKING_DAYS): boolean {
+  return diffDaysFromTodayWib(isoDate) > maxDays;
+}
+
+function formatWibDateTime(ms: number): { date: string; time: string; iso: string } {
+  const wib = new Date(ms + 7 * 3600_000);
+  const date = `${wib.getUTCFullYear()}-${String(wib.getUTCMonth() + 1).padStart(2, '0')}-${String(wib.getUTCDate()).padStart(2, '0')}`;
+  const time = `${String(wib.getUTCHours()).padStart(2, '0')}:${String(wib.getUTCMinutes()).padStart(2, '0')}`;
+  return { date, time, iso: `${date}T${time}:00+07:00` };
+}
+
+function validateDirectionalStops(
+  direction: string,
+  pickStop: ShuttleStopRecord,
+  dropStop: ShuttleStopRecord
+): string | null {
+  if (String(direction || 'OUTBOUND').toUpperCase() === 'OUTBOUND') {
+    if (dropStop.is_hub) {
+      return 'Outbound shifts depart SEIN-P toward an approved main-road drop-off stop';
+    }
+    if (!pickStop.is_hub && pickStop.corridor_id !== dropStop.corridor_id) {
+      return 'Pick-up and drop-off stops must share SEIN-P or the same main-road corridor';
+    }
+  } else {
+    if (!dropStop.is_hub) {
+      return 'Inbound shifts must arrive at SEIN-P Main Factory Hub';
+    }
+    if (pickStop.is_hub) {
+      return 'Inbound shifts must select an approved main-road pick-up stop outside SEIN-P';
+    }
+  }
+  return null;
+}
+
 interface WaveBookingDeadlineInfo {
-  mode: 'DAY_BEFORE' | 'MINUTES_BEFORE' | 'OFF';
+  mode: 'DAY_BEFORE' | 'MINUTES_BEFORE' | 'EXTENDED' | 'OFF';
   daysBefore: number;
   deadlineTime: string;
   cutoffMinutes: number;
   deadlineAtIso: string | null;
   deadlineLabel: string | null;
+  extendedUntilIso: string | null;
+  hasDeparted: boolean;
   isPastCutoff: boolean;
 }
 
@@ -341,6 +389,7 @@ function resolveWaveBookingDeadline(wave: {
   cutoff_minutes?: number | null;
   booking_deadline_days_before?: number | null;
   booking_deadline_time?: string | null;
+  booking_deadline_extended_until?: string | null;
 }): WaveBookingDeadlineInfo {
   const serviceDate = String(wave.service_date || '').trim();
   const departureTime = String(wave.departure_time || '').trim();
@@ -353,10 +402,35 @@ function resolveWaveBookingDeadline(wave: {
     wave.booking_deadline_time !== undefined && wave.booking_deadline_time !== null
       ? String(wave.booking_deadline_time).trim().toUpperCase()
       : DEFAULT_BOOKING_DEADLINE_TIME;
+  const depMs =
+    /^\d{4}-\d{2}-\d{2}$/.test(serviceDate) && /^\d{2}:\d{2}$/.test(departureTime)
+      ? new Date(`${serviceDate}T${departureTime}:00+07:00`).getTime()
+      : Number.NaN;
+  const hasDeparted = !Number.isNaN(depMs) && Date.now() >= depMs;
 
-  // 1. Explicit minutes-before-departure override (e.g., 15m/30m/60m/120m set by PIC)
+  // 0. FM/Admin active Extra Time extension overrides cutoff until extended_until (capped at departure time)
+  const extRaw = wave.booking_deadline_extended_until ? String(wave.booking_deadline_extended_until).trim() : '';
+  if (extRaw) {
+    const extMs = new Date(extRaw).getTime();
+    if (!Number.isNaN(extMs) && Date.now() < extMs && !hasDeparted) {
+      const fmt = formatWibDateTime(extMs);
+      return {
+        mode: 'EXTENDED',
+        daysBefore: rawDays,
+        deadlineTime: rawTime,
+        cutoffMinutes,
+        deadlineAtIso: fmt.iso,
+        deadlineLabel: `${fmt.date} ${fmt.time} WIB (Extra Time)`,
+        extendedUntilIso: fmt.iso,
+        hasDeparted,
+        isPastCutoff: false,
+      };
+    }
+  }
+
+  // 1. Explicit minutes-before-departure override (e.g., 30m/60m/120m set by FM/Admin)
   if (cutoffMinutes > 0) {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(serviceDate) || !/^\d{2}:\d{2}$/.test(departureTime)) {
+    if (Number.isNaN(depMs)) {
       return {
         mode: 'MINUTES_BEFORE',
         daysBefore: 0,
@@ -364,32 +438,33 @@ function resolveWaveBookingDeadline(wave: {
         cutoffMinutes,
         deadlineAtIso: null,
         deadlineLabel: `${cutoffMinutes}m before departure`,
+        extendedUntilIso: null,
+        hasDeparted: false,
         isPastCutoff: false,
       };
     }
-    const depMs = new Date(`${serviceDate}T${departureTime}:00+07:00`).getTime();
     const deadMs = depMs - cutoffMinutes * 60_000;
-    const isPast = !Number.isNaN(depMs) && Date.now() >= deadMs;
-    const deadWib = new Date(deadMs + 7 * 3600_000);
-    const dDate = `${deadWib.getUTCFullYear()}-${String(deadWib.getUTCMonth() + 1).padStart(2, '0')}-${String(deadWib.getUTCDate()).padStart(2, '0')}`;
-    const dTime = `${String(deadWib.getUTCHours()).padStart(2, '0')}:${String(deadWib.getUTCMinutes()).padStart(2, '0')}`;
+    const isPast = Date.now() >= deadMs;
+    const fmt = formatWibDateTime(deadMs);
     return {
       mode: 'MINUTES_BEFORE',
       daysBefore: 0,
       deadlineTime: 'OFF',
       cutoffMinutes,
-      deadlineAtIso: `${dDate}T${dTime}:00+07:00`,
-      deadlineLabel: `${dDate} ${dTime} WIB (${cutoffMinutes}m before ${departureTime})`,
+      deadlineAtIso: fmt.iso,
+      deadlineLabel: `${fmt.date} ${fmt.time} WIB (${cutoffMinutes}m before ${departureTime})`,
+      extendedUntilIso: null,
+      hasDeparted,
       isPastCutoff: isPast,
     };
   }
 
-  // 2. Day-before (H-1) fixed WIB time deadline (DEFAULT: 1 day before at 14:00 WIB / 2:00 PM)
+  // 2. Day-before (H-1) fixed WIB time deadline (DEFAULT: 1 day before at 14:30 WIB / 2:30 PM)
   if (rawDays > 0 && /^\d{2}:\d{2}$/.test(rawTime) && /^\d{4}-\d{2}-\d{2}$/.test(serviceDate)) {
     const deadlineDate = subtractDaysIsoDate(serviceDate, rawDays);
     const deadlineIso = `${deadlineDate}T${rawTime}:00+07:00`;
     const deadlineMs = new Date(deadlineIso).getTime();
-    const isPast = !Number.isNaN(deadlineMs) && Date.now() >= deadlineMs;
+    const isPast = hasDeparted || (!Number.isNaN(deadlineMs) && Date.now() >= deadlineMs);
     return {
       mode: 'DAY_BEFORE',
       daysBefore: rawDays,
@@ -397,11 +472,13 @@ function resolveWaveBookingDeadline(wave: {
       cutoffMinutes: 0,
       deadlineAtIso: deadlineIso,
       deadlineLabel: `${deadlineDate} ${rawTime} WIB (H-${rawDays})`,
+      extendedUntilIso: null,
+      hasDeparted,
       isPastCutoff: isPast,
     };
   }
 
-  // 3. Explicitly disabled by PIC/FM
+  // 3. Explicitly disabled by FM/Admin (still closes once bus departs)
   return {
     mode: 'OFF',
     daysBefore: 0,
@@ -409,7 +486,44 @@ function resolveWaveBookingDeadline(wave: {
     cutoffMinutes: 0,
     deadlineAtIso: null,
     deadlineLabel: null,
-    isPastCutoff: false,
+    extendedUntilIso: null,
+    hasDeparted,
+    isPastCutoff: hasDeparted,
+  };
+}
+
+function resolveWaveCancelDeadline(wave: { service_date: string; departure_time: string }): {
+  cancelCutoffMinutes: number;
+  cancelDeadlineAtIso: string | null;
+  cancelDeadlineLabel: string | null;
+  isPastCancelCutoff: boolean;
+} {
+  const serviceDate = String(wave.service_date || '').trim();
+  const departureTime = String(wave.departure_time || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(serviceDate) || !/^\d{2}:\d{2}$/.test(departureTime)) {
+    return {
+      cancelCutoffMinutes: DEFAULT_CANCEL_CUTOFF_MINUTES,
+      cancelDeadlineAtIso: null,
+      cancelDeadlineLabel: null,
+      isPastCancelCutoff: false,
+    };
+  }
+  const depMs = new Date(`${serviceDate}T${departureTime}:00+07:00`).getTime();
+  if (Number.isNaN(depMs)) {
+    return {
+      cancelCutoffMinutes: DEFAULT_CANCEL_CUTOFF_MINUTES,
+      cancelDeadlineAtIso: null,
+      cancelDeadlineLabel: null,
+      isPastCancelCutoff: false,
+    };
+  }
+  const cancelDeadMs = depMs - DEFAULT_CANCEL_CUTOFF_MINUTES * 60_000;
+  const fmt = formatWibDateTime(cancelDeadMs);
+  return {
+    cancelCutoffMinutes: DEFAULT_CANCEL_CUTOFF_MINUTES,
+    cancelDeadlineAtIso: fmt.iso,
+    cancelDeadlineLabel: `${fmt.date} ${fmt.time} WIB (1h before ${departureTime})`,
+    isPastCancelCutoff: Date.now() >= cancelDeadMs,
   };
 }
 
@@ -1361,6 +1475,10 @@ export function registerShuttleRoutes(app: Express): void {
         : `Menunggu Jadwal OT atau > 7 pemesan pada 1 tujuan (saat ini maks ${maxStopDemand} org)`;
 
       const deadlineInfo = resolveWaveBookingDeadline(w as any);
+      const cancelInfo = resolveWaveCancelDeadline({
+        service_date: String(w.service_date),
+        departure_time: String(w.departure_time),
+      });
       const cutoffMinutes = deadlineInfo.cutoffMinutes;
       const pastCutoff = deadlineInfo.isPastCutoff;
       const hasLockedRuns = runs.some((r: any) => ['IN_PROGRESS', 'COMPLETED'].includes(String(r.trip_status || '').toUpperCase()));
@@ -1378,6 +1496,13 @@ export function registerShuttleRoutes(app: Express): void {
 
       const batchSubmitter = w.batch_submitted_by ? userNicknameMap.get(Number(w.batch_submitted_by)) || null : null;
       const batchApprover = w.batch_approved_by ? userNicknameMap.get(Number(w.batch_approved_by)) || null : null;
+      const otStatusType = !isOtConditional
+        ? null
+        : isOtActive
+        ? 'ACTIVE_PIC'
+        : maxStopDemand > 7
+        ? 'ACTIVE_DEMAND'
+        : 'WAITING_OT';
 
       return {
         ...w,
@@ -1386,13 +1511,20 @@ export function registerShuttleRoutes(app: Express): void {
         rule_note: defMeta?.ruleNote || 'Pemesan < 7 org per tujuan digabung satu arah',
         is_ot_conditional: isOtConditional,
         is_ot_active: isOtActive ? 1 : 0,
+        ot_status_type: otStatusType,
         cutoff_minutes: cutoffMinutes,
         booking_deadline_mode: deadlineInfo.mode,
         booking_deadline_days_before: deadlineInfo.daysBefore,
         booking_deadline_time: deadlineInfo.deadlineTime,
         booking_deadline_at: deadlineInfo.deadlineAtIso,
         booking_deadline_label: deadlineInfo.deadlineLabel,
+        booking_deadline_extended_until: deadlineInfo.extendedUntilIso,
+        has_departed: deadlineInfo.hasDeparted,
         is_past_cutoff: pastCutoff,
+        cancel_cutoff_minutes: cancelInfo.cancelCutoffMinutes,
+        cancel_deadline_at: cancelInfo.cancelDeadlineAtIso,
+        cancel_deadline_label: cancelInfo.cancelDeadlineLabel,
+        is_past_cancel_cutoff: cancelInfo.isPastCancelCutoff,
         has_locked_runs: hasLockedRuns,
         extra_bus_count: extraBusCount,
         adjacent_conflicts: adjacentConflicts,
@@ -1485,7 +1617,7 @@ export function registerShuttleRoutes(app: Express): void {
     res.json({ wave: updated });
   });
 
-  app.patch('/api/shuttle/waves/:waveId/settings', requireAuth, requireRoles(['ADM', 'FM', 'HWS']), (req: Request, res: Response) => {
+  app.patch('/api/shuttle/waves/:waveId/settings', requireAuth, requireRoles(['ADM', 'FM']), (req: Request, res: Response) => {
     const db = getDb();
     const waveId = Number(req.params.waveId);
     const wave = db.prepare('SELECT * FROM shuttle_waves WHERE id = ?').get(waveId) as any;
@@ -1511,12 +1643,63 @@ export function registerShuttleRoutes(app: Express): void {
     const nextNotes = req.body?.notes !== undefined ? String(req.body.notes).trim() || null : wave.notes;
 
     db.prepare(
-      'UPDATE shuttle_waves SET cutoff_minutes = ?, booking_deadline_days_before = ?, booking_deadline_time = ?, notes = ? WHERE id = ?'
+      'UPDATE shuttle_waves SET cutoff_minutes = ?, booking_deadline_days_before = ?, booking_deadline_time = ?, booking_deadline_extended_until = NULL, notes = ? WHERE id = ?'
     ).run(nextCutoff, nextDeadlineDays, nextDeadlineTime, nextNotes, waveId);
     const updated = db.prepare('SELECT * FROM shuttle_waves WHERE id = ?').get(waveId);
     recordAudit(db, req.user, 'SHUTTLE_WAVE_SETTINGS_UPDATED', 'SHUTTLE_WAVE', waveId, wave, updated);
     liveEvents.emit('update', { type: 'SHUTTLE_WAVE_UPDATED', waveId });
     res.json({ wave: updated });
+  });
+
+  // Emergency Production Extra Time: Admin / Fleet Manager temporarily reopens booking window on a wave
+  app.post('/api/shuttle/waves/:waveId/extend-deadline', requireAuth, requireRoles(['ADM', 'FM']), (req: Request, res: Response) => {
+    const db = getDb();
+    const waveId = Number(req.params.waveId);
+    const wave = db.prepare('SELECT * FROM shuttle_waves WHERE id = ?').get(waveId) as any;
+    if (!wave) {
+      res.status(404).json({ error: 'Shuttle wave not found' });
+      return;
+    }
+
+    const extraMinutes = req.body?.extra_minutes !== undefined ? Math.round(Number(req.body.extra_minutes)) : null;
+    const rawUntil = req.body?.extended_until ? String(req.body.extended_until).trim() : '';
+
+    if (extraMinutes === 0 || req.body?.clear === true) {
+      db.prepare('UPDATE shuttle_waves SET booking_deadline_extended_until = NULL WHERE id = ?').run(waveId);
+      const updated = db.prepare('SELECT * FROM shuttle_waves WHERE id = ?').get(waveId) as any;
+      recordAudit(db, req.user, 'SHUTTLE_WAVE_DEADLINE_EXTENSION_CLEARED', 'SHUTTLE_WAVE', waveId, wave, updated);
+      liveEvents.emit('update', { type: 'SHUTTLE_WAVE_UPDATED', waveId });
+      res.json({ wave: updated, deadline: resolveWaveBookingDeadline(updated) });
+      return;
+    }
+
+    const depMs = new Date(`${wave.service_date}T${wave.departure_time}:00+07:00`).getTime();
+    if (!Number.isNaN(depMs) && Date.now() >= depMs) {
+      res.status(409).json({ error: 'Cannot extend booking window after bus departure time' });
+      return;
+    }
+
+    let targetMs: number;
+    if (rawUntil) {
+      targetMs = new Date(rawUntil).getTime();
+      if (Number.isNaN(targetMs) || targetMs <= Date.now()) {
+        res.status(400).json({ error: 'extended_until must be a valid future timestamp' });
+        return;
+      }
+    } else {
+      const mins = Math.max(15, Math.min(720, extraMinutes || 60));
+      targetMs = Date.now() + mins * 60_000;
+    }
+    if (!Number.isNaN(depMs)) {
+      targetMs = Math.min(targetMs, depMs);
+    }
+
+    const fmt = formatWibDateTime(targetMs);
+    db.prepare('UPDATE shuttle_waves SET booking_deadline_extended_until = ? WHERE id = ?').run(fmt.iso, waveId);
+    const updated = db.prepare('SELECT * FROM shuttle_waves WHERE id = ?').get(waveId) as any;
+    recordAudit(db, req.user, 'SHUTTLE_WAVE_DEADLINE_EXTENDED', 'SHUTTLE_WAVE', waveId, wave, updated);
+    liveEvents.emit('update', { type: 'SHUTTLE_WAVE_UPDATED', waveId, extended_until: fmt.iso });
+    res.json({ wave: updated, deadline: resolveWaveBookingDeadline(updated) });
   });
 
   // B1: 1-Click Clone Schedule / Wave Template to next day or Mon-Fri workweek
@@ -1686,8 +1869,17 @@ export function registerShuttleRoutes(app: Express): void {
       return;
     }
 
-    // A3: Booking deadline enforcement (default: H-1 14:00 WIB / 2:00 PM day before) for non-privileged employees
+    // A3: 5-day advance limit + Booking deadline enforcement (default: H-1 14:30 WIB / 2:30 PM day before)
     const privileged = isPrivilegedRole(user);
+    if (!privileged && isDateBeyondAdvanceLimit(String(wave.service_date), MAX_ADVANCE_BOOKING_DAYS)) {
+      res.status(400).json({
+        error: `Bookings can be made at most ${MAX_ADVANCE_BOOKING_DAYS} days in advance.`,
+        advanceLimitExceeded: true,
+        maxAdvanceDays: MAX_ADVANCE_BOOKING_DAYS,
+      });
+      return;
+    }
+
     const waveDeadline = resolveWaveBookingDeadline(wave);
     if (!privileged && waveDeadline.isPastCutoff) {
       res.status(409).json({
@@ -1703,24 +1895,10 @@ export function registerShuttleRoutes(app: Express): void {
     }
 
     // Validate directional stop rules against wave.direction
-    if (wave.direction === 'OUTBOUND') {
-      if (dropStop.is_hub) {
-        res.status(400).json({ error: 'Outbound shifts depart SEIN-P toward an approved main-road drop-off stop' });
-        return;
-      }
-      if (!pickStop.is_hub && pickStop.corridor_id !== dropStop.corridor_id) {
-        res.status(400).json({ error: 'Pick-up and drop-off stops must share SEIN-P or the same main-road corridor' });
-        return;
-      }
-    } else {
-      if (pickStop.is_hub) {
-        res.status(400).json({ error: 'Inbound shifts pick up at an approved main-road stop heading to SEIN-P' });
-        return;
-      }
-      if (!dropStop.is_hub && pickStop.corridor_id !== dropStop.corridor_id) {
-        res.status(400).json({ error: 'Pick-up and drop-off stops must share SEIN-P or the same main-road corridor' });
-        return;
-      }
+    const dirErr = validateDirectionalStops(String(wave.direction), pickStop, dropStop);
+    if (dirErr) {
+      res.status(400).json({ error: dirErr });
+      return;
     }
 
     const existingOrder = db
@@ -1865,12 +2043,21 @@ export function registerShuttleRoutes(app: Express): void {
       res.status(400).json({ error: 'Only active pre-approved main-road shuttle stops may be selected' });
       return;
     }
+    const recDirErr = validateDirectionalStops(dir, pickStop, dropStop);
+    if (recDirErr) {
+      res.status(400).json({ error: recDirErr });
+      return;
+    }
 
     const booked: Array<{ date: string; order_id: number; ticket_code: string; status: string }> = [];
     const skipped: Array<{ date: string; reason: string }> = [];
 
     runInTransaction(db, () => {
       for (const sDate of dates) {
+        if (!isPrivilegedRole(user) && isDateBeyondAdvanceLimit(sDate, MAX_ADVANCE_BOOKING_DAYS)) {
+          skipped.push({ date: sDate, reason: `Exceeds ${MAX_ADVANCE_BOOKING_DAYS}-day advance booking limit` });
+          continue;
+        }
         ensureDefaultWavesForDate(db, sDate);
         const wave = db
           .prepare('SELECT * FROM shuttle_waves WHERE service_date = ? AND departure_time = ? AND direction = ?')
@@ -1939,19 +2126,19 @@ export function registerShuttleRoutes(app: Express): void {
     }
     if (!privileged) {
       const wave = db
-        .prepare('SELECT service_date, departure_time, cutoff_minutes, booking_deadline_days_before, booking_deadline_time FROM shuttle_waves WHERE id = ?')
+        .prepare('SELECT service_date, departure_time FROM shuttle_waves WHERE id = ?')
         .get(Number(existing.wave_id)) as any;
       if (wave) {
-        const cancelDeadline = resolveWaveBookingDeadline(wave);
-        if (cancelDeadline.isPastCutoff) {
+        const cancelDeadline = resolveWaveCancelDeadline({
+          service_date: String(wave.service_date),
+          departure_time: String(wave.departure_time),
+        });
+        if (cancelDeadline.isPastCancelCutoff) {
           res.status(409).json({
-            error:
-              cancelDeadline.mode === 'DAY_BEFORE'
-                ? `Pembatalan ditutup! Batas waktu untuk ${wave.service_date} adalah ${cancelDeadline.deadlineLabel}.`
-                : `Pembatalan ditutup ${cancelDeadline.cutoffMinutes} menit sebelum keberangkatan.`,
+            error: `Pembatalan ditutup maksimal 1 jam sebelum bus berangkat (${cancelDeadline.cancelDeadlineLabel}).`,
             cutoffBlocked: true,
-            booking_deadline_at: cancelDeadline.deadlineAtIso,
-            booking_deadline_label: cancelDeadline.deadlineLabel,
+            cancel_deadline_at: cancelDeadline.cancelDeadlineAtIso,
+            cancel_deadline_label: cancelDeadline.cancelDeadlineLabel,
           });
           return;
         }
@@ -2021,6 +2208,225 @@ export function registerShuttleRoutes(app: Express): void {
       promotedOrderId: promotedOrder ? Number(promotedOrder.id) : null,
     });
     res.json({ success: true, promoted_order_id: promotedOrder ? Number(promotedOrder.id) : null });
+  });
+
+  // 8b. Emergency Production Late-Booking Exception Requests (Requires Admin / Fleet Manager approval)
+  app.post('/api/shuttle/late-requests', requireAuth, (req: Request, res: Response) => {
+    const db = getDb();
+    const user = req.user!;
+    const { wave_id, pickup_stop_id, dropoff_stop_id, reason } = req.body ?? {};
+    const waveId = Number(wave_id);
+    const pickId = Number(pickup_stop_id);
+    const dropId = Number(dropoff_stop_id);
+    const cleanReason = String(reason || '').trim();
+
+    if (!Number.isInteger(waveId) || !Number.isInteger(pickId) || !Number.isInteger(dropId) || pickId === dropId) {
+      res.status(400).json({ error: 'Valid wave_id and distinct pick-up / drop-off stops are required' });
+      return;
+    }
+    if (cleanReason.length < 4 || cleanReason.length > 300) {
+      res.status(400).json({ error: 'Please provide a brief emergency production reason (4–300 characters)' });
+      return;
+    }
+
+    const wave = db.prepare('SELECT * FROM shuttle_waves WHERE id = ?').get(waveId) as any;
+    if (!wave) {
+      res.status(404).json({ error: 'Shuttle departure wave not found' });
+      return;
+    }
+    const deadline = resolveWaveBookingDeadline(wave);
+    if (deadline.hasDeparted) {
+      res.status(409).json({ error: 'Cannot request a late seat after bus departure time' });
+      return;
+    }
+
+    const pickStop = db.prepare('SELECT * FROM shuttle_stops WHERE id = ? AND is_active = 1').get(pickId) as ShuttleStopRecord | undefined;
+    const dropStop = db.prepare('SELECT * FROM shuttle_stops WHERE id = ? AND is_active = 1').get(dropId) as ShuttleStopRecord | undefined;
+    if (!pickStop || !dropStop) {
+      res.status(400).json({ error: 'Only active pre-approved main-road shuttle stops may be selected' });
+      return;
+    }
+    const dirErr = validateDirectionalStops(String(wave.direction), pickStop, dropStop);
+    if (dirErr) {
+      res.status(400).json({ error: dirErr });
+      return;
+    }
+
+    const existingOrder = db
+      .prepare("SELECT id FROM shuttle_orders WHERE wave_id = ? AND user_id = ? AND status != 'CANCELLED' LIMIT 1")
+      .get(waveId, user.id) as { id: number } | undefined;
+    if (existingOrder) {
+      res.status(409).json({ error: 'You already have an active shuttle seat on this departure wave' });
+      return;
+    }
+
+    const existingPending = db
+      .prepare("SELECT id FROM shuttle_late_booking_requests WHERE wave_id = ? AND user_id = ? AND status = 'PENDING' LIMIT 1")
+      .get(waveId, user.id) as { id: number } | undefined;
+    if (existingPending) {
+      res.status(409).json({ error: 'You already have a pending emergency late-booking request for this wave' });
+      return;
+    }
+
+    const ins = db
+      .prepare(
+        `INSERT INTO shuttle_late_booking_requests (
+          wave_id, service_date, departure_time, direction, user_id,
+          pickup_stop_id, dropoff_stop_id, reason, status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')`
+      )
+      .run(waveId, wave.service_date, wave.departure_time, wave.direction, user.id, pickStop.id, dropStop.id, cleanReason);
+    const reqId = Number(ins.lastInsertRowid);
+    const created = db.prepare('SELECT * FROM shuttle_late_booking_requests WHERE id = ?').get(reqId);
+
+    // Notify Admin & Fleet Manager for approval
+    const approvers = db
+      .prepare("SELECT id FROM users WHERE role IN ('ADM', 'FM') AND is_active = 1")
+      .all() as Array<{ id: number }>;
+    for (const appr of approvers) {
+      sendUserNotification(db, {
+        userId: Number(appr.id),
+        triggerType: 'SHUTTLE_LATE_REQUEST_CREATED',
+        title: `Emergency Late Shuttle Request: ${user.nickname}`,
+        body: `${user.nickname} requested an emergency seat on ${wave.service_date} ${wave.departure_time} WIB (${pickStop.short_label || pickStop.name} → ${dropStop.short_label || dropStop.name}). Reason: ${cleanReason}`,
+        relatedEntityType: 'SHUTTLE_LATE_REQUEST',
+        relatedEntityId: reqId,
+      });
+    }
+
+    recordAudit(db, user, 'SHUTTLE_LATE_REQUEST_CREATED', 'SHUTTLE_LATE_REQUEST', reqId, null, created);
+    liveEvents.emit('update', { type: 'SHUTTLE_LATE_REQUEST_CREATED', requestId: reqId, waveId });
+    res.status(201).json({ request: created });
+  });
+
+  app.get('/api/shuttle/late-requests', requireAuth, (req: Request, res: Response) => {
+    const db = getDb();
+    const user = req.user!;
+    const privileged = isPrivilegedRole(user);
+    const statusFilter = req.query.status ? String(req.query.status).trim().toUpperCase() : '';
+    const dateFilter = req.query.service_date ? String(req.query.service_date).trim() : '';
+
+    const clauses: string[] = [];
+    const params: any[] = [];
+    if (!privileged) {
+      clauses.push('lr.user_id = ?');
+      params.push(user.id);
+    }
+    if (statusFilter && ['PENDING', 'APPROVED', 'REJECTED'].includes(statusFilter)) {
+      clauses.push('lr.status = ?');
+      params.push(statusFilter);
+    }
+    if (dateFilter && /^\d{4}-\d{2}-\d{2}$/.test(dateFilter)) {
+      clauses.push('lr.service_date = ?');
+      params.push(dateFilter);
+    }
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+
+    const rows = db
+      .prepare(
+        `SELECT lr.*,
+                u.nickname as passenger_name, u.group_username as passenger_username, d.name as department_name,
+                ps.name as pickup_stop_name, ps.short_label as pickup_stop_short,
+                ds.name as dropoff_stop_name, ds.short_label as dropoff_stop_short,
+                dec.nickname as decided_by_name
+         FROM shuttle_late_booking_requests lr
+         JOIN users u ON u.id = lr.user_id
+         LEFT JOIN departments d ON d.id = u.department_id
+         JOIN shuttle_stops ps ON ps.id = lr.pickup_stop_id
+         JOIN shuttle_stops ds ON ds.id = lr.dropoff_stop_id
+         LEFT JOIN users dec ON dec.id = lr.decided_by
+         ${whereSql}
+         ORDER BY CASE WHEN lr.status = 'PENDING' THEN 0 ELSE 1 END, lr.id DESC
+         LIMIT 100`
+      )
+      .all(...params);
+    res.json({ requests: rows });
+  });
+
+  app.post('/api/shuttle/late-requests/:id/decide', requireAuth, requireRoles(['ADM', 'FM']), (req: Request, res: Response) => {
+    const db = getDb();
+    const reqId = Number(req.params.id);
+    const decision = String(req.body?.decision || '').trim().toUpperCase();
+    const note = req.body?.note ? String(req.body.note).trim() : null;
+
+    if (decision !== 'APPROVE' && decision !== 'REJECT') {
+      res.status(400).json({ error: 'decision must be APPROVE or REJECT' });
+      return;
+    }
+
+    const lr = db.prepare('SELECT * FROM shuttle_late_booking_requests WHERE id = ?').get(reqId) as any;
+    if (!lr) {
+      res.status(404).json({ error: 'Late booking request not found' });
+      return;
+    }
+    if (lr.status !== 'PENDING') {
+      res.status(409).json({ error: `Request already ${lr.status.toLowerCase()}` });
+      return;
+    }
+
+    let createdOrder: any = null;
+    const nextStatus = decision === 'APPROVE' ? 'APPROVED' : 'REJECTED';
+
+    runInTransaction(db, () => {
+      let createdOrderId: number | null = null;
+      if (decision === 'APPROVE') {
+        const existingOrd = db
+          .prepare("SELECT * FROM shuttle_orders WHERE wave_id = ? AND user_id = ? AND status != 'CANCELLED' LIMIT 1")
+          .get(Number(lr.wave_id), Number(lr.user_id)) as any;
+        if (existingOrd) {
+          createdOrderId = Number(existingOrd.id);
+          createdOrder = existingOrd;
+        } else {
+          const ins = db
+            .prepare(
+              `INSERT INTO shuttle_orders (
+                wave_id, service_date, departure_time, direction, user_id,
+                passenger_count, pickup_stop_id, dropoff_stop_id, notes, status, attendance_status
+              ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, 'ORDERED', 'PENDING')`
+            )
+            .run(
+              Number(lr.wave_id),
+              lr.service_date,
+              lr.departure_time,
+              lr.direction,
+              Number(lr.user_id),
+              Number(lr.pickup_stop_id),
+              Number(lr.dropoff_stop_id),
+              `[EMERGENCY APPROVED] ${lr.reason}`
+            );
+          createdOrderId = Number(ins.lastInsertRowid);
+          const tCode = `GF-SHT-${String(createdOrderId).padStart(6, '0')}`;
+          db.prepare('UPDATE shuttle_orders SET ticket_code = ? WHERE id = ?').run(tCode, createdOrderId);
+          createdOrder = db.prepare('SELECT * FROM shuttle_orders WHERE id = ?').get(createdOrderId);
+        }
+      }
+
+      db.prepare(
+        `UPDATE shuttle_late_booking_requests
+         SET status = ?, decided_by = ?, decided_at = datetime('now'), decision_note = ?, created_order_id = ?
+         WHERE id = ?`
+      ).run(nextStatus, req.user!.id, note, createdOrderId, reqId);
+    });
+
+    const updated = db.prepare('SELECT * FROM shuttle_late_booking_requests WHERE id = ?').get(reqId);
+    sendUserNotification(db, {
+      userId: Number(lr.user_id),
+      triggerType: decision === 'APPROVE' ? 'SHUTTLE_LATE_REQUEST_APPROVED' : 'SHUTTLE_LATE_REQUEST_REJECTED',
+      title:
+        decision === 'APPROVE'
+          ? `Emergency Shuttle Seat Approved (${lr.departure_time} WIB)`
+          : `Emergency Shuttle Request Declined (${lr.departure_time} WIB)`,
+      body:
+        decision === 'APPROVE'
+          ? `Your emergency shuttle seat for ${lr.service_date} ${lr.departure_time} WIB has been approved by ${req.user!.nickname}.${createdOrder?.ticket_code ? ` Ticket: ${createdOrder.ticket_code}` : ''}`
+          : `Your emergency shuttle request for ${lr.service_date} ${lr.departure_time} WIB was declined by ${req.user!.nickname}.${note ? ` Note: ${note}` : ''}`,
+      relatedEntityType: 'SHUTTLE_LATE_REQUEST',
+      relatedEntityId: reqId,
+    });
+
+    recordAudit(db, req.user, `SHUTTLE_LATE_REQUEST_${nextStatus}`, 'SHUTTLE_LATE_REQUEST', reqId, lr, updated);
+    liveEvents.emit('update', { type: `SHUTTLE_LATE_REQUEST_${nextStatus}`, requestId: reqId, waveId: Number(lr.wave_id) });
+    res.json({ request: updated, order: createdOrder });
   });
 
   // 9. Smart Auto-Drafting Engine for PIC

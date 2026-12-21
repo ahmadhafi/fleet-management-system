@@ -43,11 +43,34 @@ function getTodayWibDate(): string {
 
 function getNextBookableWibDate(): string {
   const wib = new Date(Date.now() + 7 * 3600_000);
-  // Before 14:00 WIB -> tomorrow is still open; at/after 14:00 WIB -> day after tomorrow
-  const addDays = wib.getUTCHours() < 14 ? 1 : 2;
+  const minsOfDay = wib.getUTCHours() * 60 + wib.getUTCMinutes();
+  // Before 14:30 WIB -> tomorrow is still open; at/after 14:30 WIB -> day after tomorrow
+  const addDays = minsOfDay < 14 * 60 + 30 ? 1 : 2;
   const target = new Date(Date.UTC(wib.getUTCFullYear(), wib.getUTCMonth(), wib.getUTCDate() + addDays));
   return `${target.getUTCFullYear()}-${String(target.getUTCMonth() + 1).padStart(2, '0')}-${String(target.getUTCDate()).padStart(2, '0')}`;
 }
+
+function getAdvanceDateStrip(): Array<{ iso: string; dayShort: string; dayNum: string; isToday: boolean; isOpen: boolean }> {
+  const wib = new Date(Date.now() + 7 * 3600_000);
+  const minsOfDay = wib.getUTCHours() * 60 + wib.getUTCMinutes();
+  const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const out: Array<{ iso: string; dayShort: string; dayNum: string; isToday: boolean; isOpen: boolean }> = [];
+  for (let offset = 0; offset <= 5; offset += 1) {
+    const dt = new Date(Date.UTC(wib.getUTCFullYear(), wib.getUTCMonth(), wib.getUTCDate() + offset));
+    const iso = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+    const isOpen = offset >= 2 || (offset === 1 && minsOfDay < 14 * 60 + 30);
+    out.push({
+      iso,
+      dayShort: days[dt.getUTCDay()],
+      dayNum: String(dt.getUTCDate()),
+      isToday: offset === 0,
+      isOpen,
+    });
+  }
+  return out;
+}
+
+const USUAL_STOP_STORAGE_KEY = 'gf_shuttle_usual_stop_id';
 
 export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
   user: _user,
@@ -59,7 +82,7 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
   onOpenAdminShuttle,
 }) => {
   const { t } = useAppLanguage();
-  const [serviceDate, setServiceDate] = useState<string>(getTodayWibDate);
+  const [serviceDate, setServiceDate] = useState<string>(() => (isPrivileged ? getTodayWibDate() : getNextBookableWibDate()));
   const [activeTab, setActiveTab] = useState<'CHECK_ROUTE' | 'ORDER' | 'TICKET_BOARD'>('ORDER');
   const [loading, setLoading] = useState<boolean>(true);
   const [banner, setBanner] = useState<{ type: 'success' | 'info' | 'danger'; text: string } | null>(null);
@@ -70,6 +93,7 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
   const [liveBuses, setLiveBuses] = useState<any[]>([]);
   const [trackedOrders, setTrackedOrders] = useState<any[]>([]);
   const [trackedOrderId, setTrackedOrderId] = useState<number | null>(null);
+  const [lateRequests, setLateRequests] = useState<any[]>([]);
 
   // Tab 1: Destination / Route Checker
   const [checkDirection, setCheckDirection] = useState<ShuttleDirection>('OUTBOUND');
@@ -84,9 +108,23 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
   const [selectedWaveId, setSelectedWaveId] = useState<number | null>(null);
   const [pickupStopId, setPickupStopId] = useState<string>('');
   const [dropoffStopId, setDropoffStopId] = useState<string>('');
+  const [stopSearch, setStopSearch] = useState<string>('');
+  const [usualStopId, setUsualStopId] = useState<string>(() => {
+    try {
+      return localStorage.getItem(USUAL_STOP_STORAGE_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
   const [orderNotes, setOrderNotes] = useState<string>('');
   const [submittingOrder, setSubmittingOrder] = useState<boolean>(false);
   const [previewGeometry, setPreviewGeometry] = useState<Array<[number, number]> | null>(null);
+
+  // Emergency Production Late-Booking Request
+  const [lateReqOpen, setLateReqOpen] = useState<boolean>(false);
+  const [lateReqWaveId, setLateReqWaveId] = useState<string>('');
+  const [lateReqReason, setLateReqReason] = useState<string>('');
+  const [lateReqBusy, setLateReqBusy] = useState<boolean>(false);
 
   // Tab 3: Schedule Board wave + focus tracking
   const [boardWaveId, setBoardWaveId] = useState<number | null>(null);
@@ -102,10 +140,16 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
 
   const hubStop = useMemo(() => stops.find((s) => Number(s.is_hub) === 1 || s.code === 'SEIN_P') || null, [stops]);
   const nonHubStops = useMemo(() => stops.filter((s) => Number(s.is_hub) !== 1 && Number(s.is_active) === 1), [stops]);
+  const advanceDates = useMemo(() => getAdvanceDateStrip(), []);
 
   const stopsByCorridor = useMemo(() => {
+    const q = stopSearch.trim().toLowerCase();
     const groups = new Map<string, { code: string; name: string; stops: any[] }>();
     for (const s of nonHubStops) {
+      if (q) {
+        const hay = `${s.name || ''} ${s.short_label || ''} ${s.road_name || ''} ${s.corridor_name || ''}`.toLowerCase();
+        if (!hay.includes(q)) continue;
+      }
       const code = String(s.corridor_code || 'OTHER');
       const g = groups.get(code) || {
         code,
@@ -116,22 +160,24 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
       groups.set(code, g);
     }
     return Array.from(groups.values());
-  }, [nonHubStops]);
+  }, [nonHubStops, stopSearch]);
 
   const loadShuttleData = useCallback(
     async (silent = false) => {
       if (!silent) setLoading(true);
       try {
-        const [catRes, waveRes, liveRes, trackRes] = await Promise.all([
+        const [catRes, waveRes, liveRes, trackRes, lateRes] = await Promise.all([
           apiRequest('/api/shuttle/catalog'),
           apiRequest(`/api/shuttle/waves?service_date=${encodeURIComponent(serviceDate)}`),
           apiRequest(`/api/shuttle/live-positions?service_date=${encodeURIComponent(serviceDate)}`).catch(() => ({ buses: [] })),
           apiRequest(`/api/shuttle/my-bus-tracking?service_date=${encodeURIComponent(serviceDate)}`).catch(() => ({ tracked_orders: [] })),
+          apiRequest(`/api/shuttle/late-requests?service_date=${encodeURIComponent(serviceDate)}`).catch(() => ({ requests: [] })),
         ]);
         setStops(catRes.stops || []);
         setBuses(catRes.buses || []);
         setWaves(waveRes.waves || []);
         setLiveBuses(liveRes.buses || []);
+        setLateRequests(lateRes.requests || []);
         const nextTracked: any[] = trackRes.tracked_orders || [];
         setTrackedOrders(nextTracked);
         if (nextTracked.length > 0) {
@@ -245,14 +291,21 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
       setSelectedWaveId(null);
       return;
     }
-    if (!matchingDirectionWaves.some((w) => Number(w.id) === Number(selectedWaveId))) {
+    const isSelectable = (w: any) => isPrivileged || !w.is_past_cutoff;
+    const currentObj = matchingDirectionWaves.find((w) => Number(w.id) === Number(selectedWaveId));
+    if (!currentObj || !isSelectable(currentObj)) {
+      const openWaves = matchingDirectionWaves.filter(isSelectable);
+      if (openWaves.length === 0) {
+        setSelectedWaveId(null);
+        return;
+      }
       const preferred =
         orderDirection === 'OUTBOUND'
-          ? matchingDirectionWaves.find((w) => w.departure_time === '16:35') || matchingDirectionWaves[0]
-          : matchingDirectionWaves[0];
+          ? openWaves.find((w) => w.departure_time === '16:35') || openWaves[0]
+          : openWaves[0];
       setSelectedWaveId(Number(preferred.id));
     }
-  }, [matchingDirectionWaves, selectedWaveId, orderDirection]);
+  }, [matchingDirectionWaves, selectedWaveId, orderDirection, isPrivileged]);
 
   useEffect(() => {
     if (waves.length > 0 && !waves.some((w) => Number(w.id) === Number(boardWaveId))) {
@@ -261,22 +314,26 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
     }
   }, [waves, boardWaveId]);
 
-  // Keep Hub locked correctly for OUTBOUND / INBOUND
+  // Keep Hub locked correctly for OUTBOUND / INBOUND (prefer remembered usual stop if available)
   useEffect(() => {
     if (!hubStop || nonHubStops.length === 0) return;
     const hubStr = String(hubStop.id);
+    const defaultStopStr =
+      usualStopId && nonHubStops.some((s) => String(s.id) === usualStopId)
+        ? usualStopId
+        : String(nonHubStops[0].id);
     if (orderDirection === 'OUTBOUND') {
       setPickupStopId(hubStr);
       if (!dropoffStopId || dropoffStopId === hubStr) {
-        setDropoffStopId(String(nonHubStops[0].id));
+        setDropoffStopId(defaultStopStr);
       }
     } else {
       setDropoffStopId(hubStr);
       if (!pickupStopId || pickupStopId === hubStr) {
-        setPickupStopId(String(nonHubStops[0].id));
+        setPickupStopId(defaultStopStr);
       }
     }
-  }, [hubStop, nonHubStops, orderDirection]);
+  }, [hubStop, nonHubStops, orderDirection, usualStopId]);
 
   const selectedWave = useMemo(
     () => waves.find((w) => Number(w.id) === Number(selectedWaveId)) || null,
@@ -365,11 +422,20 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
     setActiveTab('ORDER');
   };
 
+  const saveUsualStop = (stopIdStr: string) => {
+    if (!stopIdStr) return;
+    setUsualStopId(stopIdStr);
+    try {
+      localStorage.setItem(USUAL_STOP_STORAGE_KEY, stopIdStr);
+    } catch {}
+  };
+
   const handleSubmitOrder = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedWave || !pickupStopId || !dropoffStopId) return;
     setSubmittingOrder(true);
     setBanner(null);
+    const chosenNonHub = orderDirection === 'OUTBOUND' ? dropoffStopId : pickupStopId;
     try {
       if (orderBookingMode === 'WORKWEEK') {
         const dates: string[] = [];
@@ -390,6 +456,7 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
             notes: orderNotes.trim() || undefined,
           }),
         });
+        saveUsualStop(chosenNonHub);
         setBanner({
           type: 'success',
           text: `${t('Workweek shuttle booking saved')}: ${res.booked?.length || 0} ${t('days booked')}${res.skipped?.length ? `, ${res.skipped.length} ${t('skipped')}` : ''}.`,
@@ -411,6 +478,7 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
             replace_existing: Boolean(existingOrderForWave),
           }),
         });
+        saveUsualStop(chosenNonHub);
         setBanner({
           type: res.waitlisted ? 'info' : 'success',
           text: res.waitlisted
@@ -426,6 +494,37 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
       setBanner({ type: 'danger', text: err?.message || 'Failed to submit shuttle order.' });
     } finally {
       setSubmittingOrder(false);
+    }
+  };
+
+  const handleSubmitLateRequest = async () => {
+    const targetWaveId = Number(lateReqWaveId);
+    if (!targetWaveId || !pickupStopId || !dropoffStopId || lateReqReason.trim().length < 4) {
+      setBanner({ type: 'danger', text: t('Please select a wave and enter a brief emergency production reason.') });
+      return;
+    }
+    setLateReqBusy(true);
+    try {
+      await apiRequest('/api/shuttle/late-requests', {
+        method: 'POST',
+        body: JSON.stringify({
+          wave_id: targetWaveId,
+          pickup_stop_id: Number(pickupStopId),
+          dropoff_stop_id: Number(dropoffStopId),
+          reason: lateReqReason.trim(),
+        }),
+      });
+      setLateReqOpen(false);
+      setLateReqReason('');
+      setBanner({
+        type: 'success',
+        text: t('Emergency late-booking request sent to Admin / Fleet Manager for approval.'),
+      });
+      await loadShuttleData(true);
+    } catch (err: any) {
+      setBanner({ type: 'danger', text: err?.message || t('Failed to submit emergency late-booking request.') });
+    } finally {
+      setLateReqBusy(false);
     }
   };
 
@@ -1219,7 +1318,7 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
             <div>
               <h2 className="type-title" style={{ fontSize: '15px', margin: 0 }}>{t('Order Shuttle Bus Seat')}</h2>
               <p className="type-caption" style={{ margin: '2px 0 0' }}>
-                {t('Titik jemput & turun hanya di jalan utama / pintu tol. Maksimal 1 bangku per akun.')}
+                {t('Book up to 5 days ahead (closes 14:30 WIB day before). Free cancel up to 1 hour before departure.')}
               </p>
             </div>
             <button
@@ -1235,13 +1334,70 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
             </button>
           </div>
 
+          {/* Step 1: 5-Day Horizontal Date Strip */}
+          <div>
+            <label className="type-caption" style={{ display: 'block', fontWeight: 700, marginBottom: '5px' }}>
+              {t('1. Choose Travel Date (Up to 5 Days Ahead)')}
+            </label>
+            <div
+              id="shuttle-5day-date-strip"
+              style={{ display: 'grid', gridTemplateColumns: 'repeat(6, minmax(0, 1fr))', gap: '5px' }}
+            >
+              {advanceDates.map((d) => {
+                const isSelected = serviceDate === d.iso;
+                return (
+                  <button
+                    key={d.iso}
+                    type="button"
+                    className="pressable"
+                    onClick={() => setServiceDate(d.iso)}
+                    style={{
+                      padding: '6px 4px',
+                      borderRadius: '10px',
+                      border: `1.5px solid ${isSelected ? '#0072de' : 'var(--color-border)'}`,
+                      background: isSelected
+                        ? '#0072de'
+                        : !d.isOpen && !isPrivileged
+                        ? '#f1f5f9'
+                        : 'var(--color-bg-card)',
+                      color: isSelected
+                        ? '#ffffff'
+                        : !d.isOpen && !isPrivileged
+                        ? '#64748b'
+                        : 'var(--color-text-primary)',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'center',
+                      gap: '1px',
+                    }}
+                  >
+                    <span style={{ fontSize: '10px', fontWeight: 700, opacity: isSelected ? 0.9 : 0.75 }}>
+                      {d.isToday ? t('Today') : t(d.dayShort)}
+                    </span>
+                    <span style={{ fontSize: '14px', fontWeight: 900, lineHeight: 1.1 }}>{d.dayNum}</span>
+                    <span
+                      style={{
+                        fontSize: '9px',
+                        fontWeight: 800,
+                        color: isSelected ? '#dbeafe' : d.isOpen ? '#0072de' : '#94a3b8',
+                      }}
+                    >
+                      {d.isOpen ? t('Open') : t('Closed')}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {/* Direction */}
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
             <button
               type="button"
               id="shuttle-dir-inbound-btn"
               className={`gf-btn pressable ${orderDirection === 'INBOUND' ? 'gf-btn-primary' : 'gf-btn-secondary'}`}
-              style={{ minHeight: '40px', fontSize: '13px', fontWeight: 800 }}
+              style={{ minHeight: '38px', fontSize: '13px', fontWeight: 800 }}
               onClick={() => setOrderDirection('INBOUND')}
             >
               {t('Berangkat')}
@@ -1250,45 +1406,83 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
               type="button"
               id="shuttle-dir-outbound-btn"
               className={`gf-btn pressable ${orderDirection === 'OUTBOUND' ? 'gf-btn-primary' : 'gf-btn-secondary'}`}
-              style={{ minHeight: '40px', fontSize: '13px', fontWeight: 800 }}
+              style={{ minHeight: '38px', fontSize: '13px', fontWeight: 800 }}
               onClick={() => setOrderDirection('OUTBOUND')}
             >
               {t('Pulang')}
             </button>
           </div>
 
-          {/* Wave selector */}
+          {/* Step 2: Compact 2-Column Departure Wave Selector (Closed waves are grayed out & UNCLICKABLE) */}
           <div>
             <label className="type-caption" style={{ display: 'block', fontWeight: 700, marginBottom: '5px' }}>
-              {t('Select Departure Wave')}
+              {t('2. Select Departure Wave')}
             </label>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(165px, 1fr))', gap: '8px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '8px' }}>
               {matchingDirectionWaves.map((w) => {
-                const isSel = Number(selectedWaveId) === Number(w.id);
+                const isClosedForUser = Boolean(w.is_past_cutoff) && !isPrivileged;
+                const isSel = !isClosedForUser && Number(selectedWaveId) === Number(w.id);
                 const myWaveOrder = w.my_orders?.[0];
                 const isOtCond = Boolean(w.is_ot_conditional);
                 const otReady = Boolean(w.ot_eligible);
+                const isExtended = w.booking_deadline_mode === 'EXTENDED';
+
+                const otCaption =
+                  w.ot_status_type === 'ACTIVE_PIC'
+                    ? t('OT schedule active')
+                    : w.ot_status_type === 'ACTIVE_DEMAND'
+                    ? `${t('OT Active')} (>7 Pax)`
+                    : w.ot_status_type === 'WAITING_OT'
+                    ? `${t('Waiting OT or >7 Pax/stop')} (${w.max_stop_demand || 0})`
+                    : null;
+
                 return (
                   <button
                     key={w.id}
+                    id={`shuttle-wave-card-${w.departure_time.replace(':', '')}-${w.direction.toLowerCase()}`}
                     type="button"
-                    className="pressable"
-                    onClick={() => setSelectedWaveId(Number(w.id))}
+                    disabled={isClosedForUser}
+                    aria-disabled={isClosedForUser}
+                    className={isClosedForUser ? undefined : 'pressable'}
+                    onClick={() => {
+                      if (isClosedForUser) return;
+                      setSelectedWaveId(Number(w.id));
+                    }}
                     style={{
                       textAlign: 'left',
                       padding: '10px 11px',
                       borderRadius: '10px',
-                      border: `2px solid ${isSel ? '#0072de' : 'var(--color-border)'}`,
-                      background: isSel ? 'rgba(0, 114, 222, 0.1)' : 'var(--color-bg-card)',
-                      cursor: 'pointer',
+                      border: `2px solid ${
+                        isClosedForUser ? '#e2e8f0' : isSel ? '#0072de' : 'var(--color-border)'
+                      }`,
+                      background: isClosedForUser
+                        ? '#f1f5f9'
+                        : isSel
+                        ? 'rgba(0, 114, 222, 0.1)'
+                        : 'var(--color-bg-card)',
+                      opacity: isClosedForUser ? 0.62 : 1,
+                      cursor: isClosedForUser ? 'not-allowed' : 'pointer',
                       display: 'flex',
                       flexDirection: 'column',
-                      gap: '4px',
+                      gap: '3px',
                     }}
                   >
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '4px', flexWrap: 'wrap' }}>
-                      <span style={{ fontWeight: 800, fontSize: '14.5px', color: '#0072de' }}>{w.departure_time} WIB</span>
-                      {isOtCond ? (
+                      <span
+                        style={{
+                          fontWeight: 900,
+                          fontSize: '15px',
+                          color: isClosedForUser ? '#64748b' : '#0072de',
+                          textDecoration: isClosedForUser ? 'line-through' : 'none',
+                        }}
+                      >
+                        {w.departure_time} WIB
+                      </span>
+                      {isClosedForUser ? (
+                        <StatusBadge label={t('CLOSED')} tone="red" />
+                      ) : isExtended ? (
+                        <StatusBadge label={t('EXTRA TIME')} tone="amber" />
+                      ) : isOtCond ? (
                         <StatusBadge
                           label={otReady ? t('OT Active') : t('OT / >7 Pax')}
                           tone={otReady ? 'blue' : 'amber'}
@@ -1301,16 +1495,18 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                       )}
                     </div>
                     {w.shift_label && (
-                      <div style={{ fontSize: '11px', fontWeight: 800, color: 'var(--color-text-primary)' }}>
+                      <div style={{ fontSize: '11.5px', fontWeight: 800, color: isClosedForUser ? '#64748b' : 'var(--color-text-primary)' }}>
                         {t(w.shift_label)}
                       </div>
                     )}
-                    <div className="type-caption" style={{ fontWeight: 600, lineHeight: 1.3 }}>
-                      {t(w.title)}
-                    </div>
-                    {(w.ot_status_note || w.rule_note) && (
-                      <div style={{ fontSize: '10.5px', color: isOtCond && !otReady ? '#d97706' : 'var(--color-text-secondary)', lineHeight: 1.3 }}>
-                        {t(w.ot_status_note || w.rule_note)}
+                    {w.booking_deadline_label && (
+                      <div style={{ fontSize: '10.5px', fontWeight: 700, color: isClosedForUser ? '#991b1b' : '#475569' }}>
+                        {isClosedForUser ? t('Closed') : t('Closes')}: {w.booking_deadline_label}
+                      </div>
+                    )}
+                    {otCaption && !isClosedForUser && (
+                      <div style={{ fontSize: '10.5px', color: otReady ? '#005bb5' : '#b45309', lineHeight: 1.25 }}>
+                        {otCaption}
                       </div>
                     )}
                     {myWaveOrder && (
@@ -1324,54 +1520,167 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
             </div>
           </div>
 
-          {/* Pick-Up Stop */}
-          <div>
-            <label className="type-caption" style={{ display: 'block', fontWeight: 700, marginBottom: '4px' }}>
-              {t('Main-Road Pick-Up Point')} *
-            </label>
-            <select
-              id="shuttle-order-pickup-select"
-              className="gf-select"
-              value={pickupStopId}
-              disabled={orderDirection === 'OUTBOUND' && Boolean(hubStop)}
-              onChange={(e) => setPickupStopId(e.target.value)}
-            >
-              {orderDirection === 'OUTBOUND' && hubStop ? (
-                <option value={hubStop.id}>
-                  {hubStop.name} ({hubStop.road_name})
-                </option>
-              ) : (
-                stopsByCorridor.map((g) => (
-                  <optgroup key={g.code} label={g.name}>
-                    {g.stops.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name} — {s.road_name} [{s.road_type === 'TOLL_EXIT' ? t('Toll Exit') : t('Main Road')}]
-                      </option>
-                    ))}
-                  </optgroup>
-                ))
-              )}
-            </select>
-          </div>
+          {/* All waves closed notice + 1-Tap Switch to Next Open Date + Emergency Production Late Request */}
+          {(() => {
+            const closedNotDeparted = matchingDirectionWaves.filter(
+              (w) => Boolean(w.is_past_cutoff) && !w.has_departed
+            );
+            const allClosed =
+              matchingDirectionWaves.length > 0 &&
+              matchingDirectionWaves.every((w) => Boolean(w.is_past_cutoff)) &&
+              !isPrivileged;
+            return (
+              <>
+                {allClosed && (
+                  <div
+                    id="shuttle-booking-closed-banner"
+                    style={{
+                      fontSize: '12px',
+                      fontWeight: 700,
+                      padding: '10px 12px',
+                      borderRadius: '10px',
+                      background: '#fee2e2',
+                      color: '#991b1b',
+                      border: '1px solid #fecaca',
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      flexWrap: 'wrap',
+                      gap: '8px',
+                    }}
+                  >
+                    <span>
+                      {t('Booking closed for')} {serviceDate} ({t('closes 14:30 WIB day before')}).
+                    </span>
+                    <button
+                      id="shuttle-switch-next-bookable-date"
+                      type="button"
+                      className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                      style={{ minHeight: '28px', fontSize: '11.5px' }}
+                      onClick={() => setServiceDate(getNextBookableWibDate())}
+                    >
+                      {t('Switch to Next Open Date')} ({getNextBookableWibDate()})
+                    </button>
+                  </div>
+                )}
 
-          {/* Drop-Off Stop */}
-          <div>
-            <label className="type-caption" style={{ display: 'block', fontWeight: 700, marginBottom: '4px' }}>
-              {t('Main-Road Drop-Off Point')} *
-            </label>
-            <select
-              id="shuttle-order-dropoff-select"
-              className="gf-select"
-              value={dropoffStopId}
-              disabled={orderDirection === 'INBOUND' && Boolean(hubStop)}
-              onChange={(e) => setDropoffStopId(e.target.value)}
-            >
-              {orderDirection === 'INBOUND' && hubStop ? (
-                <option value={hubStop.id}>
-                  {hubStop.name} ({hubStop.road_name})
-                </option>
-              ) : (
-                stopsByCorridor.map((g) => (
+                {!isPrivileged && closedNotDeparted.length > 0 && (
+                  <div
+                    id="shuttle-emergency-late-request-box"
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: '10px',
+                      background: 'rgba(245, 158, 11, 0.08)',
+                      border: '1px solid rgba(245, 158, 11, 0.45)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '8px',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      <div style={{ fontSize: '12px', fontWeight: 800, color: '#92400e' }}>
+                        {t('Emergency Production Manpower?')} {t('Request late seat approval from Admin / Fleet Manager.')}
+                      </div>
+                      <button
+                        id="shuttle-toggle-late-request-btn"
+                        type="button"
+                        className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                        style={{ minHeight: '28px', fontSize: '11.5px' }}
+                        onClick={() => {
+                          setLateReqOpen((v) => !v);
+                          if (!lateReqWaveId && closedNotDeparted[0]) {
+                            setLateReqWaveId(String(closedNotDeparted[0].id));
+                          }
+                        }}
+                      >
+                        {lateReqOpen ? t('Close') : t('Request Emergency Seat')}
+                      </button>
+                    </div>
+                    {lateReqOpen && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                        <select
+                          id="shuttle-late-request-wave-select"
+                          className="gf-select"
+                          value={lateReqWaveId}
+                          onChange={(e) => setLateReqWaveId(e.target.value)}
+                        >
+                          {closedNotDeparted.map((w) => (
+                            <option key={w.id} value={w.id}>
+                              {w.departure_time} WIB — {t(w.shift_label || w.title)}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          id="shuttle-late-request-reason-input"
+                          type="text"
+                          className="gf-input"
+                          placeholder={t('Reason (e.g. Urgent Line B Production OT)')}
+                          value={lateReqReason}
+                          onChange={(e) => setLateReqReason(e.target.value)}
+                        />
+                        <button
+                          id="shuttle-late-request-submit-btn"
+                          type="button"
+                          className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                          disabled={lateReqBusy || lateReqReason.trim().length < 4}
+                          onClick={handleSubmitLateRequest}
+                        >
+                          {lateReqBusy ? t('Submitting...') : t('Submit Emergency Approval Request')}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
+            );
+          })()}
+
+          {/* Step 3: Simple Single-Field Stop Picker (Factory Hub auto-locked, quick search + Usual Stop + any hangout/mall stop) */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '7px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <label className="type-caption" style={{ fontWeight: 700, margin: 0 }}>
+                {orderDirection === 'OUTBOUND'
+                  ? `3. ${t('SEIN-P Factory')} → ${t('Choose Drop-Off Stop')} *`
+                  : `3. ${t('Choose Pick-Up Stop')} → ${t('SEIN-P Factory')} *`}
+              </label>
+              {usualStopId && (() => {
+                const us = nonHubStops.find((s) => String(s.id) === usualStopId);
+                if (!us) return null;
+                return (
+                  <button
+                    type="button"
+                    className="gf-chip pressable"
+                    style={{ fontSize: '11px', padding: '3px 8px' }}
+                    onClick={() => {
+                      if (orderDirection === 'OUTBOUND') setDropoffStopId(String(us.id));
+                      else setPickupStopId(String(us.id));
+                      setStopSearch('');
+                    }}
+                  >
+                    {t('My Usual Stop')}: {us.short_label || us.name}
+                  </button>
+                );
+              })()}
+            </div>
+
+            <input
+              id="shuttle-stop-quick-search"
+              type="text"
+              className="gf-input"
+              style={{ height: '36px', fontSize: '12.5px' }}
+              placeholder={t('Search stop, mall, or area (e.g. Cikarang, Summarecon, Blok M)...')}
+              value={stopSearch}
+              onChange={(e) => setStopSearch(e.target.value)}
+            />
+
+            {orderDirection === 'OUTBOUND' ? (
+              <select
+                id="shuttle-order-dropoff-select"
+                className="gf-select"
+                value={dropoffStopId}
+                onChange={(e) => setDropoffStopId(e.target.value)}
+              >
+                {stopsByCorridor.map((g) => (
                   <optgroup key={g.code} label={g.name}>
                     {g.stops.map((s) => (
                       <option key={s.id} value={s.id}>
@@ -1379,51 +1688,62 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                       </option>
                     ))}
                   </optgroup>
-                ))
-              )}
-            </select>
+                ))}
+              </select>
+            ) : (
+              <select
+                id="shuttle-order-pickup-select"
+                className="gf-select"
+                value={pickupStopId}
+                onChange={(e) => setPickupStopId(e.target.value)}
+              >
+                {stopsByCorridor.map((g) => (
+                  <optgroup key={g.code} label={g.name}>
+                    {g.stops.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name} — {s.road_name} [{s.road_type === 'TOLL_EXIT' ? t('Toll Exit') : t('Main Road')}]
+                      </option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
+            )}
+            <div className="type-caption" style={{ fontSize: '11px' }}>
+              {t('You can pick a different stop for any day (e.g. mall, hangout, or shopping area along approved bus routes).')}
+            </div>
           </div>
 
           {/* Locked 1 Seat Per Account + Optional Notes */}
-          <div style={{ display: 'grid', gridTemplateColumns: '155px 1fr', gap: '8px' }}>
-            <div>
-              <label className="type-caption" style={{ display: 'block', fontWeight: 700, marginBottom: '4px' }}>
-                {t('Seats')}
-              </label>
-              <div
-                id="shuttle-order-seats-locked"
-                style={{
-                  height: '40px',
-                  borderRadius: '10px',
-                  border: '1px solid #bfdbfe',
-                  background: '#ebf5ff',
-                  color: '#005bb5',
-                  padding: '0 10px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  fontSize: '12px',
-                  fontWeight: 800,
-                }}
-                title={t('Maksimal 1 kursi per akun')}
-              >
-                <Lock size={13} />
-                <span>{t('1 Kursi / Akun')}</span>
-              </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '145px 1fr', gap: '8px' }}>
+            <div
+              id="shuttle-order-seats-locked"
+              style={{
+                height: '38px',
+                borderRadius: '10px',
+                border: '1px solid #bfdbfe',
+                background: '#ebf5ff',
+                color: '#005bb5',
+                padding: '0 10px',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                fontSize: '12px',
+                fontWeight: 800,
+              }}
+              title={t('Maksimal 1 kursi per akun')}
+            >
+              <Lock size={13} />
+              <span>{t('1 Kursi / Akun')}</span>
             </div>
-            <div>
-              <label className="type-caption" style={{ display: 'block', fontWeight: 700, marginBottom: '4px' }}>
-                {t('Notes (Optional)')}
-              </label>
-              <input
-                id="shuttle-order-notes-input"
-                type="text"
-                className="gf-input"
-                placeholder={t('e.g. Shift overtime line B')}
-                value={orderNotes}
-                onChange={(e) => setOrderNotes(e.target.value)}
-              />
-            </div>
+            <input
+              id="shuttle-order-notes-input"
+              type="text"
+              className="gf-input"
+              style={{ height: '38px' }}
+              placeholder={t('Optional note (e.g. Line B OT)')}
+              value={orderNotes}
+              onChange={(e) => setOrderNotes(e.target.value)}
+            />
           </div>
 
           {/* Booking Scope: Single Day vs 5 Workdays */}
@@ -1442,7 +1762,7 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
               className={`gf-chip pressable ${orderBookingMode === 'WORKWEEK' ? 'is-active' : ''}`}
               onClick={() => setOrderBookingMode('WORKWEEK')}
             >
-              {t('5 Workdays (Mon–Fri)')}
+              {t('Up to 5 Days')}
             </button>
           </div>
 
@@ -1450,7 +1770,7 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
             <div
               id="shuttle-booking-deadline-info"
               style={{
-                fontSize: '12px',
+                fontSize: '11.5px',
                 fontWeight: 700,
                 padding: '7px 10px',
                 borderRadius: '8px',
@@ -1459,44 +1779,7 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                 border: '1px solid rgba(0, 114, 222, 0.28)',
               }}
             >
-              {t('Booking Deadline')}: {selectedWave.booking_deadline_label}
-            </div>
-          )}
-
-          {selectedWave?.is_past_cutoff && !isPrivileged && (
-            <div
-              id="shuttle-booking-closed-banner"
-              style={{
-                fontSize: '12px',
-                fontWeight: 700,
-                padding: '9px 11px',
-                borderRadius: '8px',
-                background: '#fee2e2',
-                color: '#991b1b',
-                border: '1px solid #fecaca',
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                flexWrap: 'wrap',
-                gap: '8px',
-              }}
-            >
-              <span>
-                {t('Booking closed')} (
-                {selectedWave.booking_deadline_label
-                  ? `${t('Booking Deadline')}: ${selectedWave.booking_deadline_label}`
-                  : `${t('Cut-Off')}: ${selectedWave.cutoff_minutes}m ${t('before departure')}`}
-                ).
-              </span>
-              <button
-                id="shuttle-switch-next-bookable-date"
-                type="button"
-                className="gf-btn gf-btn-primary gf-btn-sm pressable"
-                style={{ minHeight: '28px', fontSize: '11.5px' }}
-                onClick={() => setServiceDate(getNextBookableWibDate())}
-              >
-                {t('Switch to Next Open Date')} ({getNextBookableWibDate()})
-              </button>
+              {t('Booking Deadline')}: {selectedWave.booking_deadline_label} • {t('Free cancel up to 1h before departure')}
             </div>
           )}
 
@@ -1511,7 +1794,7 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
               {submittingOrder
                 ? t('Saving...')
                 : orderBookingMode === 'WORKWEEK'
-                ? t('Confirm 5-Workday Seat Order')
+                ? t('Confirm Multi-Day Seat Order')
                 : existingOrderForWave
                 ? t('Update My Shuttle Order')
                 : t('Confirm Shuttle Seat Order')}
@@ -1527,6 +1810,41 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
               </button>
             )}
           </div>
+
+          {/* Employee's Emergency Late-Booking Requests for this date */}
+          {lateRequests.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', paddingTop: '4px', borderTop: '1px solid var(--color-border)' }}>
+              <div className="type-caption" style={{ fontWeight: 800 }}>
+                {t('My Emergency Late-Booking Requests')} ({lateRequests.length})
+              </div>
+              {lateRequests.map((lr: any) => (
+                <div
+                  key={lr.id}
+                  style={{
+                    padding: '7px 10px',
+                    borderRadius: '8px',
+                    background: 'var(--color-bg-subtle)',
+                    border: '1px solid var(--color-border)',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: '6px',
+                    flexWrap: 'wrap',
+                    fontSize: '12px',
+                  }}
+                >
+                  <div>
+                    <strong>{lr.departure_time} WIB</strong> • {lr.pickup_stop_short || lr.pickup_stop_name} → {lr.dropoff_stop_short || lr.dropoff_stop_name}
+                    <div className="type-caption">{lr.reason}</div>
+                  </div>
+                  <StatusBadge
+                    label={t(lr.status)}
+                    tone={lr.status === 'APPROVED' ? 'blue' : lr.status === 'REJECTED' ? 'red' : 'amber'}
+                  />
+                </div>
+              ))}
+            </div>
+          )}
         </form>
       ) : (
         /* Tab 3: Digital Ticket & Live Bus Tracking + BUS DEPARTURE SCHEDULE Board */

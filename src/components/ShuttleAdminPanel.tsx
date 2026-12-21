@@ -178,19 +178,23 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
     onStatusBanner?.({ type, text });
   };
 
+  const [pendingLateRequests, setPendingLateRequests] = useState<any[]>([]);
+
   const loadAdminShuttleData = useCallback(
     async (silent = false) => {
       if (!silent) setLoading(true);
       try {
-        const [catRes, waveRes, drvRes, liveRes, batchRes, qrRes] = await Promise.all([
+        const [catRes, waveRes, drvRes, liveRes, batchRes, qrRes, lateRes] = await Promise.all([
           apiRequest('/api/shuttle/catalog'),
           apiRequest(`/api/shuttle/waves?service_date=${encodeURIComponent(serviceDate)}`),
           apiRequest('/api/shuttle/bus-drivers').catch(() => ({ busDrivers: [] })),
           apiRequest(`/api/shuttle/live-positions?service_date=${encodeURIComponent(serviceDate)}`).catch(() => ({ buses: [] })),
           apiRequest('/api/shuttle/batch-approvals?status=PENDING_FM_APPROVAL').catch(() => ({ batches: [] })),
           apiRequest('/api/shuttle/route-qrs').catch(() => ({ routeQrs: [] })),
+          apiRequest('/api/shuttle/late-requests?status=PENDING').catch(() => ({ requests: [] })),
         ]);
         setRouteQrs(qrRes.routeQrs || []);
+        setPendingLateRequests(lateRes.requests || []);
         setCorridors(catRes.corridors || []);
         setStops(catRes.stops || []);
         setBuses(catRes.buses || []);
@@ -371,6 +375,49 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
       await loadAdminShuttleData(true);
     } catch (err: any) {
       notify('danger', t(err?.message || 'Failed to update cut-off setting.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleExtendDeadline = async (extraMinutes: number) => {
+    if (!activeWave) return;
+    setBusy(true);
+    try {
+      const res = await apiRequest(`/api/shuttle/waves/${activeWave.id}/extend-deadline`, {
+        method: 'POST',
+        body: JSON.stringify(extraMinutes === 0 ? { clear: true } : { extra_minutes: extraMinutes }),
+      });
+      notify(
+        'success',
+        extraMinutes === 0
+          ? t('Extra booking time cleared.')
+          : `${t('Extra booking time granted')}: ${res.deadline?.deadlineLabel || `+${extraMinutes}m`}`
+      );
+      await loadAdminShuttleData(true);
+    } catch (err: any) {
+      notify('danger', t(err?.message || 'Failed to extend booking time.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDecideLateRequest = async (reqId: number, decision: 'APPROVE' | 'REJECT') => {
+    setBusy(true);
+    try {
+      await apiRequest(`/api/shuttle/late-requests/${reqId}/decide`, {
+        method: 'POST',
+        body: JSON.stringify({ decision }),
+      });
+      notify(
+        decision === 'APPROVE' ? 'success' : 'info',
+        decision === 'APPROVE'
+          ? t('Emergency shuttle seat approved & booked.')
+          : t('Emergency shuttle request declined.')
+      );
+      await loadAdminShuttleData(true);
+    } catch (err: any) {
+      notify('danger', t(err?.message || 'Failed to process emergency booking request.'));
     } finally {
       setBusy(false);
     }
@@ -997,6 +1044,71 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
         <div className="gf-card-flat" style={{ padding: '24px', textAlign: 'center' }}>{t('Loading Shuttle Bus operations...')}</div>
       ) : subTab === 'SCHEDULE_BOARD' ? (
         <>
+          {/* Pending Emergency Production Late-Booking Requests (Admin & Fleet Manager Approval) */}
+          {pendingLateRequests.length > 0 && (
+            <div
+              id="shuttle-fm-late-requests-queue"
+              style={{
+                padding: '10px 12px',
+                borderRadius: '12px',
+                background: 'rgba(245, 158, 11, 0.12)',
+                border: '1.5px solid #f59e0b',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '6px',
+                marginBottom: '8px',
+              }}
+            >
+              <div style={{ fontWeight: 900, fontSize: '13px', color: '#92400e' }}>
+                {t('Pending Emergency Production Late-Booking Requests')} ({pendingLateRequests.length})
+              </div>
+              {pendingLateRequests.map((lr: any) => (
+                <div
+                  key={lr.id}
+                  style={{
+                    padding: '8px 10px',
+                    borderRadius: '8px',
+                    background: 'var(--color-bg-card)',
+                    border: '1px solid var(--color-border)',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: '8px',
+                    fontSize: '12px',
+                  }}
+                >
+                  <div>
+                    <strong>{lr.passenger_name}</strong>{lr.department_name ? ` (${lr.department_name})` : ''} •{' '}
+                    <strong>{lr.service_date} {lr.departure_time} WIB</strong> •{' '}
+                    {lr.pickup_stop_short || lr.pickup_stop_name} → {lr.dropoff_stop_short || lr.dropoff_stop_name}
+                    <div className="type-caption">{t('Reason')}: {lr.reason}</div>
+                  </div>
+                  {isFmOrAdmin && (
+                    <div style={{ display: 'flex', gap: '6px' }}>
+                      <button
+                        type="button"
+                        className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                        disabled={busy}
+                        onClick={() => handleDecideLateRequest(Number(lr.id), 'APPROVE')}
+                      >
+                        {t('Approve Seat')}
+                      </button>
+                      <button
+                        type="button"
+                        className="gf-btn gf-btn-outline-danger gf-btn-sm pressable"
+                        disabled={busy}
+                        onClick={() => handleDecideLateRequest(Number(lr.id), 'REJECT')}
+                      >
+                        {t('Reject')}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
           {/* Pending Fleet Manager Batch Route & Bus Approval Queue */}
           {pendingBatches.length > 0 && (
             <div
@@ -1149,12 +1261,13 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                             : activeWave.booking_deadline_mode === 'OFF' ||
                               Number(activeWave.booking_deadline_days_before ?? 1) === 0
                             ? 'OFF'
-                            : `H1_${String(activeWave.booking_deadline_time || '14:00').replace(':', '')}`
+                            : `H1_${String(activeWave.booking_deadline_time || '14:30').replace(':', '')}`
                         }
-                        disabled={busy}
+                        disabled={busy || !isFmOrAdmin}
                         onChange={(e) => handleUpdateCutoff(e.target.value)}
                       >
-                        <option value="H1_1400">H-1 14:00 WIB ({t('Default')})</option>
+                        <option value="H1_1430">H-1 14:30 WIB ({t('Default')})</option>
+                        <option value="H1_1400">H-1 14:00 WIB</option>
                         <option value="H1_1200">H-1 12:00 WIB</option>
                         <option value="H1_1700">H-1 17:00 WIB</option>
                         <option value="MIN_30">30m {t('before departure')}</option>
@@ -1163,6 +1276,52 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                         <option value="OFF">{t('Off')}</option>
                       </select>
                     </label>
+                    {isFmOrAdmin && !activeWave.has_departed && (
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap' }}>
+                        <span className="type-caption" style={{ fontWeight: 700 }}>{t('Extra Time')}:</span>
+                        <button
+                          id="shuttle-extend-30m-btn"
+                          type="button"
+                          className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                          style={{ minHeight: '28px', padding: '0 7px', fontSize: '11px' }}
+                          disabled={busy}
+                          onClick={() => handleExtendDeadline(30)}
+                        >
+                          +30m
+                        </button>
+                        <button
+                          id="shuttle-extend-60m-btn"
+                          type="button"
+                          className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                          style={{ minHeight: '28px', padding: '0 7px', fontSize: '11px' }}
+                          disabled={busy}
+                          onClick={() => handleExtendDeadline(60)}
+                        >
+                          +1h
+                        </button>
+                        <button
+                          id="shuttle-extend-120m-btn"
+                          type="button"
+                          className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                          style={{ minHeight: '28px', padding: '0 7px', fontSize: '11px' }}
+                          disabled={busy}
+                          onClick={() => handleExtendDeadline(120)}
+                        >
+                          +2h
+                        </button>
+                        {activeWave.booking_deadline_mode === 'EXTENDED' && (
+                          <button
+                            type="button"
+                            className="gf-btn gf-btn-outline-danger gf-btn-sm pressable"
+                            style={{ minHeight: '28px', padding: '0 7px', fontSize: '11px' }}
+                            disabled={busy}
+                            onClick={() => handleExtendDeadline(0)}
+                          >
+                            {t('Clear')}
+                          </button>
+                        )}
+                      </div>
+                    )}
                     <label className="type-caption" style={{ fontWeight: 700 }}>
                       {t('Batas Gabung (< Org)')}:
                       <input

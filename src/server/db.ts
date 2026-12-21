@@ -1484,6 +1484,25 @@ function initializeSchema(db: AppDatabase) {
         note TEXT
       );
 
+      CREATE TABLE IF NOT EXISTS shuttle_late_booking_requests (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        wave_id INTEGER NOT NULL REFERENCES shuttle_waves(id) ON DELETE CASCADE,
+        service_date TEXT NOT NULL,
+        departure_time TEXT NOT NULL,
+        direction TEXT NOT NULL,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        pickup_stop_id INTEGER NOT NULL REFERENCES shuttle_stops(id),
+        dropoff_stop_id INTEGER NOT NULL REFERENCES shuttle_stops(id),
+        reason TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'APPROVED', 'REJECTED')),
+        decided_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        decided_at TEXT,
+        decision_note TEXT,
+        created_order_id INTEGER REFERENCES shuttle_orders(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_shuttle_late_req_status_date ON shuttle_late_booking_requests (status, service_date);
       CREATE INDEX IF NOT EXISTS idx_shuttle_po_vendor_period ON shuttle_purchase_orders (vendor_id, period_month);
       CREATE INDEX IF NOT EXISTS idx_shuttle_inv_vendor_period ON shuttle_invoices (vendor_id, period_month);
       CREATE INDEX IF NOT EXISTS idx_shuttle_rc_vendor ON shuttle_rate_cards (vendor_id, corridor_code, bus_category);
@@ -1494,7 +1513,8 @@ function initializeSchema(db: AppDatabase) {
     'ALTER TABLE shuttle_waves ADD COLUMN is_ot_active INTEGER NOT NULL DEFAULT 0;',
     'ALTER TABLE shuttle_waves ADD COLUMN cutoff_minutes INTEGER NOT NULL DEFAULT 0;',
     'ALTER TABLE shuttle_waves ADD COLUMN booking_deadline_days_before INTEGER NOT NULL DEFAULT 1;',
-    "ALTER TABLE shuttle_waves ADD COLUMN booking_deadline_time TEXT NOT NULL DEFAULT '14:00';",
+    "ALTER TABLE shuttle_waves ADD COLUMN booking_deadline_time TEXT NOT NULL DEFAULT '14:30';",
+    'ALTER TABLE shuttle_waves ADD COLUMN booking_deadline_extended_until TEXT;',
     "ALTER TABLE shuttle_waves ADD COLUMN batch_approval_status TEXT NOT NULL DEFAULT 'DRAFT';",
     'ALTER TABLE shuttle_waves ADD COLUMN batch_submitted_by INTEGER;',
     'ALTER TABLE shuttle_waves ADD COLUMN batch_submitted_at TEXT;',
