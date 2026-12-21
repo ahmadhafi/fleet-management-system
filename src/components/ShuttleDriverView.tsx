@@ -36,6 +36,66 @@ interface ShuttleDriverViewProps {
   onActiveTripStateChange?: (inProgress: boolean) => void;
 }
 
+type DriverStopAction = 'PICKUP' | 'DROPOFF' | 'PASS_THROUGH';
+
+function haversineMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const R = 6371000;
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function formatDistanceMeters(meters: number | null): string | null {
+  if (meters == null || !Number.isFinite(meters)) return null;
+  if (meters < 1000) return `${Math.max(10, Math.round(meters / 10) * 10)} m`;
+  return `${(meters / 1000).toFixed(1)} km`;
+}
+
+function resolveStopAction(st: any, direction?: string): DriverStopAction {
+  const raw = String(st?.stop_action || '').toUpperCase();
+  if (raw === 'PICKUP' || raw === 'DROPOFF' || raw === 'PASS_THROUGH') {
+    return raw as DriverStopAction;
+  }
+  const isHub = Number(st?.is_hub) === 1;
+  const dir = String(direction || 'OUTBOUND').toUpperCase();
+  const pax = Number(st?.pax_count || 0);
+  if (isHub) return dir === 'OUTBOUND' ? 'PICKUP' : 'DROPOFF';
+  if (pax <= 0) return 'PASS_THROUGH';
+  return dir === 'OUTBOUND' ? 'DROPOFF' : 'PICKUP';
+}
+
+function buildMultiStopGoogleMapsUrl(
+  stops: Array<{ latitude: number; longitude: number }>,
+  originCoords?: { lat: number; lon: number } | null
+): string | null {
+  const valid = stops.filter(
+    (s) => Number.isFinite(Number(s.latitude)) && Number.isFinite(Number(s.longitude))
+  );
+  if (valid.length === 0) return null;
+  const dest = valid[valid.length - 1];
+  // Google Maps supports up to 9 intermediate waypoints reliably across mobile & web
+  const waypoints = valid.slice(0, -1).slice(0, 9);
+  const params = new URLSearchParams({
+    api: '1',
+    destination: `${Number(dest.latitude)},${Number(dest.longitude)}`,
+    travelmode: 'driving',
+  });
+  if (originCoords && Number.isFinite(originCoords.lat) && Number.isFinite(originCoords.lon)) {
+    params.set('origin', `${originCoords.lat},${originCoords.lon}`);
+  }
+  if (waypoints.length > 0) {
+    params.set(
+      'waypoints',
+      waypoints.map((w) => `${Number(w.latitude)},${Number(w.longitude)}`).join('|')
+    );
+  }
+  return `https://www.google.com/maps/dir/?${params.toString()}`;
+}
+
 export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
   user,
   myCoords = null,
@@ -74,6 +134,9 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
   const [banner, setBanner] = useState<{ type: 'success' | 'info' | 'danger'; text: string } | null>(null);
   const [routeQrs, setRouteQrs] = useState<Array<{ route_code: string; route_name: string; default_bus_code?: string | null; corridor_code: string; corridor_name: string; route_qr_code: string; stop_names: string[] }>>([]);
   const [selectedRouteQrCode, setSelectedRouteQrCode] = useState<string>('');
+  const [showAllRouteStops, setShowAllRouteStops] = useState<boolean>(false);
+  const [highlightedStopId, setHighlightedStopId] = useState<number | null>(null);
+  const approachingAlertedRef = useRef<Set<string>>(new Set());
   const sseDebounceRef = useRef<number | null>(null);
 
   const loadMyRuns = useCallback(
@@ -159,10 +222,95 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
     } catch {}
   }, [effectiveBusId]);
 
+  const enrichedActiveStops = useMemo(() => {
+    if (!activeRun || !Array.isArray(activeRun.ordered_stops)) return [];
+    const driverLat = myCoords?.lat ?? activeRun?.bus_last_lat ?? bus?.last_lat;
+    const driverLon = myCoords?.lon ?? activeRun?.bus_last_lon ?? bus?.last_lon;
+    return activeRun.ordered_stops.map((st: any, idx: number) => {
+      const action = resolveStopAction(st, activeRun.direction);
+      const distMeters =
+        driverLat != null &&
+        driverLon != null &&
+        Number.isFinite(Number(st.latitude)) &&
+        Number.isFinite(Number(st.longitude))
+          ? haversineMeters(Number(driverLat), Number(driverLon), Number(st.latitude), Number(st.longitude))
+          : null;
+      return {
+        ...st,
+        seq: idx + 1,
+        stop_action: action,
+        distance_meters: distMeters,
+        distance_text: formatDistanceMeters(distMeters),
+        boarded_pax_count:
+          typeof st.boarded_pax_count === 'number'
+            ? st.boarded_pax_count
+            : Array.isArray(st.passengers)
+            ? st.passengers
+                .filter((p: any) => String(p.attendance_status || p.status || '').toUpperCase() === 'BOARDED')
+                .reduce((a: number, p: any) => a + Math.max(1, Number(p.passenger_count || 1)), 0)
+            : 0,
+      };
+    });
+  }, [activeRun, myCoords, bus?.last_lat, bus?.last_lon]);
+
+  // Prioritize unreached active (non-pass-through) stops so driver never stops at empty 0-pax stops
   const nextStop = useMemo(() => {
-    if (!activeRun || !Array.isArray(activeRun.ordered_stops)) return null;
-    return activeRun.ordered_stops.find((st: any) => !st.is_reached && Number(st.is_hub) !== 1) || activeRun.ordered_stops.find((st: any) => !st.is_reached) || null;
-  }, [activeRun]);
+    if (enrichedActiveStops.length === 0) return null;
+    return (
+      enrichedActiveStops.find(
+        (st: any) => !st.is_reached && Number(st.is_hub) !== 1 && st.stop_action !== 'PASS_THROUGH'
+      ) ||
+      enrichedActiveStops.find((st: any) => !st.is_reached && st.stop_action !== 'PASS_THROUGH') ||
+      enrichedActiveStops.find((st: any) => !st.is_reached && Number(st.is_hub) !== 1) ||
+      enrichedActiveStops.find((st: any) => !st.is_reached) ||
+      null
+    );
+  }, [enrichedActiveStops]);
+
+  const approachingStop = useMemo(() => {
+    if (!activeRun || enrichedActiveStops.length === 0) return null;
+    const candidates = enrichedActiveStops.filter(
+      (st: any) =>
+        !st.is_reached &&
+        st.stop_action !== 'PASS_THROUGH' &&
+        st.distance_meters != null &&
+        st.distance_meters <= 300
+    );
+    if (candidates.length === 0) return null;
+    return candidates.sort((a: any, b: any) => (a.distance_meters ?? 9999) - (b.distance_meters ?? 9999))[0];
+  }, [activeRun, enrichedActiveStops]);
+
+  // Trigger a single subtle vibration when entering <=300m of an active stop during an in-progress run
+  useEffect(() => {
+    if (!approachingStop || !activeRun || activeRun.trip_status !== 'IN_PROGRESS') return;
+    const key = `${activeRun.id}:${approachingStop.id}`;
+    if (approachingAlertedRef.current.has(key)) return;
+    approachingAlertedRef.current.add(key);
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate([160, 80, 160]);
+      }
+    } catch {}
+  }, [approachingStop, activeRun]);
+
+  const multiStopMapsUrl = useMemo(() => {
+    const remainingActive = enrichedActiveStops.filter(
+      (st: any) => !st.is_reached && st.stop_action !== 'PASS_THROUGH'
+    );
+    const list = remainingActive.length > 0 ? remainingActive : enrichedActiveStops.filter((st: any) => !st.is_reached);
+    return buildMultiStopGoogleMapsUrl(list, myCoords);
+  }, [enrichedActiveStops, myCoords]);
+
+  const scrollToManifestStop = useCallback((runId: number, stopId: number) => {
+    setHighlightedStopId(stopId);
+    const el = document.getElementById(`shuttle-manifest-stop-${runId}-${stopId}`);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+    window.setTimeout(() => {
+      setHighlightedStopId((cur) => (cur === stopId ? null : cur));
+    }, 2600);
+  }, []);
 
   const handleSwitchBus = async (nextBusIdStr: string) => {
     setBusy(true);
@@ -332,7 +480,7 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
   const shuttleOverlay = useMemo<ShuttleMapOverlay>(() => {
     const busLat = myCoords?.lat ?? activeRun?.bus_last_lat ?? bus?.last_lat;
     const busLon = myCoords?.lon ?? activeRun?.bus_last_lon ?? bus?.last_lon;
-    const stopPins: ShuttleStopMapPin[] = (activeRun?.ordered_stops || []).map((st: any, idx: number) => ({
+    const stopPins: ShuttleStopMapPin[] = enrichedActiveStops.map((st: any, idx: number) => ({
       id: st.id,
       name: st.name,
       shortLabel: st.short_label,
@@ -345,6 +493,8 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
       isHighlighted: nextStop && Number(nextStop.id) === Number(st.id),
       sequenceOrder: idx + 1,
       paxCount: st.pax_count || undefined,
+      stopAction: st.stop_action,
+      boardedCount: typeof st.boarded_pax_count === 'number' ? st.boarded_pax_count : undefined,
     }));
 
     return {
@@ -368,7 +518,7 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
       routeGeometry: activeRun?.geometry || null,
       fitKey: `drv-run-${activeRun?.id || 0}-${stopPins.length}`,
     };
-  }, [activeRun, bus, effectiveBusId, effectiveBusCode, myCoords, gpsOnline, nextStop, user?.nickname]);
+  }, [activeRun, enrichedActiveStops, bus, effectiveBusId, effectiveBusCode, myCoords, gpsOnline, nextStop, user?.nickname]);
 
   const busLabel = effectiveBusCode || t('Flexible Pool');
 
@@ -507,51 +657,398 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
         />
       </div>
 
-      {/* Next Main-Road Stop 1-Tap External Navigation */}
-      {nextStop && (
-        <div
-          className="gf-card-flat"
-          style={{
-            background: '#0f172a',
-            color: '#ffffff',
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            gap: '10px',
-          }}
-        >
-          <div>
-            <div style={{ fontSize: '11px', fontWeight: 800, color: '#93c5fd', textTransform: 'uppercase' }}>
-              {t('Next Approved Main-Road Stop')}
+      {/* Multi-Stop Driver Route HUD (Shows ALL Pickup / Drop-Off Stops in Sequence + Multi-Stop Navigation) */}
+      {activeRun && enrichedActiveStops.length > 0 && (() => {
+        const isActiveRunInProgress = activeRun.trip_status === 'IN_PROGRESS';
+        const activeStopsOnly = enrichedActiveStops.filter((st: any) => st.stop_action !== 'PASS_THROUGH');
+        const passThroughCount = enrichedActiveStops.length - activeStopsOnly.length;
+        const reachedActiveCount = activeStopsOnly.filter((st: any) => st.is_reached).length;
+        const visibleStops =
+          showAllRouteStops || activeStopsOnly.length === 0 ? enrichedActiveStops : activeStopsOnly;
+
+        const renderActionBadge = (action: DriverStopAction, pax: number) => {
+          if (action === 'PICKUP') {
+            return (
+              <span
+                style={{
+                  background: '#0072de',
+                  color: '#ffffff',
+                  fontSize: '10px',
+                  fontWeight: 900,
+                  padding: '2px 7px',
+                  borderRadius: '999px',
+                  letterSpacing: '0.02em',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {t('PICKUP')} • {pax} Pax
+              </span>
+            );
+          }
+          if (action === 'DROPOFF') {
+            return (
+              <span
+                style={{
+                  background: '#4338ca',
+                  color: '#ffffff',
+                  fontSize: '10px',
+                  fontWeight: 900,
+                  padding: '2px 7px',
+                  borderRadius: '999px',
+                  letterSpacing: '0.02em',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {t('DROP-OFF')} • {pax} Pax
+              </span>
+            );
+          }
+          return (
+            <span
+              style={{
+                background: 'rgba(148, 163, 184, 0.22)',
+                color: '#cbd5e1',
+                fontSize: '10px',
+                fontWeight: 800,
+                padding: '2px 7px',
+                borderRadius: '999px',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {t('PASS-THROUGH (0 Pax)')}
+            </span>
+          );
+        };
+
+        return (
+          <div
+            id="shuttle-driver-multistop-hud"
+            className="gf-card-flat"
+            style={{
+              background: '#0f172a',
+              color: '#ffffff',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '10px',
+              border: '1px solid rgba(59, 130, 246, 0.35)',
+            }}
+          >
+            {/* Approaching Stop Alert Banner (<= 300m) */}
+            {approachingStop && (
+              <div
+                id="shuttle-driver-approaching-alert"
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: '10px',
+                  background: 'rgba(245, 158, 11, 0.18)',
+                  border: '1.5px solid #f59e0b',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: '8px',
+                }}
+              >
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                  <div style={{ fontSize: '11px', fontWeight: 900, color: '#fcd34d', textTransform: 'uppercase' }}>
+                    {t('Approaching Stop')} ({approachingStop.distance_text}) —{' '}
+                    {approachingStop.stop_action === 'PICKUP' ? t('PICKUP') : t('DROP-OFF')}{' '}
+                    {approachingStop.pax_count || 0} Pax
+                  </div>
+                  <div style={{ fontSize: '14px', fontWeight: 900, color: '#ffffff' }}>
+                    {approachingStop.seq}. {approachingStop.name}
+                  </div>
+                </div>
+                {isActiveRunInProgress && !approachingStop.is_reached && (
+                  <button
+                    type="button"
+                    className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                    disabled={busy}
+                    onClick={() => handleReachStop(Number(activeRun.id), Number(approachingStop.id))}
+                  >
+                    <CheckCircle2 size={13} /> {t('Mark Reached')}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Header Row: Route Stop Progress + Toggle + Navigate All Stops */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+              <div>
+                <div style={{ fontSize: '11px', fontWeight: 800, color: '#93c5fd', textTransform: 'uppercase' }}>
+                  {t('Multi-Stop Route Sequence')} • {activeRun.direction === 'INBOUND' ? t('Pickup Route to Hub') : t('Drop-Off Route from Hub')}
+                </div>
+                <div style={{ fontSize: '12.5px', color: '#cbd5e1', fontWeight: 700 }}>
+                  {reachedActiveCount}/{activeStopsOnly.length} {t('Active Stops Reached')}
+                  {passThroughCount > 0 ? ` • ${passThroughCount} ${t('Pass-Through')}` : ''}
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                {passThroughCount > 0 && (
+                  <button
+                    id="shuttle-driver-toggle-all-stops"
+                    type="button"
+                    className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                    style={{
+                      minHeight: '28px',
+                      fontSize: '11px',
+                      background: '#1e293b',
+                      color: '#e2e8f0',
+                      border: '1px solid rgba(148, 163, 184, 0.35)',
+                    }}
+                    onClick={() => setShowAllRouteStops((v) => !v)}
+                  >
+                    {showAllRouteStops
+                      ? `${t('Active Stops Only')} (${activeStopsOnly.length})`
+                      : `${t('All Route Stops')} (${enrichedActiveStops.length})`}
+                  </button>
+                )}
+                {multiStopMapsUrl && (
+                  <a
+                    id="shuttle-driver-nav-all-stops"
+                    href={multiStopMapsUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                    style={{ textDecoration: 'none', minHeight: '28px', fontSize: '11.5px' }}
+                  >
+                    <Navigation size={13} /> {t('Navigate All Stops (Google Maps)')}
+                  </a>
+                )}
+              </div>
             </div>
-            <div style={{ fontSize: '15px', fontWeight: 900 }}>{nextStop.name}</div>
-            <div style={{ fontSize: '12px', color: '#cbd5e1' }}>
-              {nextStop.road_name} • {nextStop.pax_count || 0} {t('Passengers')}
+
+            {/* Highlighted Next Active Stop Bar */}
+            {nextStop && (
+              <div
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: '10px',
+                  background: '#1e293b',
+                  border: '1.5px solid #0072de',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: '10px',
+                }}
+              >
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', minWidth: '180px', flex: 1 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: '10.5px', fontWeight: 900, color: '#93c5fd', textTransform: 'uppercase' }}>
+                      {t('Next Stop')} #{nextStop.seq}
+                    </span>
+                    {renderActionBadge(nextStop.stop_action, nextStop.pax_count || 0)}
+                    {nextStop.distance_text && (
+                      <span style={{ fontSize: '11px', fontWeight: 800, color: '#e2e8f0' }}>
+                        • {nextStop.distance_text}
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ fontSize: '15px', fontWeight: 900, color: '#ffffff' }}>{nextStop.name}</div>
+                  <div style={{ fontSize: '12px', color: '#cbd5e1' }}>
+                    {nextStop.road_name}
+                    {nextStop.stop_action === 'PICKUP' && (nextStop.pax_count || 0) > 0
+                      ? ` • ${nextStop.boarded_pax_count || 0}/${nextStop.pax_count} ${t('Boarded')}`
+                      : nextStop.stop_action === 'DROPOFF' && (nextStop.pax_count || 0) > 0
+                      ? ` • ${nextStop.pax_count} ${t('Pax to Drop Off')}`
+                      : ''}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                  {isActiveRunInProgress && !nextStop.is_reached && (
+                    <button
+                      type="button"
+                      className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                      disabled={busy}
+                      onClick={() => handleReachStop(Number(activeRun.id), Number(nextStop.id))}
+                    >
+                      <CheckCircle2 size={13} /> {t('Mark Reached')}
+                    </button>
+                  )}
+                  <a
+                    href={`https://www.google.com/maps/dir/?api=1&destination=${nextStop.latitude},${nextStop.longitude}&travelmode=driving`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                    style={{ textDecoration: 'none', background: '#0f172a', color: '#ffffff', border: '1px solid rgba(148,163,184,0.35)' }}
+                  >
+                    <Navigation size={13} /> Google Maps
+                  </a>
+                  <a
+                    href={`https://waze.com/ul?ll=${nextStop.latitude},${nextStop.longitude}&navigate=yes`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                    style={{ textDecoration: 'none', background: '#0f172a', color: '#ffffff', border: '1px solid rgba(148,163,184,0.35)' }}
+                  >
+                    Waze
+                  </a>
+                </div>
+              </div>
+            )}
+
+            {/* Complete Ordered Multi-Stop Timeline */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+              {visibleStops.map((st: any) => {
+                const isNext = nextStop && Number(nextStop.id) === Number(st.id);
+                const isPassThrough = st.stop_action === 'PASS_THROUGH';
+                const stepBg = st.is_reached
+                  ? '#475569'
+                  : isPassThrough
+                  ? '#64748b'
+                  : st.stop_action === 'DROPOFF'
+                  ? '#4338ca'
+                  : '#0072de';
+                return (
+                  <div
+                    key={st.id}
+                    id={`shuttle-hud-stop-${st.id}`}
+                    style={{
+                      padding: '8px 10px',
+                      borderRadius: '9px',
+                      background: isNext
+                        ? 'rgba(0, 114, 222, 0.22)'
+                        : st.is_reached
+                        ? 'rgba(30, 41, 59, 0.55)'
+                        : 'rgba(30, 41, 59, 0.92)',
+                      border: isNext
+                        ? '1.5px solid #38bdf8'
+                        : '1px solid rgba(148, 163, 184, 0.22)',
+                      opacity: st.is_reached ? 0.65 : isPassThrough ? 0.72 : 1,
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      flexWrap: 'wrap',
+                      gap: '8px',
+                    }}
+                  >
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => scrollToManifestStop(Number(activeRun.id), Number(st.id))}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          scrollToManifestStop(Number(activeRun.id), Number(st.id));
+                        }
+                      }}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '9px',
+                        flex: 1,
+                        minWidth: '190px',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <div
+                        style={{
+                          width: '24px',
+                          height: '24px',
+                          borderRadius: '999px',
+                          background: stepBg,
+                          color: '#ffffff',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          fontSize: '11px',
+                          fontWeight: 900,
+                          flexShrink: 0,
+                        }}
+                      >
+                        {Number(st.is_hub) === 1 ? 'H' : st.seq}
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                          <span
+                            style={{
+                              fontWeight: 800,
+                              fontSize: '13px',
+                              color: '#ffffff',
+                              textDecoration: st.is_reached ? 'line-through' : 'none',
+                            }}
+                          >
+                            {st.short_label || st.name}
+                          </span>
+                          {renderActionBadge(st.stop_action, st.pax_count || 0)}
+                          {isNext && !st.is_reached && (
+                            <span
+                              style={{
+                                fontSize: '9.5px',
+                                fontWeight: 900,
+                                color: '#38bdf8',
+                                border: '1px solid #38bdf8',
+                                padding: '1px 5px',
+                                borderRadius: '6px',
+                                textTransform: 'uppercase',
+                              }}
+                            >
+                              {t('NEXT')}
+                            </span>
+                          )}
+                          {st.is_reached && (
+                            <span style={{ fontSize: '10px', fontWeight: 800, color: '#94a3b8' }}>
+                              • {t('Reached')}
+                            </span>
+                          )}
+                        </div>
+                        <div style={{ fontSize: '11px', color: '#cbd5e1', display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                          <span>{st.road_name}</span>
+                          {st.distance_text && !st.is_reached && <span>• {st.distance_text}</span>}
+                          {st.stop_action === 'PICKUP' && (st.pax_count || 0) > 0 && (
+                            <span style={{ color: '#93c5fd', fontWeight: 700 }}>
+                              • {st.boarded_pax_count || 0}/{st.pax_count} {t('Boarded')}
+                            </span>
+                          )}
+                          {st.stop_action === 'DROPOFF' && (st.pax_count || 0) > 0 && (
+                            <span style={{ color: '#c7d2fe', fontWeight: 700 }}>
+                              • {st.pax_count} {t('Pax to Drop Off')}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', gap: '5px', alignItems: 'center', flexWrap: 'wrap' }}>
+                      {isActiveRunInProgress && !st.is_reached && (
+                        <button
+                          type="button"
+                          className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                          style={{ minHeight: '26px', padding: '0 8px', fontSize: '11px' }}
+                          disabled={busy}
+                          onClick={() => handleReachStop(Number(activeRun.id), Number(st.id))}
+                        >
+                          {t('Mark Reached')}
+                        </button>
+                      )}
+                      {!st.is_reached && (
+                        <a
+                          href={`https://www.google.com/maps/dir/?api=1&destination=${st.latitude},${st.longitude}&travelmode=driving`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                          style={{
+                            textDecoration: 'none',
+                            minHeight: '26px',
+                            padding: '0 8px',
+                            fontSize: '11px',
+                            background: '#0f172a',
+                            color: '#e2e8f0',
+                            border: '1px solid rgba(148,163,184,0.35)',
+                          }}
+                        >
+                          <Navigation size={11} /> {t('Nav')}
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
-          <div style={{ display: 'flex', gap: '8px' }}>
-            <a
-              href={`https://www.google.com/maps/dir/?api=1&destination=${nextStop.latitude},${nextStop.longitude}&travelmode=driving`}
-              target="_blank"
-              rel="noreferrer"
-              className="gf-btn gf-btn-primary gf-btn-sm pressable"
-              style={{ textDecoration: 'none' }}
-            >
-              <Navigation size={14} /> Google Maps
-            </a>
-            <a
-              href={`https://waze.com/ul?ll=${nextStop.latitude},${nextStop.longitude}&navigate=yes`}
-              target="_blank"
-              rel="noreferrer"
-              className="gf-btn gf-btn-secondary gf-btn-sm pressable"
-              style={{ textDecoration: 'none' }}
-            >
-              Waze
-            </a>
-          </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Fixed Route Boarding QR Card (Permanent per route — Driver prints or expands for passengers to scan) */}
       {routeQrs.length > 0 && (() => {
@@ -904,23 +1401,68 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
 
                   {/* Stop-by-Stop Passenger Manifest with 1-Tap Boarded / No-Show */}
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                    {(run.ordered_stops || []).map((st: any) => (
+                    {(run.ordered_stops || []).map((st: any) => {
+                      const stopAct = resolveStopAction(st, run.direction);
+                      const isPass = stopAct === 'PASS_THROUGH';
+                      const isFocus = highlightedStopId === Number(st.id);
+                      const boardedCnt =
+                        typeof st.boarded_pax_count === 'number'
+                          ? st.boarded_pax_count
+                          : Array.isArray(st.passengers)
+                          ? st.passengers
+                              .filter((p: any) => String(p.attendance_status || p.status || '').toUpperCase() === 'BOARDED')
+                              .reduce((a: number, p: any) => a + Math.max(1, Number(p.passenger_count || 1)), 0)
+                          : 0;
+                      return (
                       <div
                         key={st.id}
+                        id={`shuttle-manifest-stop-${run.id}-${st.id}`}
                         style={{
                           padding: '8px 10px',
                           borderRadius: '8px',
-                          background: st.is_reached ? '#f1f5f9' : '#ebf5ff',
-                          border: `1px solid ${st.is_reached ? '#cbd5e1' : '#bfdbfe'}`,
+                          background: st.is_reached ? '#f1f5f9' : isPass ? '#f8fafc' : '#ebf5ff',
+                          border: isFocus
+                            ? '2px solid #0072de'
+                            : `1px solid ${st.is_reached ? '#cbd5e1' : isPass ? '#e2e8f0' : '#bfdbfe'}`,
+                          opacity: isPass && !isFocus ? 0.78 : 1,
                           display: 'flex',
                           flexDirection: 'column',
                           gap: '6px',
+                          transition: 'border-color 0.2s ease',
                         }}
                       >
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                           <div>
-                            <div style={{ fontWeight: 800, fontSize: '12.5px' }}>
-                              {st.stop_index + 1}. {st.name} ({st.pax_count || 0} Pax)
+                            <div style={{ fontWeight: 800, fontSize: '12.5px', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                              <span>
+                                {st.stop_index + 1}. {st.name}
+                              </span>
+                              <span
+                                style={{
+                                  fontSize: '10px',
+                                  fontWeight: 900,
+                                  padding: '1.5px 6px',
+                                  borderRadius: '999px',
+                                  background:
+                                    stopAct === 'PICKUP'
+                                      ? '#0072de'
+                                      : stopAct === 'DROPOFF'
+                                      ? '#4338ca'
+                                      : '#e2e8f0',
+                                  color: stopAct === 'PASS_THROUGH' ? '#475569' : '#ffffff',
+                                }}
+                              >
+                                {stopAct === 'PICKUP'
+                                  ? `${t('PICKUP')} • ${st.pax_count || 0} Pax`
+                                  : stopAct === 'DROPOFF'
+                                  ? `${t('DROP-OFF')} • ${st.pax_count || 0} Pax`
+                                  : t('PASS-THROUGH (0 Pax)')}
+                              </span>
+                              {stopAct === 'PICKUP' && (st.pax_count || 0) > 0 && (
+                                <span style={{ fontSize: '11px', fontWeight: 700, color: '#005bb5' }}>
+                                  ({boardedCnt}/{st.pax_count} {t('Boarded')})
+                                </span>
+                              )}
                             </div>
                             <div className="type-caption">{st.road_name}</div>
                           </div>
@@ -1004,7 +1546,8 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
                           </div>
                         )}
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               );

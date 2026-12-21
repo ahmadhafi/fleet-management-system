@@ -3051,19 +3051,47 @@ export function registerShuttleRoutes(app: Express): void {
         )
         .all(Number(r.id)) as Array<any>;
 
+      const totalRunPax = orders.reduce((a, o) => a + Math.max(1, Number(o.passenger_count || 1)), 0);
+      const totalRunBoardedPax = orders
+        .filter((o) => String(o.attendance_status || o.status || '').toUpperCase() === 'BOARDED')
+        .reduce((a, o) => a + Math.max(1, Number(o.passenger_count || 1)), 0);
+
       const orderedStops = stopIds
         .map((id, idx) => {
           const st = stopById.get(id);
           if (!st) return null;
-          const stopPassengers = orders.filter((o) =>
-            r.direction === 'OUTBOUND' ? Number(o.dropoff_stop_id) === st.id : Number(o.pickup_stop_id) === st.id
-          );
+          const isHubStop = Number(st.is_hub) === 1;
+          const stopPassengers = isHubStop
+            ? []
+            : orders.filter((o) =>
+                r.direction === 'OUTBOUND' ? Number(o.dropoff_stop_id) === st.id : Number(o.pickup_stop_id) === st.id
+              );
+          const paxCount = isHubStop
+            ? totalRunPax
+            : stopPassengers.reduce((a, p) => a + Math.max(1, Number(p.passenger_count || 1)), 0);
+          const boardedPaxCount = isHubStop
+            ? totalRunBoardedPax
+            : stopPassengers
+                .filter((p) => String(p.attendance_status || p.status || '').toUpperCase() === 'BOARDED')
+                .reduce((a, p) => a + Math.max(1, Number(p.passenger_count || 1)), 0);
+          const stopAction: 'PICKUP' | 'DROPOFF' | 'PASS_THROUGH' = isHubStop
+            ? r.direction === 'OUTBOUND'
+              ? 'PICKUP'
+              : 'DROPOFF'
+            : paxCount > 0
+            ? r.direction === 'OUTBOUND'
+              ? 'DROPOFF'
+              : 'PICKUP'
+            : 'PASS_THROUGH';
+
           return {
             ...st,
             stop_index: idx,
             is_reached: reachedStopIds.includes(st.id),
+            stop_action: stopAction,
             passengers: stopPassengers,
-            pax_count: stopPassengers.reduce((a, p) => a + Math.max(1, Number(p.passenger_count || 1)), 0),
+            pax_count: paxCount,
+            boarded_pax_count: boardedPaxCount,
           };
         })
         .filter(Boolean);
@@ -3077,7 +3105,7 @@ export function registerShuttleRoutes(app: Express): void {
         geometry: parseJsonArray<[number, number]>(r.geometry_json, []),
         ordered_stops: orderedStops,
         orders,
-        passenger_count: orders.reduce((a, o) => a + Math.max(1, Number(o.passenger_count || 1)), 0),
+        passenger_count: totalRunPax,
       };
     });
 

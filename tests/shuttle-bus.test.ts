@@ -848,7 +848,7 @@ describe('Shuttle Bus Hardening (Paket A/B), Fleet Manager Batch Approval, PO, B
     const cloneRes = await request(app)
       .post(`/api/shuttle/waves/${wave1635.id}/clone`)
       .set('Authorization', `Bearer ${adminToken}`)
-      .send({ target_dates: ['2026-12-21', '2026-12-22'], copy_runs: true });
+      .send({ target_dates: ['2027-02-21', '2027-02-22'], copy_runs: true });
     expect(cloneRes.status).toBe(200);
     expect(cloneRes.body.clonedWaves.length).toBe(2);
 
@@ -856,7 +856,7 @@ describe('Shuttle Bus Hardening (Paket A/B), Fleet Manager Batch Approval, PO, B
       .post('/api/shuttle/orders/recurring')
       .set('Authorization', `Bearer ${empToken}`)
       .send({
-        service_dates: ['2026-12-21', '2026-12-22', '2026-12-23'],
+        service_dates: ['2027-02-21', '2027-02-22', '2027-02-23'],
         departure_time: '16:35',
         direction: 'OUTBOUND',
         pickup_stop_id: hub.id,
@@ -1853,6 +1853,75 @@ describe('Shuttle Bus Hardening (Paket A/B), Fleet Manager Batch Approval, PO, B
       .send({ route_qr_code: `GF-ROUTE:${cakungQr.corridor_code}`, service_date: qrDate });
     expect(legacyScan.status).toBe(200);
     expect(legacyScan.body.alreadyBoarded).toBe(true);
+  });
+
+  it('returns multi-stop ordered_stops with PICKUP, DROPOFF, PASS_THROUGH stop_action and boarded_pax_count for bus drivers', async () => {
+    const multiDate = '2027-01-25';
+    const catRes = await request(app)
+      .get('/api/shuttle/catalog')
+      .set('Authorization', `Bearer ${adminToken}`);
+    const hub = catRes.body.stops.find((s: any) => Number(s.is_hub) === 1);
+    const nonHubStops = catRes.body.stops.filter((s: any) => !s.is_hub && s.corridor_code === 'CIKARANG_TAMBUN');
+    expect(nonHubStops.length).toBeGreaterThanOrEqual(3);
+    const stopA = nonHubStops[0];
+    const stopB = nonHubStops[1]; // empty pass-through stop
+    const stopC = nonHubStops[2];
+
+    const wavesRes = await request(app)
+      .get('/api/shuttle/waves')
+      .query({ service_date: multiDate })
+      .set('Authorization', `Bearer ${adminToken}`);
+    const wave = wavesRes.body.waves.find((w: any) => w.departure_time === '16:35' && w.direction === 'OUTBOUND');
+    expect(wave).toBeTruthy();
+
+    const bookRes = await request(app)
+      .post('/api/shuttle/orders')
+      .set('Authorization', `Bearer ${empToken}`)
+      .send({ wave_id: wave.id, pickup_stop_id: hub.id, dropoff_stop_id: stopA.id, passenger_count: 1 });
+    expect(bookRes.status).toBe(201);
+    const orderId = Number(bookRes.body.order.id);
+
+    const targetBus = catRes.body.buses[0];
+    const putRuns = await request(app)
+      .put(`/api/shuttle/waves/${wave.id}/runs`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        runs: [
+          {
+            bus_id: targetBus.id,
+            bus_code: targetBus.bus_code,
+            corridor_code: 'CIKARANG_TAMBUN',
+            route_label: 'Multi-Stop Test Route',
+            preserve_stop_order: true,
+            stop_ids: [hub.id, stopA.id, stopB.id, stopC.id],
+            order_ids: [orderId],
+          },
+        ],
+      });
+    expect(putRuns.status).toBe(200);
+
+    const pubRes = await request(app)
+      .post(`/api/shuttle/waves/${wave.id}/publish`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(pubRes.status).toBe(200);
+
+    const drvRuns = await request(app)
+      .get('/api/shuttle/driver/my-runs')
+      .query({ bus_id: targetBus.id, service_date: multiDate })
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(drvRuns.status).toBe(200);
+    const run = (drvRuns.body.runs || []).find(
+      (r: any) => Number(r.wave_id) === Number(wave.id) && String(r.route_label).toUpperCase() === 'MULTI-STOP TEST ROUTE'
+    );
+    expect(run).toBeTruthy();
+    expect(run.ordered_stops.length).toBe(4);
+    expect(run.ordered_stops[0].stop_action).toBe('PICKUP');
+    expect(run.ordered_stops[0].pax_count).toBe(1);
+    expect(run.ordered_stops[1].stop_action).toBe('DROPOFF');
+    expect(run.ordered_stops[1].pax_count).toBe(1);
+    expect(run.ordered_stops[2].stop_action).toBe('PASS_THROUGH');
+    expect(run.ordered_stops[2].pax_count).toBe(0);
+    expect(typeof run.ordered_stops[0].boarded_pax_count).toBe('number');
   });
 });
 

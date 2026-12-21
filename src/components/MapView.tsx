@@ -236,6 +236,8 @@ export interface ShuttleStopMapPin {
   isReached?: boolean;
   sequenceOrder?: number;
   paxCount?: number;
+  stopAction?: 'PICKUP' | 'DROPOFF' | 'PASS_THROUGH';
+  boardedCount?: number;
 }
 
 export interface ShuttleBusMapPin {
@@ -1521,12 +1523,18 @@ export const MapView: React.FC<MapViewProps> = ({
         boundPts.push([st.lat, st.lon]);
         const shortTxt = escapeHtml(st.shortLabel || st.name);
         if (st.isHub) {
+          const hubActionLabel =
+            st.stopAction === 'PICKUP'
+              ? `PICKUP${st.paxCount ? ` • ${st.paxCount}p` : ''}`
+              : st.stopAction === 'DROPOFF'
+              ? `DROP-OFF${st.paxCount ? ` • ${st.paxCount}p` : ''}`
+              : '';
           const hubIcon = L.divIcon({
             className: 'gf-leaflet-marker',
             html: `
               <div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-50%);">
                 <div style="background:#0f172a;color:#ffffff;padding:3px 9px;border-radius:8px;font-size:10.5px;font-weight:800;white-space:nowrap;border:1.5px solid #0072de;margin-bottom:4px;box-shadow:0 2px 8px rgba(0,0,0,0.28);">
-                  SEIN-P HUB
+                  SEIN-P HUB${hubActionLabel ? ` • <span style="color:#93c5fd;">${hubActionLabel}</span>` : ''}
                 </div>
                 <div style="width:24px;height:24px;border-radius:9999px;background:#0072de;color:#ffffff;border:3px solid #ffffff;box-shadow:0 3px 10px rgba(0,114,222,0.45);display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:900;">
                   H
@@ -1537,23 +1545,41 @@ export const MapView: React.FC<MapViewProps> = ({
             iconAnchor: [0, 0],
           });
           const m = L.marker([st.lat, st.lon], { icon: hubIcon, zIndexOffset: 650 }).addTo(shuttleLayer);
-          m.bindPopup(`<div style="font-size:12px;"><strong>${escapeHtml(st.name)}</strong><br/>${escapeHtml(st.roadName || 'Main Factory Gate')}</div>`);
+          m.bindPopup(
+            `<div style="font-size:12px;line-height:1.4;"><strong>${escapeHtml(st.name)}</strong><br/>${escapeHtml(
+              st.roadName || 'Main Factory Gate'
+            )}${hubActionLabel ? `<br/><strong>${hubActionLabel}</strong>` : ''}</div>`
+          );
           return;
         }
 
         const isReached = Boolean(st.isReached);
         const isHl = Boolean(st.isHighlighted);
-        const badgeColor = isReached ? '#64748b' : '#0072de';
+        const isPassThrough = st.stopAction === 'PASS_THROUGH';
+        const isDropoff = st.stopAction === 'DROPOFF';
+        const isPickup = st.stopAction === 'PICKUP';
+        const badgeColor = isReached
+          ? '#64748b'
+          : isPassThrough
+          ? '#94a3b8'
+          : isDropoff
+          ? '#4338ca'
+          : '#0072de';
         const seqLabel = st.sequenceOrder ? String(st.sequenceOrder) : '•';
-        const paxTag = st.paxCount ? ` <span style="color:#0072de;">(${st.paxCount}p)</span>` : '';
+        const actionChip = isPickup
+          ? `<span style="background:#0072de;color:#ffffff;padding:1px 4px;border-radius:4px;font-size:8.5px;margin-right:4px;">PICKUP</span>`
+          : isDropoff
+          ? `<span style="background:#4338ca;color:#ffffff;padding:1px 4px;border-radius:4px;font-size:8.5px;margin-right:4px;">DROP-OFF</span>`
+          : '';
+        const paxTag = st.paxCount ? ` <span style="color:${badgeColor};">(${st.paxCount}p)</span>` : '';
         const stopIcon = L.divIcon({
           className: 'gf-leaflet-marker',
           html: `
-            <div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-50%);">
-              <div style="background:${isHl ? '#ebf5ff' : '#ffffff'};color:${isHl ? '#005bb5' : '#0f172a'};padding:2.5px 8px;border-radius:8px;font-size:10px;font-weight:800;white-space:nowrap;border:1.5px solid ${badgeColor};margin-bottom:3px;box-shadow:0 2px 6px rgba(0,0,0,0.18);">
-                ${shortTxt}${paxTag}
+            <div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-50%);opacity:${isPassThrough && !isHl ? '0.68' : '1'};">
+              <div style="background:${isHl ? '#ebf5ff' : '#ffffff'};color:${isHl ? '#005bb5' : '#0f172a'};padding:2.5px 8px;border-radius:8px;font-size:10px;font-weight:800;white-space:nowrap;border:${isHl ? '2px' : '1.5px'} solid ${badgeColor};margin-bottom:3px;box-shadow:0 2px 6px rgba(0,0,0,0.18);">
+                ${actionChip}${shortTxt}${paxTag}
               </div>
-              <div style="width:20px;height:20px;border-radius:9999px;background:${badgeColor};color:#ffffff;border:2.5px solid #ffffff;box-shadow:0 2px 7px rgba(0,0,0,0.28);display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:900;">
+              <div style="width:${isHl ? '24px' : '20px'};height:${isHl ? '24px' : '20px'};border-radius:9999px;background:${badgeColor};color:#ffffff;border:2.5px solid #ffffff;box-shadow:${isHl ? '0 0 0 4px rgba(0,114,222,0.28), 0 2px 8px rgba(0,0,0,0.3)' : '0 2px 7px rgba(0,0,0,0.28)'};display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:900;">
                 ${seqLabel}
               </div>
             </div>
@@ -1561,11 +1587,18 @@ export const MapView: React.FC<MapViewProps> = ({
           iconSize: [0, 0],
           iconAnchor: [0, 0],
         });
-        const m = L.marker([st.lat, st.lon], { icon: stopIcon, zIndexOffset: isHl ? 680 : 610 }).addTo(shuttleLayer);
+        const m = L.marker([st.lat, st.lon], { icon: stopIcon, zIndexOffset: isHl ? 690 : isPassThrough ? 560 : 620 }).addTo(shuttleLayer);
+        const actionText = isPickup ? 'PICKUP' : isDropoff ? 'DROP-OFF' : isPassThrough ? 'PASS-THROUGH (0 Pax)' : '';
         m.bindPopup(
-          `<div style="font-size:12px;line-height:1.4;"><strong>${escapeHtml(st.name)}</strong><br/>${escapeHtml(
-            st.roadName || ''
-          )} (${escapeHtml(st.roadType || 'MAIN_ROAD')})${st.paxCount ? `<br/><strong>${st.paxCount} Passengers</strong>` : ''}</div>`
+          `<div style="font-size:12px;line-height:1.4;"><strong>${seqLabel}. ${escapeHtml(st.name)}</strong>${
+            actionText ? `<br/><span style="font-weight:800;color:${badgeColor};">${actionText}</span>` : ''
+          }<br/>${escapeHtml(st.roadName || '')} (${escapeHtml(st.roadType || 'MAIN_ROAD')})${
+            st.paxCount
+              ? `<br/><strong>${st.paxCount} Passengers${
+                  typeof st.boardedCount === 'number' && isPickup ? ` (${st.boardedCount}/${st.paxCount} Boarded)` : ''
+                }</strong>`
+              : ''
+          }</div>`
         );
       });
     }
