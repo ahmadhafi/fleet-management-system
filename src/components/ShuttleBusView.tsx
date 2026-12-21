@@ -41,6 +41,14 @@ function getTodayWibDate(): string {
   return `${wib.getUTCFullYear()}-${String(wib.getUTCMonth() + 1).padStart(2, '0')}-${String(wib.getUTCDate()).padStart(2, '0')}`;
 }
 
+function getNextBookableWibDate(): string {
+  const wib = new Date(Date.now() + 7 * 3600_000);
+  // Before 14:00 WIB -> tomorrow is still open; at/after 14:00 WIB -> day after tomorrow
+  const addDays = wib.getUTCHours() < 14 ? 1 : 2;
+  const target = new Date(Date.UTC(wib.getUTCFullYear(), wib.getUTCMonth(), wib.getUTCDate() + addDays));
+  return `${target.getUTCFullYear()}-${String(target.getUTCMonth() + 1).padStart(2, '0')}-${String(target.getUTCDate()).padStart(2, '0')}`;
+}
+
 export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
   user: _user,
   isPrivileged = false,
@@ -1438,9 +1446,57 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
             </button>
           </div>
 
+          {selectedWave?.booking_deadline_label && !selectedWave?.is_past_cutoff && (
+            <div
+              id="shuttle-booking-deadline-info"
+              style={{
+                fontSize: '12px',
+                fontWeight: 700,
+                padding: '7px 10px',
+                borderRadius: '8px',
+                background: 'rgba(0, 114, 222, 0.08)',
+                color: '#005bb5',
+                border: '1px solid rgba(0, 114, 222, 0.28)',
+              }}
+            >
+              {t('Booking Deadline')}: {selectedWave.booking_deadline_label}
+            </div>
+          )}
+
           {selectedWave?.is_past_cutoff && !isPrivileged && (
-            <div style={{ fontSize: '12px', fontWeight: 700, padding: '8px 10px', borderRadius: '8px', background: '#fee2e2', color: '#991b1b', border: '1px solid #fecaca' }}>
-              {t('Booking closed')} ({t('Cut-Off')}: {selectedWave.cutoff_minutes}m {t('before departure')}).
+            <div
+              id="shuttle-booking-closed-banner"
+              style={{
+                fontSize: '12px',
+                fontWeight: 700,
+                padding: '9px 11px',
+                borderRadius: '8px',
+                background: '#fee2e2',
+                color: '#991b1b',
+                border: '1px solid #fecaca',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: '8px',
+              }}
+            >
+              <span>
+                {t('Booking closed')} (
+                {selectedWave.booking_deadline_label
+                  ? `${t('Booking Deadline')}: ${selectedWave.booking_deadline_label}`
+                  : `${t('Cut-Off')}: ${selectedWave.cutoff_minutes}m ${t('before departure')}`}
+                ).
+              </span>
+              <button
+                id="shuttle-switch-next-bookable-date"
+                type="button"
+                className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                style={{ minHeight: '28px', fontSize: '11.5px' }}
+                onClick={() => setServiceDate(getNextBookableWibDate())}
+              >
+                {t('Switch to Next Open Date')} ({getNextBookableWibDate()})
+              </button>
             </div>
           )}
 

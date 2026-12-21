@@ -23,9 +23,10 @@ describe('SEIN-P Shuttle Bus System & Separate Bus Driver GPS Tracking', () => {
     resetDbForTesting(':memory:');
     app = createApp();
 
-    const wibNow = new Date(Date.now() + 7 * 3600_000);
-    serviceDate = `${wibNow.getUTCFullYear()}-${String(wibNow.getUTCMonth() + 1).padStart(2, '0')}-${String(
-      wibNow.getUTCDate()
+    // Use +3 days so standard employee booking tests run before the default H-1 14:00 WIB deadline
+    const wibOpen = new Date(Date.now() + 7 * 3600_000 + 3 * 86_400_000);
+    serviceDate = `${wibOpen.getUTCFullYear()}-${String(wibOpen.getUTCMonth() + 1).padStart(2, '0')}-${String(
+      wibOpen.getUTCDate()
     ).padStart(2, '0')}`;
 
     const admRes = await request(app).post('/api/auth/login').send({ group_username: 'admin', password: 'Admin@123' });
@@ -629,7 +630,7 @@ describe('Shuttle Bus Hardening (Paket A/B), Fleet Manager Batch Approval, PO, B
     resetDbForTesting(':memory:');
     app = createApp();
 
-    const wibNow = new Date(Date.now() + 7 * 3600_000);
+    const wibNow = new Date(Date.now() + 7 * 3600_000 + 3 * 86_400_000);
     serviceDate = `${wibNow.getUTCFullYear()}-${String(wibNow.getUTCMonth() + 1).padStart(2, '0')}-${String(
       wibNow.getUTCDate()
     ).padStart(2, '0')}`;
@@ -1922,6 +1923,60 @@ describe('Shuttle Bus Hardening (Paket A/B), Fleet Manager Batch Approval, PO, B
     expect(run.ordered_stops[2].stop_action).toBe('PASS_THROUGH');
     expect(run.ordered_stops[2].pax_count).toBe(0);
     expect(typeof run.ordered_stops[0].boarded_pax_count).toBe('number');
+  });
+
+  it('enforces default H-1 14:00 WIB (2 PM day before) booking deadline across all shuttle waves so PIC can forecast bus usage', async () => {
+    const wibToday = new Date(Date.now() + 7 * 3600_000);
+    const todayStr = `${wibToday.getUTCFullYear()}-${String(wibToday.getUTCMonth() + 1).padStart(2, '0')}-${String(
+      wibToday.getUTCDate()
+    ).padStart(2, '0')}`;
+    const yest = new Date(Date.UTC(wibToday.getUTCFullYear(), wibToday.getUTCMonth(), wibToday.getUTCDate() - 1));
+    const yesterdayStr = `${yest.getUTCFullYear()}-${String(yest.getUTCMonth() + 1).padStart(2, '0')}-${String(
+      yest.getUTCDate()
+    ).padStart(2, '0')}`;
+
+    const todayWavesRes = await request(app)
+      .get('/api/shuttle/waves')
+      .query({ service_date: todayStr })
+      .set('Authorization', `Bearer ${empToken}`);
+    expect(todayWavesRes.status).toBe(200);
+    const wave1635Today = todayWavesRes.body.waves.find((w: any) => w.departure_time === '16:35' && w.direction === 'OUTBOUND');
+    expect(wave1635Today).toBeTruthy();
+    expect(wave1635Today.booking_deadline_days_before).toBe(1);
+    expect(wave1635Today.booking_deadline_time).toBe('14:00');
+    expect(wave1635Today.booking_deadline_at).toBe(`${yesterdayStr}T14:00:00+07:00`);
+    expect(wave1635Today.is_past_cutoff).toBe(true);
+
+    const catRes = await request(app).get('/api/shuttle/catalog').set('Authorization', `Bearer ${empToken}`);
+    const hub = catRes.body.stops.find((s: any) => Number(s.is_hub) === 1);
+    const nonHub = catRes.body.stops.find((s: any) => !s.is_hub);
+
+    // Employee attempting to book today's 16:35 departure MUST be blocked (past yesterday 14:00 WIB)
+    const blockedRes = await request(app)
+      .post('/api/shuttle/orders')
+      .set('Authorization', `Bearer ${empToken}`)
+      .send({ wave_id: wave1635Today.id, pickup_stop_id: hub.id, dropoff_stop_id: nonHub.id, passenger_count: 1 });
+    expect(blockedRes.status).toBe(409);
+    expect(blockedRes.body.cutoffBlocked).toBe(true);
+    expect(blockedRes.body.booking_deadline_at).toBe(`${yesterdayStr}T14:00:00+07:00`);
+
+    // Booking an open future date (+5 days, before its H-1 14:00 WIB deadline) succeeds
+    const fut = new Date(Date.UTC(wibToday.getUTCFullYear(), wibToday.getUTCMonth(), wibToday.getUTCDate() + 5));
+    const futStr = `${fut.getUTCFullYear()}-${String(fut.getUTCMonth() + 1).padStart(2, '0')}-${String(
+      fut.getUTCDate()
+    ).padStart(2, '0')}`;
+    const futWavesRes = await request(app)
+      .get('/api/shuttle/waves')
+      .query({ service_date: futStr })
+      .set('Authorization', `Bearer ${empToken}`);
+    const futWave1635 = futWavesRes.body.waves.find((w: any) => w.departure_time === '16:35' && w.direction === 'OUTBOUND');
+    expect(futWave1635.is_past_cutoff).toBe(false);
+
+    const okFutureRes = await request(app)
+      .post('/api/shuttle/orders')
+      .set('Authorization', `Bearer ${empToken}`)
+      .send({ wave_id: futWave1635.id, pickup_stop_id: hub.id, dropoff_stop_id: nonHub.id, passenger_count: 1 });
+    expect(okFutureRes.status).toBe(201);
   });
 });
 

@@ -316,12 +316,101 @@ function parseJsonArray<T>(raw: unknown, fallback: T[]): T[] {
   }
 }
 
-function isWavePastCutoff(serviceDate: string, departureTime: string, cutoffMinutes: number): boolean {
-  if (!cutoffMinutes || cutoffMinutes <= 0) return false;
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(serviceDate) || !/^\d{2}:\d{2}$/.test(departureTime)) return false;
-  const depMs = new Date(`${serviceDate}T${departureTime}:00+07:00`).getTime();
-  if (Number.isNaN(depMs)) return false;
-  return Date.now() >= depMs - cutoffMinutes * 60_000;
+const DEFAULT_BOOKING_DEADLINE_DAYS_BEFORE = 1;
+const DEFAULT_BOOKING_DEADLINE_TIME = '14:00';
+
+function subtractDaysIsoDate(isoDate: string, days: number): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d - days));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+}
+
+interface WaveBookingDeadlineInfo {
+  mode: 'DAY_BEFORE' | 'MINUTES_BEFORE' | 'OFF';
+  daysBefore: number;
+  deadlineTime: string;
+  cutoffMinutes: number;
+  deadlineAtIso: string | null;
+  deadlineLabel: string | null;
+  isPastCutoff: boolean;
+}
+
+function resolveWaveBookingDeadline(wave: {
+  service_date: string;
+  departure_time: string;
+  cutoff_minutes?: number | null;
+  booking_deadline_days_before?: number | null;
+  booking_deadline_time?: string | null;
+}): WaveBookingDeadlineInfo {
+  const serviceDate = String(wave.service_date || '').trim();
+  const departureTime = String(wave.departure_time || '').trim();
+  const cutoffMinutes = Math.max(0, Number(wave.cutoff_minutes || 0));
+  const rawDays =
+    wave.booking_deadline_days_before !== undefined && wave.booking_deadline_days_before !== null
+      ? Math.max(0, Math.min(14, Math.round(Number(wave.booking_deadline_days_before))))
+      : DEFAULT_BOOKING_DEADLINE_DAYS_BEFORE;
+  const rawTime =
+    wave.booking_deadline_time !== undefined && wave.booking_deadline_time !== null
+      ? String(wave.booking_deadline_time).trim().toUpperCase()
+      : DEFAULT_BOOKING_DEADLINE_TIME;
+
+  // 1. Explicit minutes-before-departure override (e.g., 15m/30m/60m/120m set by PIC)
+  if (cutoffMinutes > 0) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(serviceDate) || !/^\d{2}:\d{2}$/.test(departureTime)) {
+      return {
+        mode: 'MINUTES_BEFORE',
+        daysBefore: 0,
+        deadlineTime: 'OFF',
+        cutoffMinutes,
+        deadlineAtIso: null,
+        deadlineLabel: `${cutoffMinutes}m before departure`,
+        isPastCutoff: false,
+      };
+    }
+    const depMs = new Date(`${serviceDate}T${departureTime}:00+07:00`).getTime();
+    const deadMs = depMs - cutoffMinutes * 60_000;
+    const isPast = !Number.isNaN(depMs) && Date.now() >= deadMs;
+    const deadWib = new Date(deadMs + 7 * 3600_000);
+    const dDate = `${deadWib.getUTCFullYear()}-${String(deadWib.getUTCMonth() + 1).padStart(2, '0')}-${String(deadWib.getUTCDate()).padStart(2, '0')}`;
+    const dTime = `${String(deadWib.getUTCHours()).padStart(2, '0')}:${String(deadWib.getUTCMinutes()).padStart(2, '0')}`;
+    return {
+      mode: 'MINUTES_BEFORE',
+      daysBefore: 0,
+      deadlineTime: 'OFF',
+      cutoffMinutes,
+      deadlineAtIso: `${dDate}T${dTime}:00+07:00`,
+      deadlineLabel: `${dDate} ${dTime} WIB (${cutoffMinutes}m before ${departureTime})`,
+      isPastCutoff: isPast,
+    };
+  }
+
+  // 2. Day-before (H-1) fixed WIB time deadline (DEFAULT: 1 day before at 14:00 WIB / 2:00 PM)
+  if (rawDays > 0 && /^\d{2}:\d{2}$/.test(rawTime) && /^\d{4}-\d{2}-\d{2}$/.test(serviceDate)) {
+    const deadlineDate = subtractDaysIsoDate(serviceDate, rawDays);
+    const deadlineIso = `${deadlineDate}T${rawTime}:00+07:00`;
+    const deadlineMs = new Date(deadlineIso).getTime();
+    const isPast = !Number.isNaN(deadlineMs) && Date.now() >= deadlineMs;
+    return {
+      mode: 'DAY_BEFORE',
+      daysBefore: rawDays,
+      deadlineTime: rawTime,
+      cutoffMinutes: 0,
+      deadlineAtIso: deadlineIso,
+      deadlineLabel: `${deadlineDate} ${rawTime} WIB (H-${rawDays})`,
+      isPastCutoff: isPast,
+    };
+  }
+
+  // 3. Explicitly disabled by PIC/FM
+  return {
+    mode: 'OFF',
+    daysBefore: 0,
+    deadlineTime: 'OFF',
+    cutoffMinutes: 0,
+    deadlineAtIso: null,
+    deadlineLabel: null,
+    isPastCutoff: false,
+  };
 }
 
 function hydrateRunsForWaves(db: AppDatabase, waveIds: number[]): Map<number, Array<Record<string, any>>> {
@@ -1271,8 +1360,9 @@ export function registerShuttleRoutes(app: Express): void {
         ? `Aktif Otomatis (${maxStopDemand} pemesan > 7 pada 1 titik tujuan)`
         : `Menunggu Jadwal OT atau > 7 pemesan pada 1 tujuan (saat ini maks ${maxStopDemand} org)`;
 
-      const cutoffMinutes = Math.max(0, Number(w.cutoff_minutes || 0));
-      const pastCutoff = isWavePastCutoff(String(w.service_date), String(w.departure_time), cutoffMinutes);
+      const deadlineInfo = resolveWaveBookingDeadline(w as any);
+      const cutoffMinutes = deadlineInfo.cutoffMinutes;
+      const pastCutoff = deadlineInfo.isPastCutoff;
       const hasLockedRuns = runs.some((r: any) => ['IN_PROGRESS', 'COMPLETED'].includes(String(r.trip_status || '').toUpperCase()));
       const extraBusCount = runs.filter((r: any) => Number(r.is_extra_bus || 0) === 1 || !r.bus_id).length;
       const estimatedBatchCostIdr = runs.reduce((acc: number, r: any) => acc + Number(r.estimated_rate_idr || 0), 0);
@@ -1297,6 +1387,11 @@ export function registerShuttleRoutes(app: Express): void {
         is_ot_conditional: isOtConditional,
         is_ot_active: isOtActive ? 1 : 0,
         cutoff_minutes: cutoffMinutes,
+        booking_deadline_mode: deadlineInfo.mode,
+        booking_deadline_days_before: deadlineInfo.daysBefore,
+        booking_deadline_time: deadlineInfo.deadlineTime,
+        booking_deadline_at: deadlineInfo.deadlineAtIso,
+        booking_deadline_label: deadlineInfo.deadlineLabel,
         is_past_cutoff: pastCutoff,
         has_locked_runs: hasLockedRuns,
         extra_bus_count: extraBusCount,
@@ -1322,7 +1417,17 @@ export function registerShuttleRoutes(app: Express): void {
 
   app.post('/api/shuttle/waves', requireAuth, requireRoles(['ADM', 'FM', 'HWS']), (req: Request, res: Response) => {
     const db = getDb();
-    const { service_date, departure_time, direction, title, shift_code, is_ot_active, cutoff_minutes } = req.body ?? {};
+    const {
+      service_date,
+      departure_time,
+      direction,
+      title,
+      shift_code,
+      is_ot_active,
+      cutoff_minutes,
+      booking_deadline_days_before,
+      booking_deadline_time,
+    } = req.body ?? {};
     const dateStr = String(service_date || getTodayWibDateStr()).trim();
     const depTime = String(departure_time || '').trim();
     const dir = String(direction || 'OUTBOUND').toUpperCase() === 'INBOUND' ? 'INBOUND' : 'OUTBOUND';
@@ -1344,12 +1449,20 @@ export function registerShuttleRoutes(app: Express): void {
       String(title || '').trim() ||
       `${dir === 'INBOUND' ? 'Berangkat' : 'Pulang'} (${depTime} WIB)`;
     const cutMin = Math.max(0, Math.min(240, Math.round(Number(cutoff_minutes || 0))));
+    const deadlineDays =
+      booking_deadline_days_before !== undefined
+        ? Math.max(0, Math.min(14, Math.round(Number(booking_deadline_days_before))))
+        : DEFAULT_BOOKING_DEADLINE_DAYS_BEFORE;
+    const rawDeadlineTime =
+      booking_deadline_time !== undefined ? String(booking_deadline_time).trim().toUpperCase() : DEFAULT_BOOKING_DEADLINE_TIME;
+    const deadlineTime = rawDeadlineTime === 'OFF' || /^\d{2}:\d{2}$/.test(rawDeadlineTime) ? rawDeadlineTime : DEFAULT_BOOKING_DEADLINE_TIME;
+
     const ins = db
       .prepare(
-        `INSERT INTO shuttle_waves (service_date, departure_time, direction, title, shift_code, is_ot_active, cutoff_minutes, status)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'OPEN')`
+        `INSERT INTO shuttle_waves (service_date, departure_time, direction, title, shift_code, is_ot_active, cutoff_minutes, booking_deadline_days_before, booking_deadline_time, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN')`
       )
-      .run(dateStr, depTime, dir, defaultTitle, String(shift_code || 'SHIFT_1'), is_ot_active ? 1 : 0, cutMin);
+      .run(dateStr, depTime, dir, defaultTitle, String(shift_code || 'SHIFT_1'), is_ot_active ? 1 : 0, cutMin, deadlineDays, deadlineTime);
 
     const wave = db.prepare('SELECT * FROM shuttle_waves WHERE id = ?').get(Number(ins.lastInsertRowid));
     recordAudit(db, req.user, 'SHUTTLE_WAVE_CREATED', 'SHUTTLE_WAVE', Number(ins.lastInsertRowid), null, wave);
@@ -1384,8 +1497,22 @@ export function registerShuttleRoutes(app: Express): void {
       req.body?.cutoff_minutes !== undefined
         ? Math.max(0, Math.min(240, Math.round(Number(req.body.cutoff_minutes))))
         : Number(wave.cutoff_minutes || 0);
+    const nextDeadlineDays =
+      req.body?.booking_deadline_days_before !== undefined
+        ? Math.max(0, Math.min(14, Math.round(Number(req.body.booking_deadline_days_before))))
+        : wave.booking_deadline_days_before !== undefined && wave.booking_deadline_days_before !== null
+        ? Number(wave.booking_deadline_days_before)
+        : DEFAULT_BOOKING_DEADLINE_DAYS_BEFORE;
+    const rawTime =
+      req.body?.booking_deadline_time !== undefined
+        ? String(req.body.booking_deadline_time).trim().toUpperCase()
+        : String(wave.booking_deadline_time || DEFAULT_BOOKING_DEADLINE_TIME).trim().toUpperCase();
+    const nextDeadlineTime = rawTime === 'OFF' || /^\d{2}:\d{2}$/.test(rawTime) ? rawTime : DEFAULT_BOOKING_DEADLINE_TIME;
     const nextNotes = req.body?.notes !== undefined ? String(req.body.notes).trim() || null : wave.notes;
-    db.prepare('UPDATE shuttle_waves SET cutoff_minutes = ?, notes = ? WHERE id = ?').run(nextCutoff, nextNotes, waveId);
+
+    db.prepare(
+      'UPDATE shuttle_waves SET cutoff_minutes = ?, booking_deadline_days_before = ?, booking_deadline_time = ?, notes = ? WHERE id = ?'
+    ).run(nextCutoff, nextDeadlineDays, nextDeadlineTime, nextNotes, waveId);
     const updated = db.prepare('SELECT * FROM shuttle_waves WHERE id = ?').get(waveId);
     recordAudit(db, req.user, 'SHUTTLE_WAVE_SETTINGS_UPDATED', 'SHUTTLE_WAVE', waveId, wave, updated);
     liveEvents.emit('update', { type: 'SHUTTLE_WAVE_UPDATED', waveId });
@@ -1420,11 +1547,16 @@ export function registerShuttleRoutes(app: Express): void {
         let dstWave = db
           .prepare('SELECT * FROM shuttle_waves WHERE service_date = ? AND departure_time = ? AND direction = ?')
           .get(targetDate, srcWave.departure_time, srcWave.direction) as any;
+        const srcDays =
+          srcWave.booking_deadline_days_before !== undefined && srcWave.booking_deadline_days_before !== null
+            ? Number(srcWave.booking_deadline_days_before)
+            : DEFAULT_BOOKING_DEADLINE_DAYS_BEFORE;
+        const srcTime = String(srcWave.booking_deadline_time || DEFAULT_BOOKING_DEADLINE_TIME);
         if (!dstWave) {
           const insW = db
             .prepare(
-              `INSERT INTO shuttle_waves (service_date, departure_time, direction, title, shift_code, is_ot_active, cutoff_minutes, status)
-               VALUES (?, ?, ?, ?, ?, ?, ?, 'OPEN')`
+              `INSERT INTO shuttle_waves (service_date, departure_time, direction, title, shift_code, is_ot_active, cutoff_minutes, booking_deadline_days_before, booking_deadline_time, status)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN')`
             )
             .run(
               targetDate,
@@ -1433,13 +1565,19 @@ export function registerShuttleRoutes(app: Express): void {
               srcWave.title,
               srcWave.shift_code || 'SHIFT_1',
               srcWave.is_ot_active ? 1 : 0,
-              Number(srcWave.cutoff_minutes || 0)
+              Number(srcWave.cutoff_minutes || 0),
+              srcDays,
+              srcTime
             );
           dstWave = db.prepare('SELECT * FROM shuttle_waves WHERE id = ?').get(Number(insW.lastInsertRowid));
         } else {
-          db.prepare('UPDATE shuttle_waves SET is_ot_active = ?, cutoff_minutes = ? WHERE id = ?').run(
+          db.prepare(
+            'UPDATE shuttle_waves SET is_ot_active = ?, cutoff_minutes = ?, booking_deadline_days_before = ?, booking_deadline_time = ? WHERE id = ?'
+          ).run(
             srcWave.is_ot_active ? 1 : 0,
             Number(srcWave.cutoff_minutes || 0),
+            srcDays,
+            srcTime,
             dstWave.id
           );
         }
@@ -1548,13 +1686,18 @@ export function registerShuttleRoutes(app: Express): void {
       return;
     }
 
-    // A3: Cut-off & active/completed trip lock enforcement for non-privileged employees
+    // A3: Booking deadline enforcement (default: H-1 14:00 WIB / 2:00 PM day before) for non-privileged employees
     const privileged = isPrivilegedRole(user);
-    const waveCutoff = Math.max(0, Number(wave.cutoff_minutes || 0));
-    if (!privileged && isWavePastCutoff(String(wave.service_date), String(wave.departure_time), waveCutoff)) {
+    const waveDeadline = resolveWaveBookingDeadline(wave);
+    if (!privileged && waveDeadline.isPastCutoff) {
       res.status(409).json({
-        error: `Pemesanan ditutup ${waveCutoff} menit sebelum keberangkatan (${wave.departure_time} WIB).`,
+        error:
+          waveDeadline.mode === 'DAY_BEFORE'
+            ? `Pemesanan ditutup! Batas pesan untuk ${wave.service_date} (${wave.departure_time} WIB) adalah ${waveDeadline.deadlineLabel}.`
+            : `Pemesanan ditutup ${waveDeadline.cutoffMinutes} menit sebelum keberangkatan (${wave.departure_time} WIB).`,
         cutoffBlocked: true,
+        booking_deadline_at: waveDeadline.deadlineAtIso,
+        booking_deadline_label: waveDeadline.deadlineLabel,
       });
       return;
     }
@@ -1736,8 +1879,14 @@ export function registerShuttleRoutes(app: Express): void {
           skipped.push({ date: sDate, reason: 'Wave not found' });
           continue;
         }
-        if (!isPrivilegedRole(user) && isWavePastCutoff(sDate, depTime, Number(wave.cutoff_minutes || 0))) {
-          skipped.push({ date: sDate, reason: 'Past cut-off time' });
+        const recDeadline = resolveWaveBookingDeadline(wave);
+        if (!isPrivilegedRole(user) && recDeadline.isPastCutoff) {
+          skipped.push({
+            date: sDate,
+            reason: recDeadline.deadlineLabel
+              ? `Past booking deadline (${recDeadline.deadlineLabel})`
+              : 'Past cut-off time',
+          });
           continue;
         }
         const existing = db
@@ -1789,10 +1938,23 @@ export function registerShuttleRoutes(app: Express): void {
       }
     }
     if (!privileged) {
-      const wave = db.prepare('SELECT service_date, departure_time, cutoff_minutes FROM shuttle_waves WHERE id = ?').get(Number(existing.wave_id)) as any;
-      if (wave && isWavePastCutoff(String(wave.service_date), String(wave.departure_time), Number(wave.cutoff_minutes || 0))) {
-        res.status(409).json({ error: `Pembatalan ditutup ${wave.cutoff_minutes} menit sebelum keberangkatan.` });
-        return;
+      const wave = db
+        .prepare('SELECT service_date, departure_time, cutoff_minutes, booking_deadline_days_before, booking_deadline_time FROM shuttle_waves WHERE id = ?')
+        .get(Number(existing.wave_id)) as any;
+      if (wave) {
+        const cancelDeadline = resolveWaveBookingDeadline(wave);
+        if (cancelDeadline.isPastCutoff) {
+          res.status(409).json({
+            error:
+              cancelDeadline.mode === 'DAY_BEFORE'
+                ? `Pembatalan ditutup! Batas waktu untuk ${wave.service_date} adalah ${cancelDeadline.deadlineLabel}.`
+                : `Pembatalan ditutup ${cancelDeadline.cutoffMinutes} menit sebelum keberangkatan.`,
+            cutoffBlocked: true,
+            booking_deadline_at: cancelDeadline.deadlineAtIso,
+            booking_deadline_label: cancelDeadline.deadlineLabel,
+          });
+          return;
+        }
       }
     }
 

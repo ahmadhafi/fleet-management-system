@@ -1493,6 +1493,8 @@ function initializeSchema(db: AppDatabase) {
     "ALTER TABLE shuttle_waves ADD COLUMN shift_code TEXT NOT NULL DEFAULT 'SHIFT_1';",
     'ALTER TABLE shuttle_waves ADD COLUMN is_ot_active INTEGER NOT NULL DEFAULT 0;',
     'ALTER TABLE shuttle_waves ADD COLUMN cutoff_minutes INTEGER NOT NULL DEFAULT 0;',
+    'ALTER TABLE shuttle_waves ADD COLUMN booking_deadline_days_before INTEGER NOT NULL DEFAULT 1;',
+    "ALTER TABLE shuttle_waves ADD COLUMN booking_deadline_time TEXT NOT NULL DEFAULT '14:00';",
     "ALTER TABLE shuttle_waves ADD COLUMN batch_approval_status TEXT NOT NULL DEFAULT 'DRAFT';",
     'ALTER TABLE shuttle_waves ADD COLUMN batch_submitted_by INTEGER;',
     'ALTER TABLE shuttle_waves ADD COLUMN batch_submitted_at TEXT;',

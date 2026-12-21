@@ -345,20 +345,29 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
   const activeNonHubStops = useMemo(() => nonHubStops.filter((s) => Number(s.is_active) === 1), [nonHubStops]);
   const stopMap = useMemo(() => new Map<number, any>(stops.map((s) => [Number(s.id), s])), [stops]);
 
-  const handleUpdateCutoff = async (nextCutoff: number) => {
+  const handleUpdateCutoff = async (preset: string) => {
     if (!activeWave) return;
     setBusy(true);
     try {
+      let payload: Record<string, any> = {};
+      let msg = '';
+      if (preset.startsWith('H1_')) {
+        const hhmm = `${preset.slice(3, 5)}:${preset.slice(5, 7)}`;
+        payload = { cutoff_minutes: 0, booking_deadline_days_before: 1, booking_deadline_time: hhmm };
+        msg = `${t('Booking deadline updated')}: H-1 ${hhmm} WIB.`;
+      } else if (preset.startsWith('MIN_')) {
+        const mins = Number(preset.slice(4) || 30);
+        payload = { cutoff_minutes: mins, booking_deadline_days_before: 0, booking_deadline_time: 'OFF' };
+        msg = `${t('Order cut-off updated')}: ${mins} ${t('min before departure')}.`;
+      } else {
+        payload = { cutoff_minutes: 0, booking_deadline_days_before: 0, booking_deadline_time: 'OFF' };
+        msg = t('Order cut-off disabled for this wave.');
+      }
       await apiRequest(`/api/shuttle/waves/${activeWave.id}/settings`, {
         method: 'PATCH',
-        body: JSON.stringify({ cutoff_minutes: nextCutoff }),
+        body: JSON.stringify(payload),
       });
-      notify(
-        'success',
-        nextCutoff > 0
-          ? `${t('Order cut-off updated')}: ${nextCutoff} ${t('min before departure')}.`
-          : t('Order cut-off disabled for this wave.')
-      );
+      notify('success', msg);
       await loadAdminShuttleData(true);
     } catch (err: any) {
       notify('danger', t(err?.message || 'Failed to update cut-off setting.'));
@@ -1129,20 +1138,29 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                       </button>
                     )}
                     <label className="type-caption" style={{ fontWeight: 700 }}>
-                      {t('Cut-Off')}:
+                      {t('Booking Deadline')}:
                       <select
                         id="shuttle-wave-cutoff-select"
                         className="gf-select"
                         style={{ width: 'auto', height: '30px', padding: '2px 6px', marginLeft: '4px', display: 'inline-block', fontSize: '11.5px' }}
-                        value={Number(activeWave.cutoff_minutes || 0)}
+                        value={
+                          Number(activeWave.cutoff_minutes || 0) > 0
+                            ? `MIN_${Number(activeWave.cutoff_minutes)}`
+                            : activeWave.booking_deadline_mode === 'OFF' ||
+                              Number(activeWave.booking_deadline_days_before ?? 1) === 0
+                            ? 'OFF'
+                            : `H1_${String(activeWave.booking_deadline_time || '14:00').replace(':', '')}`
+                        }
                         disabled={busy}
-                        onChange={(e) => handleUpdateCutoff(Number(e.target.value || 0))}
+                        onChange={(e) => handleUpdateCutoff(e.target.value)}
                       >
-                        <option value={0}>{t('Off')}</option>
-                        <option value={15}>15m</option>
-                        <option value={30}>30m</option>
-                        <option value={60}>60m</option>
-                        <option value={120}>120m</option>
+                        <option value="H1_1400">H-1 14:00 WIB ({t('Default')})</option>
+                        <option value="H1_1200">H-1 12:00 WIB</option>
+                        <option value="H1_1700">H-1 17:00 WIB</option>
+                        <option value="MIN_30">30m {t('before departure')}</option>
+                        <option value="MIN_60">60m {t('before departure')}</option>
+                        <option value="MIN_120">120m {t('before departure')}</option>
+                        <option value="OFF">{t('Off')}</option>
                       </select>
                     </label>
                     <label className="type-caption" style={{ fontWeight: 700 }}>
