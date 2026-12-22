@@ -1779,6 +1779,12 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                                 <StatusBadge label={`${t('Score')} ${sug.efficiencyScore}/100`} tone="blue" />
                                 <StatusBadge label={`${sug.combinedPassengers}/${sug.targetSeatCapacity} Pax (${sug.afterLoadFactorPct}%)`} tone="neutral" />
                                 <StatusBadge label={`+${sug.estimatedDetourKm} km / +${sug.estimatedExtraMinutes}m`} tone="amber" />
+                                {sug.trafficFlowAligned && (
+                                  <StatusBadge
+                                    label={`${t('Same-Direction Flow')}${Number.isFinite(Number(sug.bearingDiffDeg)) ? ` (${Math.round(Number(sug.bearingDiffDeg))}°)` : ''}`}
+                                    tone="blue"
+                                  />
+                                )}
                               </div>
                             </div>
                             <div style={{ fontSize: '11.5px', color: 'var(--color-text-secondary)', lineHeight: 1.4 }}>

@@ -96,15 +96,56 @@ export interface ShuttleRunView {
   geometry?: Array<[number, number]>;
 }
 
-/** Order stops along a corridor monotonically: OUTBOUND leaves hub (asc sequence), INBOUND returns to hub (desc sequence). */
+export function computeCompassBearingDeg(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLon = toRad(lon2 - lon1);
+  const y = Math.sin(dLon) * Math.cos(toRad(lat2));
+  const x =
+    Math.cos(toRad(lat1)) * Math.sin(toRad(lat2)) -
+    Math.sin(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.cos(dLon);
+  return (((Math.atan2(y, x) * 180) / Math.PI) + 360) % 360;
+}
+
+export function computeBearingDiffDeg(aDeg: number, bDeg: number): number {
+  const diff = Math.abs(((aDeg - bDeg + 540) % 360) - 180);
+  return Number(diff.toFixed(1));
+}
+
+/**
+ * Order stops along traffic flow monotonically:
+ * - Single corridor: preserves explicit corridor `sequence_order` (OUTBOUND asc, INBOUND desc).
+ * - Cross-corridor / AI-merged stops: NEVER interleaves resetting per-corridor sequence_order values;
+ *   orders strictly by monotonic distance from SEIN-P hub (OUTBOUND near->far, INBOUND far->near) so
+ *   merged buses never zig-zag backwards against traffic flow.
+ */
 export function sortCorridorStopsForDirection(
   stops: ShuttleStopRecord[],
   hubStop: ShuttleStopRecord | undefined,
   direction: ShuttleDirection
 ): ShuttleStopRecord[] {
-  const nonHub = stops
-    .filter((s) => !s.is_hub)
-    .sort((a, b) => (direction === 'OUTBOUND' ? a.sequence_order - b.sequence_order : b.sequence_order - a.sequence_order));
+  const nonHubRaw = stops.filter((s) => !s.is_hub);
+  const uniqueCorridors = new Set(
+    nonHubRaw
+      .map((s) => String(s.corridor_code || s.corridor_id || '').trim().toUpperCase())
+      .filter(Boolean)
+  );
+  const isMultiCorridor = uniqueCorridors.size > 1;
+
+  let nonHub: ShuttleStopRecord[];
+  if (isMultiCorridor && hubStop && Number.isFinite(hubStop.latitude) && Number.isFinite(hubStop.longitude)) {
+    nonHub = [...nonHubRaw].sort((a, b) => {
+      const distA = shuttleHaversineKm(hubStop.latitude, hubStop.longitude, Number(a.latitude), Number(a.longitude));
+      const distB = shuttleHaversineKm(hubStop.latitude, hubStop.longitude, Number(b.latitude), Number(b.longitude));
+      if (Math.abs(distA - distB) > 0.15) {
+        return direction === 'OUTBOUND' ? distA - distB : distB - distA;
+      }
+      return direction === 'OUTBOUND' ? a.sequence_order - b.sequence_order : b.sequence_order - a.sequence_order;
+    });
+  } else {
+    nonHub = [...nonHubRaw].sort((a, b) =>
+      direction === 'OUTBOUND' ? a.sequence_order - b.sequence_order : b.sequence_order - a.sequence_order
+    );
+  }
   if (!hubStop) return nonHub;
   return direction === 'OUTBOUND' ? [hubStop, ...nonHub] : [...nonHub, hubStop];
 }

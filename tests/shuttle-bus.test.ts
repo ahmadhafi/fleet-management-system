@@ -2873,6 +2873,238 @@ describe('Shuttle Bus Hardening (Paket A/B), Fleet Manager Batch Approval, PO, B
     expect(appSrc).toContain('if (isShuttleBusDriver) {');
     expect(appSrc).toContain('if (!isDriverOnly || isShuttleBusDriver) return;');
   });
+
+  it('enforces traffic-flow-compliant routing, monotonic merged stop ordering, and blocks opposite-direction AI route merges', async () => {
+    const fs = await import('fs');
+    const path = await import('path');
+    const {
+      computeWaypointHeadings,
+      selectBestTrafficFlowCandidate,
+    } = await import('../src/server/route-flow.ts');
+    const { sortCorridorStopsForDirection } = await import('../src/utils/shuttleRouting.ts');
+    const { analyzeWaveRouteMerging } = await import('../src/utils/shuttleAiOptimizer.ts');
+    const { SEIN_P_HUB_COORDS } = await import('../src/utils/shuttleCatalog.ts');
+
+    // 1. Directional waypoint headings skip unconstrained hub gate indexes while constraining main-road stops
+    const wps: Array<[number, number]> = [
+      SEIN_P_HUB_COORDS,
+      [-6.26944, 107.08612], // Cibitung (west)
+      [-6.26157, 107.01687], // Bekasi Timur (farther west)
+    ];
+    const headings = computeWaypointHeadings(wps, new Set([0]));
+    expect(headings[0]).toBeNull();
+    expect(typeof headings[1]).toBe('number');
+    expect(headings[1]!).toBeGreaterThan(250);
+    expect(headings[1]!).toBeLessThan(310);
+
+    // 2. Traffic-flow scorer rejects a wrong-way toll loop / U-turn candidate even if it arrived first
+    const best = selectBestTrafficFlowCandidate(
+      [
+        {
+          geometry: [wps[0], wps[2]],
+          distanceKm: 26.6,
+          durationMin: 35,
+          source: 'osrm-unconstrained',
+          uturnCount: 2,
+          snappedDistanceM: 145,
+        },
+        {
+          geometry: [wps[0], wps[1], wps[2]],
+          distanceKm: 17.2,
+          durationMin: 22,
+          source: 'valhalla-bus-flow',
+          uturnCount: 0,
+          snappedDistanceM: 20,
+        },
+      ],
+      [wps[0], wps[2]],
+      'bus'
+    );
+    expect(best).toBeTruthy();
+    expect(best!.source).toBe('valhalla-bus-flow');
+    expect(best!.uturnCount).toBe(0);
+    expect(best!.trafficFlowVerified).toBe(true);
+
+    // 3. Multi-corridor stop sorting MUST be monotonic along travel direction (no zig-zagging from resetting sequence_order)
+    const hub = {
+      id: 1,
+      code: 'SEIN_P',
+      corridor_id: 1,
+      corridor_code: 'HUB',
+      name: 'SEIN-P',
+      short_label: 'SEIN-P',
+      road_name: 'Jl. Jababeka Raya',
+      road_type: 'FACTORY_HUB' as const,
+      latitude: SEIN_P_HUB_COORDS[0],
+      longitude: SEIN_P_HUB_COORDS[1],
+      sequence_order: 0,
+      est_minutes_from_hub: 0,
+      is_hub: 1,
+      is_active: 1,
+    };
+    const stopCibitung = {
+      ...hub,
+      id: 2,
+      code: 'CIBITUNG',
+      corridor_id: 2,
+      corridor_code: 'CIKARANG_TAMBUN',
+      name: 'Cibitung',
+      short_label: 'CIBITUNG',
+      road_type: 'PRIMARY_ARTERIAL' as const,
+      latitude: -6.26944,
+      longitude: 107.08612, // ~5.6 km west
+      sequence_order: 30,
+      is_hub: 0,
+    };
+    const stopBekasiTimur = {
+      ...hub,
+      id: 3,
+      code: 'TOL_BEKASI_TIMUR',
+      corridor_id: 5,
+      corridor_code: 'BEKASI_TIMUR',
+      name: 'Tol Bekasi Timur',
+      short_label: 'TOL BEKASI TIMUR',
+      road_type: 'TOLL_EXIT' as const,
+      latitude: -6.26157,
+      longitude: 107.01687, // ~13.4 km west (sequence_order resets to 10!)
+      sequence_order: 10,
+      is_hub: 0,
+    };
+    const stopBekasiBarat = {
+      ...hub,
+      id: 4,
+      code: 'TOL_BEKASI_BARAT',
+      corridor_id: 6,
+      corridor_code: 'BEKASI_BARAT_CAKUNG',
+      name: 'Tol Bekasi Barat',
+      short_label: 'TOL BEKASI BARAT',
+      road_type: 'TOLL_EXIT' as const,
+      latitude: -6.24973,
+      longitude: 106.99035, // ~16.6 km west (sequence_order resets to 10!)
+      sequence_order: 10,
+      is_hub: 0,
+    };
+    const stopPasirGombongEast = {
+      ...hub,
+      id: 5,
+      code: 'PASIR_GOMBONG',
+      corridor_id: 3,
+      corridor_code: 'PANTURA_KARAWANG',
+      name: 'Pasir Gombong',
+      short_label: 'PASIR GOMBONG',
+      road_type: 'PRIMARY_ARTERIAL' as const,
+      latitude: -6.2784,
+      longitude: 107.1526, // ~2.1 km EAST (opposite direction!)
+      sequence_order: 10,
+      is_hub: 0,
+    };
+    const stopLippoSouth = {
+      ...hub,
+      id: 6,
+      code: 'LIPPO_THAMRIN',
+      corridor_id: 4,
+      corridor_code: 'CIBARUSAH',
+      name: 'Lippo Cikarang',
+      short_label: 'LIPPO CIKARANG',
+      road_type: 'PRIMARY_ARTERIAL' as const,
+      latitude: -6.32821,
+      longitude: 107.12757, // ~4.6 km SOUTH
+      sequence_order: 10,
+      is_hub: 0,
+    };
+
+    const outboundMerged = sortCorridorStopsForDirection([stopBekasiBarat, stopCibitung, stopBekasiTimur], hub, 'OUTBOUND');
+    expect(outboundMerged.map((s) => s.code)).toEqual(['SEIN_P', 'CIBITUNG', 'TOL_BEKASI_TIMUR', 'TOL_BEKASI_BARAT']);
+
+    const inboundMerged = sortCorridorStopsForDirection([stopCibitung, stopBekasiBarat, stopBekasiTimur], hub, 'INBOUND');
+    expect(inboundMerged.map((s) => s.code)).toEqual(['TOL_BEKASI_BARAT', 'TOL_BEKASI_TIMUR', 'CIBITUNG', 'SEIN_P']);
+
+    // 4. AI Route Merging MUST reject opposite-direction merges (Eastbound vs Westbound, Southbound vs Westbound)
+    //    even when stops near SEIN-P are within 8 km straight-line distance!
+    const opposingInsight = analyzeWaveRouteMerging({
+      waveId: 901,
+      direction: 'OUTBOUND',
+      departureTime: '16:35',
+      stops: [hub, stopCibitung, stopPasirGombongEast, stopLippoSouth],
+      runs: [
+        {
+          id: 11,
+          bus_id: 1,
+          bus_code: 'L-01',
+          route_label: 'CIBITUNG',
+          corridor_code: 'CIKARANG_TAMBUN',
+          seat_capacity: 45,
+          passenger_count: 5,
+          stop_ids: [hub.id, stopCibitung.id],
+        },
+        {
+          id: 12,
+          bus_id: 2,
+          bus_code: 'L-02',
+          route_label: 'PASIR GOMBONG',
+          corridor_code: 'PANTURA_KARAWANG',
+          seat_capacity: 45,
+          passenger_count: 4,
+          stop_ids: [hub.id, stopPasirGombongEast.id],
+        },
+        {
+          id: 13,
+          bus_id: 3,
+          bus_code: 'L-03',
+          route_label: 'LIPPO CIBARUSAH',
+          corridor_code: 'CIBARUSAH',
+          seat_capacity: 45,
+          passenger_count: 4,
+          stop_ids: [hub.id, stopLippoSouth.id],
+        },
+      ],
+    });
+    expect(opposingInsight.suggestions).toHaveLength(0);
+    expect(opposingInsight.potentialBusesSaved).toBe(0);
+
+    // 5. AI Route Merging DOES recommend same-direction westbound merges with monotonically ordered stops & trafficFlowAligned=true
+    const alignedInsight = analyzeWaveRouteMerging({
+      waveId: 902,
+      direction: 'OUTBOUND',
+      departureTime: '16:35',
+      stops: [hub, stopBekasiTimur, stopBekasiBarat],
+      runs: [
+        {
+          id: 21,
+          bus_id: 4,
+          bus_code: 'L-04',
+          route_label: 'BEKASI TIMUR',
+          corridor_code: 'BEKASI_TIMUR',
+          seat_capacity: 45,
+          passenger_count: 8,
+          stop_ids: [hub.id, stopBekasiTimur.id],
+        },
+        {
+          id: 22,
+          bus_id: 5,
+          bus_code: 'L-05',
+          route_label: 'BEKASI BARAT',
+          corridor_code: 'BEKASI_BARAT_CAKUNG',
+          seat_capacity: 45,
+          passenger_count: 7,
+          stop_ids: [hub.id, stopBekasiBarat.id],
+        },
+      ],
+    });
+    expect(alignedInsight.suggestions).toHaveLength(1);
+    expect(alignedInsight.suggestions[0].trafficFlowAligned).toBe(true);
+    expect(alignedInsight.suggestions[0].bearingDiffDeg).toBeLessThan(20);
+    // Ordered monotonically along OUTBOUND flow: SEIN-P -> Bekasi Timur (13.4km) -> Bekasi Barat (16.6km)
+    expect(alignedInsight.suggestions[0].mergedStopIds).toEqual([hub.id, stopBekasiTimur.id, stopBekasiBarat.id]);
+
+    // 6. Verify MapView renders directional flow chevrons and route-flow engine is wired into both app.ts and shuttle-routes.ts
+    const mapSrc = fs.readFileSync(path.resolve('src/components/MapView.tsx'), 'utf8');
+    const serverAppSrc = fs.readFileSync(path.resolve('src/server/app.ts'), 'utf8');
+    const shuttleRoutesSrc = fs.readFileSync(path.resolve('src/server/shuttle-routes.ts'), 'utf8');
+    expect(mapSrc).toContain('directional flow chevrons');
+    expect(serverAppSrc).toContain('calculateTrafficFlowRoute');
+    expect(shuttleRoutesSrc).toContain('calculateTrafficFlowRoute');
+  });
 });
 
 

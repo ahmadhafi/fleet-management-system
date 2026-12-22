@@ -30,6 +30,7 @@ import {
 } from '../utils/shuttleBilling.ts';
 import { registerShuttleBillingRoutes } from './shuttle-billing-routes.ts';
 import { analyzeWaveRouteMerging } from '../utils/shuttleAiOptimizer.ts';
+import { calculateTrafficFlowRoute, routeHaversineKm } from './route-flow.ts';
 
 function getTodayWibDateStr(): string {
   const now = new Date();
@@ -55,56 +56,52 @@ function formatIndonesianBoardDate(dateStr: string, departureTime: string): stri
   return `${formatted}, ${departureTime} WIB`.toUpperCase();
 }
 
-function decodePolyline6(encoded: string): Array<[number, number]> {
-  const pts: Array<[number, number]> = [];
-  let index = 0;
-  let lat = 0;
-  let lon = 0;
-  while (index < encoded.length) {
-    let b = 0;
-    let shift = 0;
-    let result = 0;
-    do {
-      b = encoded.charCodeAt(index++) - 63;
-      result |= (b & 0x1f) << shift;
-      shift += 5;
-    } while (b >= 0x20 && index < encoded.length);
-    lat += result & 1 ? ~(result >> 1) : result >> 1;
-
-    shift = 0;
-    result = 0;
-    do {
-      b = encoded.charCodeAt(index++) - 63;
-      result |= (b & 0x1f) << shift;
-      shift += 5;
-    } while (b >= 0x20 && index < encoded.length);
-    lon += result & 1 ? ~(result >> 1) : result >> 1;
-
-    pts.push([Number((lat / 1e6).toFixed(6)), Number((lon / 1e6).toFixed(6))]);
-  }
-  return pts;
-}
-
 const shuttleRouteCache = new Map<
   string,
-  { expiresAt: number; geometry: Array<[number, number]>; distanceKm: number; durationMin: number; source: string }
+  {
+    expiresAt: number;
+    geometry: Array<[number, number]>;
+    distanceKm: number;
+    durationMin: number;
+    source: string;
+    uturnCount: number;
+    trafficFlowVerified: boolean;
+  }
 >();
 
 /**
- * Fetches a strict main-road / arterial driving path for Shuttle Buses.
- * Primary: Valhalla with `costing: "bus"` + alley/living-street/service avoidance.
- * Fallback: Multi-waypoint OSRM/OSM-DE guided through curated highway/arterial control waypoints.
- * Offline fallback: Piecewise main-road control geometry.
+ * Fetches a strict main-road / arterial driving path for Shuttle Buses that strictly obeys
+ * one-way traffic flow and divided-carriageway direction (no wrong-way toll snaps or U-turn loops).
+ * Uses directional heading/bearing constraints across Valhalla (`costing: "bus"`), OSRM, and OSM-DE,
+ * scoring all candidates to choose the cleanest legal road path.
  */
 async function calculateMainRoadBusRoute(
   waypoints: Array<[number, number]>,
-  corridorCode?: string
-): Promise<{ geometry: Array<[number, number]>; distanceKm: number; durationMin: number; source: string }> {
+  corridorCode?: string,
+  options?: { hubIndexes?: number[]; fallbackWaypoints?: Array<[number, number]> }
+): Promise<{
+  geometry: Array<[number, number]>;
+  distanceKm: number;
+  durationMin: number;
+  source: string;
+  uturnCount: number;
+  trafficFlowVerified: boolean;
+}> {
   if (waypoints.length < 2) {
-    return { geometry: waypoints, distanceKm: 0, durationMin: 0, source: 'single-point' };
+    return {
+      geometry: waypoints,
+      distanceKm: 0,
+      durationMin: 0,
+      source: 'single-point',
+      uturnCount: 0,
+      trafficFlowVerified: true,
+    };
   }
 
-  const cacheKey = `${corridorCode || 'GEN'}:${waypoints.map((w) => `${w[0].toFixed(4)},${w[1].toFixed(4)}`).join(';')}`;
+  const hubIdxKey = (options?.hubIndexes || []).join(',');
+  const cacheKey = `${corridorCode || 'GEN'}:h=${hubIdxKey}:${waypoints
+    .map((w) => `${w[0].toFixed(4)},${w[1].toFixed(4)}`)
+    .join(';')}`;
   const cached = shuttleRouteCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     return {
@@ -112,131 +109,51 @@ async function calculateMainRoadBusRoute(
       distanceKm: cached.distanceKm,
       durationMin: cached.durationMin,
       source: cached.source,
+      uturnCount: cached.uturnCount,
+      trafficFlowVerified: cached.trafficFlowVerified,
     };
   }
 
-  // Perform external road routing with resilient timeouts (5.5s) across Valhalla bus + OSRM + OSM-DE
-  const valhallaPromise = (async () => {
-    const payload = JSON.stringify({
-      locations: waypoints.map(([lat, lon]) => ({
-        lat,
-        lon,
-        type: 'break',
-        radius: 150,
-        search_cutoff: 5000,
-      })),
-      costing: 'bus',
-      costing_options: {
-        bus: {
-          use_alley: 0,
-          use_living_streets: 0,
-          use_tracks: 0,
-          alley_factor: 99,
-          service_penalty: 500,
-          service_factor: 25,
-          use_highways: 0.95,
-          use_tolls: 0.9,
-        },
-      },
-      units: 'kilometers',
-    });
-    const resp = await fetch(`https://valhalla1.openstreetmap.de/route?json=${encodeURIComponent(payload)}`, {
-      headers: {
-        'User-Agent': 'GalaxyFleetManagement/2.0 (SEIN-P Shuttle Bus Router)',
-        Accept: 'application/json',
-      },
-      signal: AbortSignal.timeout(5500),
-    });
-    if (!resp.ok) throw new Error(`Valhalla HTTP ${resp.status}`);
-    const data = (await resp.json()) as any;
-    const legs = Array.isArray(data?.trip?.legs) ? data.trip.legs : [];
-    const coords: Array<[number, number]> = [];
-    for (const leg of legs) {
-      const shape = typeof leg?.shape === 'string' ? leg.shape : '';
-      if (shape) {
-        const legPts = decodePolyline6(shape);
-        if (legPts.length > 0) {
-          coords.push(...(coords.length > 0 ? legPts.slice(1) : legPts));
-        }
-      }
-    }
-    const summary = data?.trip?.summary;
-    if (coords.length < 2 || !summary || typeof summary.length !== 'number') {
-      throw new Error('Empty Valhalla bus route');
-    }
-    return {
-      geometry: coords,
-      distanceKm: Math.max(0.5, Number(Number(summary.length).toFixed(1))),
-      durationMin: Math.max(4, Math.round((Number(summary.time || 900) * 1.15) / 60)),
-      source: 'valhalla-bus',
+  const best = await calculateTrafficFlowRoute({
+    waypoints,
+    mode: 'bus',
+    unconstrainedIndexes: options?.hubIndexes || [],
+    timeoutMs: 5500,
+  });
+
+  let resolved: {
+    geometry: Array<[number, number]>;
+    distanceKm: number;
+    durationMin: number;
+    source: string;
+    uturnCount: number;
+    trafficFlowVerified: boolean;
+  };
+
+  if (best) {
+    resolved = {
+      geometry: best.geometry,
+      distanceKm: best.distanceKm,
+      durationMin: best.durationMin,
+      source: best.source,
+      uturnCount: best.uturnCount,
+      trafficFlowVerified: best.trafficFlowVerified,
     };
-  })();
-
-  const osrmCoordStr = waypoints.map(([lat, lon]) => `${lon},${lat}`).join(';');
-  const makeOsrmPromise = (url: string, source: string) =>
-    (async () => {
-      const resp = await fetch(url, {
-        headers: {
-          'User-Agent': 'GalaxyFleetManagement/2.0 (SEIN-P Shuttle Bus Router)',
-          Accept: 'application/json',
-        },
-        signal: AbortSignal.timeout(5500),
-      });
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const data = (await resp.json()) as any;
-      const route = data?.routes?.[0];
-      const coords = Array.isArray(route?.geometry?.coordinates)
-        ? route.geometry.coordinates
-            .filter((pt: any) => Array.isArray(pt) && pt.length >= 2)
-            .map((pt: any) => [Number(pt[1]), Number(pt[0])] as [number, number])
-        : [];
-      if (coords.length < 2 || typeof route?.distance !== 'number') {
-        throw new Error('Empty OSRM route');
-      }
-      return {
-        geometry: coords,
-        distanceKm: Math.max(0.5, Number((route.distance / 1000).toFixed(1))),
-        durationMin: Math.max(4, Math.round((Number(route.duration || 900) * 1.25) / 60)),
-        source,
-      };
-    })();
-
-  let resolved: { geometry: Array<[number, number]>; distanceKm: number; durationMin: number; source: string } | null = null;
-  try {
-    resolved = await Promise.any([
-      valhallaPromise,
-      makeOsrmPromise(
-        `https://router.project-osrm.org/route/v1/driving/${osrmCoordStr}?overview=full&geometries=geojson`,
-        'osrm-arterial'
-      ),
-      makeOsrmPromise(
-        `https://routing.openstreetmap.de/routed-car/route/v1/driving/${osrmCoordStr}?overview=full&geometries=geojson`,
-        'osmde-arterial'
-      ),
-    ]);
-  } catch {
-    resolved = null;
-  }
-
-  if (!resolved) {
-    // Clean deterministic main-road fallback using waypoint distances
-    const toRad = (deg: number) => (deg * Math.PI) / 180;
+  } else {
+    const fbPts = options?.fallbackWaypoints && options.fallbackWaypoints.length >= 2 ? options.fallbackWaypoints : waypoints;
     let totalKm = 0;
-    for (let i = 0; i < waypoints.length - 1; i++) {
-      const [lat1, lon1] = waypoints[i];
-      const [lat2, lon2] = waypoints[i + 1];
-      const dLat = toRad(lat2 - lat1);
-      const dLon = toRad(lon2 - lon1);
-      const h = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
-      totalKm += 6371 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(Math.max(0, 1 - h)));
+    for (let i = 0; i < fbPts.length - 1; i++) {
+      totalKm += routeHaversineKm(fbPts[i][0], fbPts[i][1], fbPts[i + 1][0], fbPts[i + 1][1]);
     }
     const distanceKm = Math.max(1.2, Number((totalKm * 1.18).toFixed(1)));
     const durationMin = Math.max(5, Math.round((distanceKm / 34) * 60));
     resolved = {
-      geometry: buildPiecewiseArterialGeometry(waypoints),
+      geometry: buildPiecewiseArterialGeometry(fbPts),
       distanceKm,
       durationMin,
       source: 'arterial-fallback',
+      uturnCount: 0,
+      trafficFlowVerified: false,
     };
   }
 
@@ -1400,13 +1317,22 @@ export function registerShuttleRoutes(app: Express): void {
     const corridor = corridors.find((c) => c.code === primaryNonHub?.corridor_code);
     const anchorWaypoints = corridor ? parseJsonArray<[number, number]>(corridor.anchor_waypoints_json, []) : [];
     const controlWaypoints = buildMainRoadControlWaypoints({ orderedStops, anchorWaypoints });
+    const directStopWaypoints: Array<[number, number]> = orderedStops
+      .filter((s) => Number.isFinite(s.latitude) && Number.isFinite(s.longitude))
+      .map((s) => [Number(s.latitude), Number(s.longitude)]);
+    const hubIndexes = orderedStops
+      .map((s, idx) => (Number(s.is_hub) === 1 || s.code === 'SEIN_P' ? idx : -1))
+      .filter((idx) => idx >= 0);
 
-    const routed = await calculateMainRoadBusRoute(controlWaypoints, corridor?.code);
+    const routed = await calculateMainRoadBusRoute(directStopWaypoints, corridor?.code, {
+      hubIndexes,
+      fallbackWaypoints: controlWaypoints,
+    });
     res.json({
       direction,
       corridorCode: corridor?.code || null,
       orderedStops,
-      controlWaypoints,
+      controlWaypoints: directStopWaypoints,
       ...routed,
     });
   });
@@ -1570,15 +1496,35 @@ export function registerShuttleRoutes(app: Express): void {
       const firstNonHub = previewCorridorStops.find((s) => !s.is_hub);
       const corr = corridors.find((c) => c.code === firstNonHub?.corridor_code);
       const anchorWaypoints = corr ? parseJsonArray<[number, number]>(corr.anchor_waypoints_json, []) : [];
-      const wps = buildMainRoadControlWaypoints({ orderedStops: previewCorridorStops, anchorWaypoints });
-      previewGeometry = buildPiecewiseArterialGeometry(wps);
+      const fallbackWps = buildMainRoadControlWaypoints({ orderedStops: previewCorridorStops, anchorWaypoints });
+      const directWps: Array<[number, number]> = previewCorridorStops
+        .filter((s) => Number.isFinite(s.latitude) && Number.isFinite(s.longitude))
+        .map((s) => [Number(s.latitude), Number(s.longitude)]);
+      const hubIndexes = previewCorridorStops
+        .map((s, idx) => (Number(s.is_hub) === 1 || s.code === 'SEIN_P' ? idx : -1))
+        .filter((idx) => idx >= 0);
+      const routed = await calculateMainRoadBusRoute(directWps, corr?.code, {
+        hubIndexes,
+        fallbackWaypoints: fallbackWps,
+      });
+      previewGeometry = routed.geometry;
     } else if (result.passesThroughStandardBuses.length > 0) {
       previewCorridorStops = result.passesThroughStandardBuses[0].corridorStops;
       const firstNonHub = previewCorridorStops.find((s) => !s.is_hub);
       const corr = corridors.find((c) => c.code === firstNonHub?.corridor_code);
       const anchorWaypoints = corr ? parseJsonArray<[number, number]>(corr.anchor_waypoints_json, []) : [];
-      const wps = buildMainRoadControlWaypoints({ orderedStops: previewCorridorStops, anchorWaypoints });
-      previewGeometry = buildPiecewiseArterialGeometry(wps);
+      const fallbackWps = buildMainRoadControlWaypoints({ orderedStops: previewCorridorStops, anchorWaypoints });
+      const directWps: Array<[number, number]> = previewCorridorStops
+        .filter((s) => Number.isFinite(s.latitude) && Number.isFinite(s.longitude))
+        .map((s) => [Number(s.latitude), Number(s.longitude)]);
+      const hubIndexes = previewCorridorStops
+        .map((s, idx) => (Number(s.is_hub) === 1 || s.code === 'SEIN_P' ? idx : -1))
+        .filter((idx) => idx >= 0);
+      const routed = await calculateMainRoadBusRoute(directWps, corr?.code, {
+        hubIndexes,
+        fallbackWaypoints: fallbackWps,
+      });
+      previewGeometry = routed.geometry;
     }
 
     res.json({
@@ -2761,7 +2707,16 @@ export function registerShuttleRoutes(app: Express): void {
         const corr = corrMap.get(draft.corridorCode);
         const anchorWaypoints = corr ? parseJsonArray<[number, number]>(corr.anchor_waypoints_json, []) : [];
         const controlWaypoints = buildMainRoadControlWaypoints({ orderedStops, anchorWaypoints });
-        const routed = await calculateMainRoadBusRoute(controlWaypoints, draft.corridorCode);
+        const directStopWaypoints: Array<[number, number]> = orderedStops
+          .filter((s) => Number.isFinite(s.latitude) && Number.isFinite(s.longitude))
+          .map((s) => [Number(s.latitude), Number(s.longitude)]);
+        const hubIndexes = orderedStops
+          .map((s, idx) => (Number(s.is_hub) === 1 || s.code === 'SEIN_P' ? idx : -1))
+          .filter((idx) => idx >= 0);
+        const routed = await calculateMainRoadBusRoute(directStopWaypoints, draft.corridorCode, {
+          hubIndexes,
+          fallbackWaypoints: controlWaypoints,
+        });
         const busObj = draft.busId ? busMapAll.get(Number(draft.busId)) : null;
         const rateRes = resolveRunRateFromCards({
           vendorId: busObj?.vendor_id ? Number(busObj.vendor_id) : null,
@@ -2971,7 +2926,19 @@ export function registerShuttleRoutes(app: Express): void {
         const corr = corridors.find((c) => c.code === corrCode);
         const anchorWaypoints = corr ? parseJsonArray<[number, number]>(corr.anchor_waypoints_json, []) : [];
         const controlWaypoints = buildMainRoadControlWaypoints({ orderedStops, anchorWaypoints });
-        const routed = orderedStops.length >= 2 ? await calculateMainRoadBusRoute(controlWaypoints, corrCode) : { geometry: [], distanceKm: 0, durationMin: 0 };
+        const directStopWaypoints: Array<[number, number]> = orderedStops
+          .filter((s) => Number.isFinite(s.latitude) && Number.isFinite(s.longitude))
+          .map((s) => [Number(s.latitude), Number(s.longitude)]);
+        const hubIndexes = orderedStops
+          .map((s, idx) => (Number(s.is_hub) === 1 || s.code === 'SEIN_P' ? idx : -1))
+          .filter((idx) => idx >= 0);
+        const routed =
+          directStopWaypoints.length >= 2
+            ? await calculateMainRoadBusRoute(directStopWaypoints, corrCode, {
+                hubIndexes,
+                fallbackWaypoints: controlWaypoints,
+              })
+            : { geometry: [], distanceKm: 0, durationMin: 0 };
         const rateRes = resolveRunRateFromCards({
           vendorId: busObj?.vendor_id ? Number(busObj.vendor_id) : null,
           corridorCode: corrCode,
@@ -3273,7 +3240,19 @@ export function registerShuttleRoutes(app: Express): void {
     const corr = corridors.find((c) => c.code === corrCode);
     const anchorWaypoints = corr ? parseJsonArray<[number, number]>(corr.anchor_waypoints_json, []) : [];
     const controlWaypoints = buildMainRoadControlWaypoints({ orderedStops, anchorWaypoints });
-    const routed = orderedStops.length >= 2 ? await calculateMainRoadBusRoute(controlWaypoints, corrCode) : { geometry: [], distanceKm: 0, durationMin: 0 };
+    const directStopWaypoints: Array<[number, number]> = orderedStops
+      .filter((s) => Number.isFinite(s.latitude) && Number.isFinite(s.longitude))
+      .map((s) => [Number(s.latitude), Number(s.longitude)]);
+    const hubIndexes = orderedStops
+      .map((s, idx) => (Number(s.is_hub) === 1 || s.code === 'SEIN_P' ? idx : -1))
+      .filter((idx) => idx >= 0);
+    const routed =
+      directStopWaypoints.length >= 2
+        ? await calculateMainRoadBusRoute(directStopWaypoints, corrCode, {
+            hubIndexes,
+            fallbackWaypoints: controlWaypoints,
+          })
+        : { geometry: [], distanceKm: 0, durationMin: 0 };
 
     const mergedRouteLabel = String(
       req.body?.merged_route_label ||

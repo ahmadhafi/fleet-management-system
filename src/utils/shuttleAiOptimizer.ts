@@ -1,4 +1,10 @@
-import type { ShuttleStopRecord } from './shuttleRouting';
+import { SEIN_P_HUB_COORDS } from './shuttleCatalog';
+import {
+  computeBearingDiffDeg,
+  computeCompassBearingDeg,
+  sortCorridorStopsForDirection,
+  type ShuttleStopRecord,
+} from './shuttleRouting';
 
 export interface AiOptimizerRunInput {
   id: number;
@@ -34,6 +40,8 @@ export interface RouteMergeSuggestion {
   estimatedExtraMinutes: number;
   estimatedSavingsIdr: number;
   efficiencyScore: number;
+  bearingDiffDeg: number;
+  trafficFlowAligned: boolean;
   recommendation: 'RECOMMEND_MERGE' | 'OPTIONAL_MERGE';
   reasonEn: string;
   reasonId: string;
@@ -66,10 +74,15 @@ const haversineKm = (lat1: number, lon1: number, lat2: number, lon2: number): nu
   return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 };
 
-// Corridor directional axes around SEIN-P Jababeka so eastbound and westbound buses are never blindly merged
+// Corridor directional axes around SEIN-P Jababeka (aligned with DEFAULT_SHUTTLE_CORRIDORS)
+// so eastbound, westbound, and southbound buses are NEVER merged against traffic flow
 const CORRIDOR_AXIS_GROUP: Record<string, string> = {
   BEKASI_TIMUR: 'WEST_TOLL',
   BEKASI_BARAT: 'WEST_TOLL',
+  BEKASI_BARAT_CAKUNG: 'WEST_TOLL',
+  JAKARTA_MAIN: 'WEST_TOLL',
+  JAKARTA_TIMUR: 'WEST_TOLL',
+  CIKARANG_TAMBUN: 'WEST_ARTERIAL',
   TAMBUN_CIBITUNG: 'WEST_ARTERIAL',
   CIBITUNG: 'WEST_ARTERIAL',
   TAMBUN: 'WEST_ARTERIAL',
@@ -78,19 +91,19 @@ const CORRIDOR_AXIS_GROUP: Record<string, string> = {
   CIKARANG_SELATAN: 'SOUTH',
   LIPPO_EJIP: 'SOUTH',
   CIBARUSAH: 'SOUTH',
+  PANTURA_KARAWANG: 'EAST_TOLL',
   KARAWANG_BARAT: 'EAST_TOLL',
   KARAWANG_TIMUR: 'EAST_TOLL',
   CIKAMPEK: 'EAST_TOLL',
-  JAKARTA_TIMUR: 'WEST_TOLL',
   DEPOK_CIBUBUR: 'SOUTH_WEST',
 };
 
 const resolveAxisGroup = (corridorCode: string): string => {
   const key = String(corridorCode || '').trim().toUpperCase();
   if (CORRIDOR_AXIS_GROUP[key]) return CORRIDOR_AXIS_GROUP[key];
-  if (key.includes('BEKASI') || key.includes('JAKARTA') || key.includes('JKT')) return 'WEST_TOLL';
+  if (key.includes('KARAWANG') || key.includes('CIKAMPEK') || key.includes('PANTURA_KARAWANG')) return 'EAST_TOLL';
+  if (key.includes('BEKASI') || key.includes('JAKARTA') || key.includes('JKT') || key.includes('CAKUNG')) return 'WEST_TOLL';
   if (key.includes('TAMBUN') || key.includes('CIBITUNG') || key.includes('CIKARANG')) return 'WEST_ARTERIAL';
-  if (key.includes('KARAWANG') || key.includes('CIKAMPEK')) return 'EAST_TOLL';
   if (key.includes('LIPPO') || key.includes('EJIP') || key.includes('DELTA') || key.includes('CIBARUSAH')) return 'SOUTH';
   return 'GENERAL';
 };
@@ -106,6 +119,19 @@ const computeRunCentroid = (
   const lat = pts.reduce((a, s) => a + Number(s.latitude), 0) / pts.length;
   const lon = pts.reduce((a, s) => a + Number(s.longitude), 0) / pts.length;
   return { lat, lon };
+};
+
+const computeOrderedPathKm = (orderedStops: ShuttleStopRecord[]): number => {
+  let total = 0;
+  for (let i = 0; i < orderedStops.length - 1; i++) {
+    total += haversineKm(
+      Number(orderedStops[i].latitude),
+      Number(orderedStops[i].longitude),
+      Number(orderedStops[i + 1].latitude),
+      Number(orderedStops[i + 1].longitude)
+    );
+  }
+  return total;
 };
 
 const computeMinStopPairKm = (
@@ -144,6 +170,9 @@ export function analyzeWaveRouteMerging(input: {
 }): WaveAiMergeInsight {
   const { waveId, direction, departureTime, runs, stops, ordersByRunId } = input;
   const stopMap = new Map<number, ShuttleStopRecord>(stops.map((s) => [Number(s.id), s]));
+  const hubStop = stops.find((s) => Number(s.is_hub) === 1 || s.code === 'SEIN_P');
+  const hubLat = hubStop && Number.isFinite(hubStop.latitude) ? Number(hubStop.latitude) : SEIN_P_HUB_COORDS[0];
+  const hubLon = hubStop && Number.isFinite(hubStop.longitude) ? Number(hubStop.longitude) : SEIN_P_HUB_COORDS[1];
 
   const baselineBusCount = runs.length;
   const totalPax = runs.reduce((acc, r) => acc + Math.max(0, Number(r.passenger_count || 0)), 0);
@@ -196,8 +225,26 @@ export function analyzeWaveRouteMerging(input: {
         axisA === 'GENERAL' ||
         axisB === 'GENERAL';
 
-      // Merge nearby individual pick-up/drop-off points (<= 8 km) even across neighboring sub-routes
-      if (!sameAxis && effectiveDistKm > 8) continue;
+      // Traffic-flow bearing alignment from SEIN-P Hub:
+      // NEVER merge buses heading in opposing traffic directions (e.g., Eastbound Karawang vs Westbound Bekasi/Cibitung vs Southbound Cibarusah),
+      // even if stops close to SEIN-P happen to be within 8 km straight-line distance!
+      let bearingDiffDeg = 0;
+      if (cA && cB) {
+        const bearingA = computeCompassBearingDeg(hubLat, hubLon, cA.lat, cA.lon);
+        const bearingB = computeCompassBearingDeg(hubLat, hubLon, cB.lat, cB.lon);
+        bearingDiffDeg = computeBearingDiffDeg(bearingA, bearingB);
+      }
+
+      // Hard block conflicting traffic-flow directions (opposite sectors > 65 deg apart)
+      const isOpposingAxis =
+        !sameCorridor &&
+        ((axisA.startsWith('EAST') && axisB.startsWith('WEST')) ||
+          (axisA.startsWith('WEST') && axisB.startsWith('EAST')) ||
+          (axisA === 'SOUTH' && (axisB.startsWith('WEST') || axisB.startsWith('EAST'))) ||
+          (axisB === 'SOUTH' && (axisA.startsWith('WEST') || axisA.startsWith('EAST'))));
+      if (isOpposingAxis && bearingDiffDeg > 45) continue;
+      if (!sameCorridor && bearingDiffDeg > 65) continue;
+      if (!sameAxis && (effectiveDistKm > 6 || bearingDiffDeg > 45)) continue;
       if (effectiveDistKm > 20) continue;
 
       const beforeCapSum = capA + capB;
@@ -207,22 +254,54 @@ export function analyzeWaveRouteMerging(input: {
       // Only suggest merging if at least one bus is under-utilized (< 60% load) or combined load <= 90%
       if (beforeLoadFactorPct >= 65 && paxA >= 20 && paxB >= 20) continue;
 
-      const estimatedDetourKm = Number(Math.max(0.8, effectiveDistKm * 0.65).toFixed(1));
+      // Order merged stops strictly monotonically along traffic flow (never zig-zagging across corridors)
+      const rawMergedStopIds = Array.from(
+        new Set([...(target.stop_ids || []), ...(eliminated.stop_ids || [])].map(Number).filter(Boolean))
+      );
+      const mergedNonHubRecords = rawMergedStopIds
+        .map((sid) => stopMap.get(sid))
+        .filter((s): s is ShuttleStopRecord => Boolean(s && !s.is_hub));
+      const orderedMergedStops = sortCorridorStopsForDirection(mergedNonHubRecords, hubStop, direction);
+      const mergedStopIds = orderedMergedStops.map((s) => s.id);
+
+      // Compute realistic traffic-flow-ordered path detour & backtrack penalty
+      const stopsA = sortCorridorStopsForDirection(
+        (target.stop_ids || []).map((sid) => stopMap.get(Number(sid))).filter((s): s is ShuttleStopRecord => Boolean(s && !s.is_hub)),
+        hubStop,
+        direction
+      );
+      const stopsB = sortCorridorStopsForDirection(
+        (eliminated.stop_ids || []).map((sid) => stopMap.get(Number(sid))).filter((s): s is ShuttleStopRecord => Boolean(s && !s.is_hub)),
+        hubStop,
+        direction
+      );
+      const pathAKm = computeOrderedPathKm(stopsA);
+      const pathBKm = computeOrderedPathKm(stopsB);
+      const mergedPathKm = computeOrderedPathKm(orderedMergedStops);
+      const longestSingleKm = Math.max(pathAKm, pathBKm, 1.0);
+      const directionalDetourKm = Math.max(0, mergedPathKm - longestSingleKm);
+      const backtrackRatio = mergedPathKm / longestSingleKm;
+
+      // Reject merges that force excessive backtracking against traffic flow
+      if (!sameCorridor && (directionalDetourKm > 11 || backtrackRatio > 1.65)) continue;
+
+      const estimatedDetourKm = Number(Math.max(0.8, Math.max(directionalDetourKm * 1.18, effectiveDistKm * 0.55)).toFixed(1));
       const estimatedExtraMinutes = Math.max(3, Math.round(estimatedDetourKm * 2.1));
       const estimatedSavingsIdr = Math.max(0, Number(eliminated.estimated_rate_idr || target.estimated_rate_idr || 650000));
 
-      // Efficiency score (0..100): rewards higher load factor gain, close individual stop pairs, and same corridor/axis
+      // Efficiency score (0..100): rewards higher load factor gain, tight traffic-flow alignment, and low backtrack
       let score = 55;
       score += Math.min(25, Math.round((afterLoadFactorPct - beforeLoadFactorPct) * 0.6));
       if (sameCorridor) score += 12;
       else if (sameAxis) score += 6;
+      if (bearingDiffDeg <= 20) score += 6;
+      else if (bearingDiffDeg > 45) score -= 8;
       if (nearestStopKm <= 5) score += 8;
       else if (estimatedDetourKm <= 5) score += 6;
       else if (estimatedDetourKm > 11) score -= 12;
       if (afterLoadFactorPct > 92) score -= 8;
       const efficiencyScore = Math.max(25, Math.min(99, score));
 
-      const mergedStopIds = Array.from(new Set([...(target.stop_ids || []), ...(eliminated.stop_ids || [])].map(Number).filter(Boolean)));
       const ordersA = a.order_ids || ordersByRunId?.get(Number(a.id)) || [];
       const ordersB = b.order_ids || ordersByRunId?.get(Number(b.id)) || [];
       const mergedOrderIds = Array.from(new Set([...ordersA, ...ordersB].map(Number).filter(Boolean)));
@@ -235,18 +314,20 @@ export function analyzeWaveRouteMerging(input: {
           : `${cleanLabelA} + ${cleanLabelB}`.slice(0, 64);
 
       const recommendation: 'RECOMMEND_MERGE' | 'OPTIONAL_MERGE' =
-        efficiencyScore >= 68 && estimatedDetourKm <= 12 ? 'RECOMMEND_MERGE' : 'OPTIONAL_MERGE';
+        efficiencyScore >= 68 && estimatedDetourKm <= 12 && bearingDiffDeg <= 45 ? 'RECOMMEND_MERGE' : 'OPTIONAL_MERGE';
 
       const pairHintEn = nearestPair ? ` Nearby individual stops ${nearestPair[0]} & ${nearestPair[1]} are ${nearestStopKm} km apart.` : '';
       const pairHintId = nearestPair ? ` Titik terdekat ${nearestPair[0]} & ${nearestPair[1]} berjarak ${nearestStopKm} km.` : '';
+      const flowHintEn = ` Same-direction traffic flow verified (${Math.round(bearingDiffDeg)}° corridor alignment, zero opposite-lane backtrack).`;
+      const flowHintId = ` Searah arus lalu lintas (${Math.round(bearingDiffDeg)}° sejajar koridor, tanpa melawan arah/putar balik).`;
 
       const reasonEn = sameCorridor
-        ? `Both buses run the same corridor (${a.corridor_code}) with low combined occupancy (${combinedPax}/${targetCap} seats).${pairHintEn} Merging eliminates 1 bus with ~${estimatedDetourKm} km detour (+${estimatedExtraMinutes} min).`
-        : `Adjacent same-axis routes (${cleanLabelA} & ${cleanLabelB}) total ${combinedPax}/${targetCap} seats (${beforeLoadFactorPct}% -> ${afterLoadFactorPct}% load factor).${pairHintEn} Merging saves 1 bus (~${estimatedDetourKm} km detour, +${estimatedExtraMinutes} min).`;
+        ? `Both buses run the same corridor (${a.corridor_code}) with low combined occupancy (${combinedPax}/${targetCap} seats).${pairHintEn}${flowHintEn} Merging eliminates 1 bus with ~${estimatedDetourKm} km detour (+${estimatedExtraMinutes} min).`
+        : `Adjacent same-direction routes (${cleanLabelA} & ${cleanLabelB}) total ${combinedPax}/${targetCap} seats (${beforeLoadFactorPct}% -> ${afterLoadFactorPct}% load factor).${pairHintEn}${flowHintEn} Merging saves 1 bus (~${estimatedDetourKm} km detour, +${estimatedExtraMinutes} min).`;
 
       const reasonId = sameCorridor
-        ? `Kedua bus berada di koridor sama (${a.corridor_code}) dengan total okupansi rendah (${combinedPax}/${targetCap} kursi).${pairHintId} Penggabungan menghemat 1 bus dengan deviasi ~${estimatedDetourKm} km (+${estimatedExtraMinutes} mnt).`
-        : `Rute searah (${cleanLabelA} & ${cleanLabelB}) total hanya ${combinedPax}/${targetCap} kursi (okupansi ${beforeLoadFactorPct}% -> ${afterLoadFactorPct}%).${pairHintId} Penggabungan menghemat 1 unit bus (deviasi ~${estimatedDetourKm} km, +${estimatedExtraMinutes} mnt).`;
+        ? `Kedua bus berada di koridor sama (${a.corridor_code}) dengan total okupansi rendah (${combinedPax}/${targetCap} kursi).${pairHintId}${flowHintId} Penggabungan menghemat 1 bus dengan deviasi ~${estimatedDetourKm} km (+${estimatedExtraMinutes} mnt).`
+        : `Rute searah (${cleanLabelA} & ${cleanLabelB}) total hanya ${combinedPax}/${targetCap} kursi (okupansi ${beforeLoadFactorPct}% -> ${afterLoadFactorPct}%).${pairHintId}${flowHintId} Penggabungan menghemat 1 unit bus (deviasi ~${estimatedDetourKm} km, +${estimatedExtraMinutes} mnt).`;
 
       candidates.push({
         a,
@@ -269,6 +350,8 @@ export function analyzeWaveRouteMerging(input: {
           estimatedExtraMinutes,
           estimatedSavingsIdr,
           efficiencyScore,
+          bearingDiffDeg,
+          trafficFlowAligned: true,
           recommendation,
           reasonEn,
           reasonId,

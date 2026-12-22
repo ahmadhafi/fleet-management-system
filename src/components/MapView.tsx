@@ -1367,6 +1367,38 @@ export const MapView: React.FC<MapViewProps> = ({
         lineJoin: 'round',
         pane: 'overlayPane',
       }).addTo(group);
+
+      if (opacityScale >= 0.9 && points.length >= 6) {
+        const tuplePts = points as Array<[number, number]>;
+        const arrowCount = Math.min(6, Math.max(2, Math.floor(tuplePts.length / 26)));
+        for (let k = 1; k <= arrowCount; k++) {
+          const idx = Math.min(tuplePts.length - 2, Math.max(0, Math.floor((k / (arrowCount + 1)) * (tuplePts.length - 1))));
+          const p1 = tuplePts[idx];
+          const p2 = tuplePts[Math.min(tuplePts.length - 1, idx + 1)];
+          if (!Array.isArray(p1) || !Array.isArray(p2)) continue;
+          const dLat = p2[0] - p1[0];
+          const dLon = (p2[1] - p1[1]) * Math.cos((p1[0] * Math.PI) / 180);
+          if (Math.hypot(dLat, dLon) < 1e-6) continue;
+          const angleDeg = ((Math.atan2(dLon, dLat) * 180) / Math.PI + 360) % 360;
+          const chevronIcon = L.divIcon({
+            className: 'gf-leaflet-marker',
+            html: `<div style="width:14px;height:14px;display:flex;align-items:center;justify-content:center;transform:translate(-50%,-50%) rotate(${angleDeg.toFixed(1)}deg);pointer-events:none;">
+              <svg width="13" height="13" viewBox="0 0 14 14" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <circle cx="7" cy="7" r="6" fill="#005bb5" stroke="#ffffff" stroke-width="1.2"/>
+                <path d="M7 3.6L10 8.8H4L7 3.6Z" fill="#ffffff"/>
+              </svg>
+            </div>`,
+            iconSize: [0, 0],
+            iconAnchor: [0, 0],
+          });
+          L.marker([(p1[0] + p2[0]) / 2, (p1[1] + p2[1]) / 2], {
+            icon: chevronIcon,
+            interactive: false,
+            keyboard: false,
+            zIndexOffset: 240,
+          }).addTo(group);
+        }
+      }
     };
 
     const sanitizePoints = (pts: Array<[number, number]> | null | undefined): Array<[number, number]> =>
@@ -1653,6 +1685,34 @@ export const MapView: React.FC<MapViewProps> = ({
         lineCap: 'round',
         lineJoin: 'round',
       }).addTo(shuttleLayer);
+
+      // Draw subtle directional flow chevrons along the route so users can confirm direction of travel with traffic flow
+      const arrowCount = Math.min(8, Math.max(2, Math.floor(pts.length / 22)));
+      for (let k = 1; k <= arrowCount; k++) {
+        const idx = Math.min(pts.length - 2, Math.max(0, Math.floor((k / (arrowCount + 1)) * (pts.length - 1))));
+        const p1 = pts[idx];
+        const p2 = pts[Math.min(pts.length - 1, idx + 1)];
+        const dLat = p2[0] - p1[0];
+        const dLon = (p2[1] - p1[1]) * Math.cos((p1[0] * Math.PI) / 180);
+        if (Math.hypot(dLat, dLon) < 1e-6) continue;
+        // Compass angle clockwise from North (0 = up, 90 = right, 180 = down, 270 = left)
+        const angleDeg = ((Math.atan2(dLon, dLat) * 180) / Math.PI + 360) % 360;
+        const midLat = (p1[0] + p2[0]) / 2;
+        const midLon = (p1[1] + p2[1]) / 2;
+        const chevronIcon = L.divIcon({
+          className: 'gf-leaflet-marker',
+          html: `<div style="width:16px;height:16px;display:flex;align-items:center;justify-content:center;transform:translate(-50%,-50%) rotate(${angleDeg.toFixed(1)}deg);pointer-events:none;">
+            <svg width="14" height="14" viewBox="0 0 14 14" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <circle cx="7" cy="7" r="6.2" fill="#005bb5" stroke="#ffffff" stroke-width="1.3"/>
+              <path d="M7 3.6L10 8.8H4L7 3.6Z" fill="#ffffff"/>
+            </svg>
+          </div>`,
+          iconSize: [0, 0],
+          iconAnchor: [0, 0],
+        });
+        L.marker([midLat, midLon], { icon: chevronIcon, interactive: false, keyboard: false, zIndexOffset: 260 }).addTo(shuttleLayer);
+      }
+
       boundPts.push(...latlngs);
     }
 

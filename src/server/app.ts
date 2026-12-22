@@ -19,6 +19,7 @@ import { checkDriverConflict, checkVehicleConflict } from './conflict.ts';
 import { createRateLimiter } from './rate-limit.ts';
 import { liveEvents, type LiveEvent } from './events.ts';
 import { searchIndonesianPois, reverseGeocodeIndonesianPoi } from './indonesian-pois.ts';
+import { calculateTrafficFlowRoute } from './route-flow.ts';
 import { buildSimplePdf, REPORT_PAGE_TOOLBAR_SCRIPT, type PdfLine } from './simple-pdf.ts';
 import { registerShuttleRoutes } from './shuttle-routes.ts';
 import { registerBackupRoutes } from './backup.ts';
@@ -1607,117 +1608,16 @@ export function createApp() {
       return;
     }
 
-    const decodePolyline6 = (encoded: string): Array<[number, number]> => {
-      const pts: Array<[number, number]> = [];
-      let index = 0;
-      let lat = 0;
-      let lon = 0;
-      while (index < encoded.length) {
-        let b = 0;
-        let shift = 0;
-        let result = 0;
-        do {
-          b = encoded.charCodeAt(index++) - 63;
-          result |= (b & 0x1f) << shift;
-          shift += 5;
-        } while (b >= 0x20 && index < encoded.length);
-        lat += result & 1 ? ~(result >> 1) : result >> 1;
+    const best = await calculateTrafficFlowRoute({
+      waypoints: [
+        [originLat, originLon],
+        [destLat, destLon],
+      ],
+      mode: 'car',
+      timeoutMs: 6500,
+    });
 
-        shift = 0;
-        result = 0;
-        do {
-          b = encoded.charCodeAt(index++) - 63;
-          result |= (b & 0x1f) << shift;
-          shift += 5;
-        } while (b >= 0x20 && index < encoded.length);
-        lon += result & 1 ? ~(result >> 1) : result >> 1;
-
-        pts.push([Number((lat / 1e6).toFixed(6)), Number((lon / 1e6).toFixed(6))]);
-      }
-      return pts;
-    };
-
-    const osrmProviders = [
-      {
-        name: 'osrm',
-        url: `https://router.project-osrm.org/route/v1/driving/${encodeURIComponent(String(originLon))},${encodeURIComponent(String(originLat))};${encodeURIComponent(String(destLon))},${encodeURIComponent(String(destLat))}?overview=full&geometries=geojson`,
-      },
-      {
-        name: 'osm-de-car',
-        url: `https://routing.openstreetmap.de/routed-car/route/v1/driving/${encodeURIComponent(String(originLon))},${encodeURIComponent(String(originLat))};${encodeURIComponent(String(destLon))},${encodeURIComponent(String(destLat))}?overview=full&geometries=geojson`,
-      },
-    ];
-
-    const providerPromises: Array<Promise<{ distanceKm: number; durationMin: number; geometry: Array<[number, number]>; source: string }>> = [
-      ...osrmProviders.map(async (provider) => {
-        const resp = await fetch(provider.url, {
-          headers: {
-            'User-Agent': 'GalaxyFleetManagement/2.0 (Indonesian Fleet System)',
-            Accept: 'application/json',
-          },
-          signal: AbortSignal.timeout(7000),
-        });
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        const data = (await resp.json()) as {
-          routes?: Array<{
-            distance?: number;
-            duration?: number;
-            geometry?: { coordinates?: Array<[number, number]> };
-          }>;
-        };
-        const route = data.routes?.[0];
-        if (!route || typeof route.distance !== 'number' || typeof route.duration !== 'number') {
-          throw new Error('No OSRM route');
-        }
-        const coords = Array.isArray(route.geometry?.coordinates)
-          ? route.geometry!.coordinates
-              .filter((pt) => Array.isArray(pt) && pt.length >= 2)
-              .map((pt) => [Number(pt[1]), Number(pt[0])] as [number, number])
-          : [];
-        if (coords.length < 2) throw new Error('Empty OSRM geometry');
-        return {
-          distanceKm: Math.max(0.2, Number((route.distance / 1000).toFixed(1))),
-          durationMin: Math.max(2, Math.round((route.duration * 1.2) / 60)),
-          geometry: coords,
-          source: provider.name,
-        };
-      }),
-      (async () => {
-        const vPayload = JSON.stringify({
-          locations: [
-            { lat: originLat, lon: originLon },
-            { lat: destLat, lon: destLon },
-          ],
-          costing: 'auto',
-          units: 'kilometers',
-        });
-        const resp = await fetch(`https://valhalla1.openstreetmap.de/route?json=${encodeURIComponent(vPayload)}`, {
-          headers: {
-            'User-Agent': 'GalaxyFleetManagement/2.0 (Indonesian Fleet System)',
-            Accept: 'application/json',
-          },
-          signal: AbortSignal.timeout(7000),
-        });
-        if (!resp.ok) throw new Error(`Valhalla HTTP ${resp.status}`);
-        const data = (await resp.json()) as any;
-        const leg = data?.trip?.legs?.[0];
-        const summary = data?.trip?.summary;
-        const shape = typeof leg?.shape === 'string' ? leg.shape : '';
-        const coords = shape ? decodePolyline6(shape) : [];
-        if (coords.length < 2 || !summary || typeof summary.length !== 'number') {
-          throw new Error('Empty Valhalla route');
-        }
-        return {
-          distanceKm: Math.max(0.2, Number(summary.length.toFixed(1))),
-          durationMin: Math.max(2, Math.round((Number(summary.time || 600) * 1.2) / 60)),
-          geometry: coords,
-          source: 'valhalla',
-        };
-      })(),
-    ];
-
-    try {
-      const best = await Promise.any(providerPromises);
+    if (best) {
       const etaDate = new Date(baseDepartureMs + best.durationMin * 60_000);
       const etaText = etaDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
@@ -1736,10 +1636,10 @@ export function createApp() {
         etaText,
         geometry: best.geometry,
         source: best.source,
+        uturnCount: best.uturnCount,
+        trafficFlowVerified: best.trafficFlowVerified,
       });
       return;
-    } catch {
-      // All external routing providers failed; fall back below
     }
 
     // Smooth non-zigzagging Bezier arc fallback when external routing servers are temporarily unreachable
