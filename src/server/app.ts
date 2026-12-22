@@ -514,7 +514,7 @@ export function createApp() {
       return;
     }
     const db = getDb();
-    const { nickname, department_id, group_username, password, requested_role, contact_number } = req.body ?? {};
+    const { nickname, department_id, group_username, password, requested_role, driver_kind, contact_number, vendor_note } = req.body ?? {};
 
     if (!nickname || typeof nickname !== 'string' || !nickname.trim()) {
       res.status(400).json({ error: 'Nickname is required' });
@@ -533,7 +533,19 @@ export function createApp() {
       res.status(400).json({ error: 'Valid WhatsApp / mobile phone number (at least 8 digits) is required' });
       return;
     }
-    const deptId = Number(department_id);
+
+    const isShuttleBusDriverReq =
+      String(requested_role || '').toUpperCase() === 'SHUTTLE_BUS_DRV' ||
+      (String(requested_role || '').toUpperCase() === 'DRV' && String(driver_kind || '').toUpperCase() === 'SHUTTLE_BUS');
+    const allowedRegisterRoles = ['EMP', 'DRV'];
+    const role = isShuttleBusDriverReq ? 'DRV' : allowedRegisterRoles.includes(requested_role) ? requested_role : 'EMP';
+    const resolvedDriverKind: 'COMPANY_CAR' | 'SHUTTLE_BUS' = isShuttleBusDriverReq ? 'SHUTTLE_BUS' : 'COMPANY_CAR';
+    const cleanVendorNote = vendor_note !== undefined && vendor_note !== null ? String(vendor_note).trim().slice(0, 120) : '';
+
+    let deptId = Number(department_id);
+    if (isShuttleBusDriverReq && (!Number.isInteger(deptId) || deptId <= 0)) {
+      deptId = findDriverGroupId(db) ?? 1;
+    }
     if (!Number.isInteger(deptId) || deptId <= 0) {
       res.status(400).json({ error: 'Department selection is required' });
       return;
@@ -547,21 +559,18 @@ export function createApp() {
       return;
     }
 
-    const existing = db.prepare('SELECT id FROM users WHERE group_username = ?').get(group_username.trim());
+    const existing = db.prepare('SELECT id FROM users WHERE LOWER(group_username) = LOWER(?)').get(group_username.trim());
     if (existing) {
       res.status(409).json({ error: 'Group username is already registered' });
       return;
     }
 
-    const allowedRegisterRoles = ['EMP', 'DRV'];
-    const role = allowedRegisterRoles.includes(requested_role) ? requested_role : 'EMP';
-
     const result = db
       .prepare(
-        `INSERT INTO users (nickname, group_username, password_hash, role, is_department_admin, department_id, approval_status, is_active, contact_number)
-         VALUES (?, ?, ?, ?, 0, ?, 'PENDING_APPROVAL', 1, ?)`
+        `INSERT INTO users (nickname, group_username, password_hash, role, driver_kind, shuttle_bus_id, is_department_admin, department_id, approval_status, is_active, contact_number)
+         VALUES (?, ?, ?, ?, ?, NULL, 0, ?, 'PENDING_APPROVAL', 1, ?)`
       )
-      .run(nickname.trim(), group_username.trim(), hashPassword(password), role, deptId, cleanContact || null);
+      .run(nickname.trim(), group_username.trim(), hashPassword(password), role, resolvedDriverKind, deptId, cleanContact || null);
 
     const newUserId = Number(result.lastInsertRowid);
 
@@ -570,17 +579,32 @@ export function createApp() {
       group_username: group_username.trim(),
       department_id: deptId,
       role,
+      driver_kind: resolvedDriverKind,
+      vendor_note: cleanVendorNote || null,
       contact_number: cleanContact || null,
       approval_status: 'PENDING_APPROVAL',
     });
 
-    notifyAdmins(db, {
-      triggerType: 'USER_REGISTRATION_PENDING',
-      title: 'New Account Registration Pending Approval',
-      body: `${nickname.trim()} (@${group_username.trim()}, ${dept.name}${cleanContact ? `, WA: ${cleanContact}` : ''}) registered and awaits Administrator approval.`,
-      relatedEntityType: 'USER',
-      relatedEntityId: newUserId,
-    });
+    if (isShuttleBusDriverReq) {
+      const notifPayload = {
+        triggerType: 'SHUTTLE_BUS_DRIVER_REGISTRATION_PENDING',
+        title: 'New Shuttle Bus Driver Registration Pending Approval',
+        body: `${nickname.trim()} (@${group_username.trim()}${cleanContact ? `, WA: ${cleanContact}` : ''}${cleanVendorNote ? `, Bus/Vendor: ${cleanVendorNote}` : ''}) registered as a Shuttle Bus Driver. Approve & assign to a Bus or Flexible Pool in Shuttle Bus -> Buses & Drivers.`,
+        relatedEntityType: 'USER',
+        relatedEntityId: newUserId,
+      };
+      notifyAdmins(db, notifPayload);
+      notifyRole(db, 'FM', notifPayload);
+      liveEvents.emit('update', { type: 'SHUTTLE_BUS_DRIVER_REGISTERED', userId: newUserId });
+    } else {
+      notifyAdmins(db, {
+        triggerType: 'USER_REGISTRATION_PENDING',
+        title: 'New Account Registration Pending Approval',
+        body: `${nickname.trim()} (@${group_username.trim()}, ${dept.name}${cleanContact ? `, WA: ${cleanContact}` : ''}) registered and awaits Administrator approval.`,
+        relatedEntityType: 'USER',
+        relatedEntityId: newUserId,
+      });
+    }
 
     res.status(201).json({
       id: newUserId,
@@ -588,9 +612,13 @@ export function createApp() {
       group_username: group_username.trim(),
       department_id: deptId,
       role,
+      driver_kind: resolvedDriverKind,
+      vendor_note: cleanVendorNote || null,
       contact_number: cleanContact || null,
       approval_status: 'PENDING_APPROVAL',
-      message: 'Registration submitted. An Administrator must approve your account before you can sign in.',
+      message: isShuttleBusDriverReq
+        ? 'Shuttle Bus Driver registration submitted. A Fleet Manager or Administrator must approve your account and assign your bus / Flexible Pool before you can sign in.'
+        : 'Registration submitted. An Administrator must approve your account before you can sign in.',
     });
   });
 
@@ -1802,13 +1830,19 @@ export function createApp() {
     const db = getDb();
     const targetId = Number(req.params.id);
     const prev = db
-      .prepare('SELECT id, nickname, group_username, role, is_department_admin, department_id, approval_status, is_active FROM users WHERE id = ?')
+      .prepare(
+        `SELECT id, nickname, group_username, role, COALESCE(driver_kind, 'COMPANY_CAR') as driver_kind,
+                shuttle_bus_id, is_department_admin, department_id, approval_status, is_active
+         FROM users WHERE id = ?`
+      )
       .get(targetId) as
       | {
           id: number;
           nickname: string;
           group_username: string;
           role: string;
+          driver_kind: 'COMPANY_CAR' | 'SHUTTLE_BUS';
+          shuttle_bus_id: number | null;
           is_department_admin: number;
           department_id: number;
           approval_status: string;
@@ -1821,12 +1855,19 @@ export function createApp() {
       return;
     }
 
-    const { nickname, role, is_department_admin, department_id, approval_status, rejection_reason, is_active } = req.body ?? {};
+    const { nickname, role, driver_kind, shuttle_bus_id, is_department_admin, department_id, approval_status, rejection_reason, is_active } = req.body ?? {};
     const nextRole = role ?? prev.role;
     if (!['ADM', 'FM', 'HWS', 'DRV', 'EMP'].includes(nextRole)) {
       res.status(400).json({ error: 'Invalid role' });
       return;
     }
+
+    const rawKind = driver_kind !== undefined ? String(driver_kind).toUpperCase() : prev.driver_kind || 'COMPANY_CAR';
+    if (!['COMPANY_CAR', 'SHUTTLE_BUS'].includes(rawKind)) {
+      res.status(400).json({ error: 'Invalid driver_kind' });
+      return;
+    }
+    const nextDriverKind: 'COMPANY_CAR' | 'SHUTTLE_BUS' = nextRole === 'DRV' ? (rawKind as 'COMPANY_CAR' | 'SHUTTLE_BUS') : 'COMPANY_CAR';
 
     const nextApproval = approval_status ?? prev.approval_status;
     if (!['PENDING_APPROVAL', 'APPROVED', 'REJECTED'].includes(nextApproval)) {
@@ -1835,11 +1876,29 @@ export function createApp() {
     }
 
     const nextActive = is_active !== undefined ? (is_active ? 1 : 0) : prev.is_active;
+    let nextBusId: number | null =
+      nextDriverKind === 'SHUTTLE_BUS'
+        ? shuttle_bus_id !== undefined
+          ? shuttle_bus_id
+            ? Number(shuttle_bus_id)
+            : null
+          : prev.shuttle_bus_id ?? null
+        : null;
+
+    if (nextDriverKind === 'SHUTTLE_BUS' && nextBusId) {
+      const busExists = db.prepare('SELECT id FROM shuttle_buses WHERE id = ? AND is_active = 1').get(nextBusId);
+      if (!busExists) {
+        res.status(404).json({ error: 'Selected shuttle bus not found or inactive' });
+        return;
+      }
+    }
 
     db.prepare(
       `UPDATE users
        SET nickname = ?,
            role = ?,
+           driver_kind = ?,
+           shuttle_bus_id = ?,
            is_department_admin = ?,
            department_id = ?,
            approval_status = ?,
@@ -1851,6 +1910,8 @@ export function createApp() {
     ).run(
       nickname ?? prev.nickname,
       nextRole,
+      nextDriverKind,
+      nextBusId,
       is_department_admin !== undefined ? (is_department_admin ? 1 : 0) : prev.is_department_admin,
       department_id !== undefined ? Number(department_id) : prev.department_id,
       nextApproval,
@@ -1862,11 +1923,21 @@ export function createApp() {
       targetId
     );
 
+    if (nextDriverKind !== 'SHUTTLE_BUS' || nextApproval !== 'APPROVED' || nextActive === 0) {
+      db.prepare('UPDATE shuttle_buses SET driver_user_id = NULL WHERE driver_user_id = ?').run(targetId);
+    } else if (shuttle_bus_id !== undefined) {
+      db.prepare('UPDATE shuttle_buses SET driver_user_id = NULL WHERE driver_user_id = ?').run(targetId);
+      if (nextBusId) {
+        db.prepare("UPDATE users SET shuttle_bus_id = NULL WHERE shuttle_bus_id = ? AND driver_kind = 'SHUTTLE_BUS' AND id != ?").run(nextBusId, targetId);
+        db.prepare("UPDATE shuttle_buses SET driver_user_id = ?, updated_at = datetime('now') WHERE id = ?").run(targetId, nextBusId);
+      }
+    }
+
     if (nextActive === 0) {
       db.prepare('UPDATE sessions SET revoked = 1 WHERE user_id = ?').run(targetId);
     }
 
-    if (nextRole === 'DRV' && nextApproval === 'APPROVED') {
+    if (nextRole === 'DRV' && nextApproval === 'APPROVED' && nextDriverKind !== 'SHUTTLE_BUS') {
       db.prepare(
         `INSERT OR IGNORE INTO driver_profiles (user_id, full_name, licence_number, licence_class, licence_expiry, contact_number, availability_status)
          VALUES (?, ?, ?, 'A', '2028-12-31', '+62-800-0000', 'Active')`
@@ -1874,19 +1945,24 @@ export function createApp() {
     }
 
     const updated = db
-      .prepare('SELECT id, nickname, group_username, role, is_department_admin, department_id, approval_status, is_active FROM users WHERE id = ?')
+      .prepare(
+        `SELECT id, nickname, group_username, role, COALESCE(driver_kind, 'COMPANY_CAR') as driver_kind,
+                shuttle_bus_id, is_department_admin, department_id, approval_status, is_active
+         FROM users WHERE id = ?`
+      )
       .get(targetId);
 
     recordAudit(db, req.user, 'USER_UPDATED', 'USER', targetId, prev, updated);
 
     if (prev.approval_status !== nextApproval) {
+      const roleLabel = nextRole === 'DRV' && nextDriverKind === 'SHUTTLE_BUS' ? 'Shuttle Bus Driver' : nextRole;
       sendUserNotification(db, {
         userId: targetId,
         triggerType: `ACCOUNT_${nextApproval}`,
         title: nextApproval === 'APPROVED' ? 'Account Approved by Administrator' : 'Account Registration Update',
         body:
           nextApproval === 'APPROVED'
-            ? `Welcome ${nickname ?? prev.nickname}! Your account (@${prev.group_username}) has been approved with role ${nextRole}.`
+            ? `Welcome ${nickname ?? prev.nickname}! Your account (@${prev.group_username}) has been approved as ${roleLabel}.`
             : `Your account registration was marked as ${nextApproval}.`,
         relatedEntityType: 'USER',
         relatedEntityId: targetId,

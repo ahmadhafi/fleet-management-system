@@ -1024,7 +1024,7 @@ export function registerShuttleRoutes(app: Express): void {
   // 4. Separate Bus Driver Login Accounts (isolated from driver_profiles / company cars, uses role='DRV' + driver_kind='SHUTTLE_BUS')
   app.get('/api/shuttle/bus-drivers', requireAuth, requireRoles(['ADM', 'FM', 'HWS']), (_req: Request, res: Response) => {
     const db = getDb();
-    const drivers = db
+    const approvedDrivers = db
       .prepare(
         `SELECT u.id, u.nickname, u.group_username, u.role, u.driver_kind, u.shuttle_bus_id,
                 u.contact_number, u.is_active, u.approval_status, u.created_at,
@@ -1033,10 +1033,162 @@ export function registerShuttleRoutes(app: Express): void {
          FROM users u
          LEFT JOIN shuttle_buses sb ON sb.id = COALESCE(u.shuttle_bus_id, (SELECT id FROM shuttle_buses WHERE driver_user_id = u.id LIMIT 1))
          WHERE u.role = 'DRV' AND COALESCE(u.driver_kind, 'COMPANY_CAR') = 'SHUTTLE_BUS'
+           AND COALESCE(u.approval_status, 'APPROVED') = 'APPROVED'
          ORDER BY u.id ASC`
       )
       .all();
-    res.json({ busDrivers: drivers });
+
+    const pendingBusDrivers = db
+      .prepare(
+        `SELECT u.id, u.nickname, u.group_username, u.role, u.driver_kind, u.shuttle_bus_id,
+                u.contact_number, u.is_active, u.approval_status, u.created_at,
+                (SELECT ae.new_values_json FROM audit_events ae
+                 WHERE ae.entity_type = 'USER' AND ae.entity_id = CAST(u.id AS TEXT) AND ae.action = 'USER_REGISTERED_PENDING'
+                 ORDER BY ae.id DESC LIMIT 1) as reg_audit_json
+         FROM users u
+         WHERE u.role = 'DRV' AND COALESCE(u.driver_kind, 'COMPANY_CAR') = 'SHUTTLE_BUS'
+           AND u.approval_status = 'PENDING_APPROVAL'
+         ORDER BY u.id DESC`
+      )
+      .all()
+      .map((row: any) => {
+        let vendorNote: string | null = null;
+        if (row.reg_audit_json) {
+          try {
+            const parsed = JSON.parse(String(row.reg_audit_json));
+            if (parsed?.vendor_note) vendorNote = String(parsed.vendor_note);
+          } catch {}
+        }
+        const { reg_audit_json: _ignore, ...rest } = row;
+        return { ...rest, vendor_note: vendorNote };
+      });
+
+    res.json({
+      busDrivers: approvedDrivers,
+      pendingBusDrivers,
+      pendingCount: pendingBusDrivers.length,
+    });
+  });
+
+  // Fleet Manager / Admin 1-Click Approval or Rejection for Self-Registered Shuttle Bus Drivers
+  app.post('/api/shuttle/bus-drivers/:id/decision', requireAuth, requireRoles(['ADM', 'FM']), (req: Request, res: Response) => {
+    const db = getDb();
+    const targetUserId = Number(req.params.id);
+    const decisionRaw = String(req.body?.decision || '').trim().toUpperCase();
+    if (!['APPROVE', 'APPROVED', 'REJECT', 'REJECTED'].includes(decisionRaw)) {
+      res.status(400).json({ error: 'decision must be APPROVE or REJECT' });
+      return;
+    }
+    const isApprove = decisionRaw === 'APPROVE' || decisionRaw === 'APPROVED';
+    const rawBusId = req.body?.shuttle_bus_id;
+    const requestedBusId = rawBusId === null || rawBusId === '' || rawBusId === undefined ? null : Number(rawBusId);
+    const reason = req.body?.reason ? String(req.body.reason).trim().slice(0, 240) : null;
+
+    const targetUser = db
+      .prepare('SELECT id, nickname, group_username, role, driver_kind, shuttle_bus_id, approval_status, is_active, contact_number FROM users WHERE id = ?')
+      .get(targetUserId) as any;
+
+    if (!targetUser) {
+      res.status(404).json({ error: 'Driver registration not found' });
+      return;
+    }
+    if (targetUser.role !== 'DRV' || (targetUser.driver_kind !== 'SHUTTLE_BUS' && targetUser.approval_status !== 'PENDING_APPROVAL')) {
+      res.status(400).json({ error: 'Target account is not a pending Shuttle Bus driver registration' });
+      return;
+    }
+
+    let resolvedBus: { id: number; bus_code: string; vendor_name: string | null } | undefined;
+    if (isApprove && requestedBusId) {
+      resolvedBus = db
+        .prepare('SELECT id, bus_code, vendor_name FROM shuttle_buses WHERE id = ? AND is_active = 1')
+        .get(requestedBusId) as any;
+      if (!resolvedBus) {
+        res.status(404).json({ error: 'Selected shuttle bus not found or inactive' });
+        return;
+      }
+    }
+
+    runInTransaction(db, () => {
+      if (isApprove) {
+        if (resolvedBus) {
+          db.prepare("UPDATE users SET shuttle_bus_id = NULL WHERE shuttle_bus_id = ? AND driver_kind = 'SHUTTLE_BUS' AND id != ?").run(
+            resolvedBus.id,
+            targetUserId
+          );
+          db.prepare("UPDATE shuttle_buses SET driver_user_id = ?, updated_at = datetime('now') WHERE id = ?").run(
+            targetUserId,
+            resolvedBus.id
+          );
+        }
+        db.prepare(
+          `UPDATE users
+           SET role = 'DRV',
+               driver_kind = 'SHUTTLE_BUS',
+               shuttle_bus_id = ?,
+               approval_status = 'APPROVED',
+               approved_by = ?,
+               approved_at = datetime('now'),
+               rejection_reason = NULL,
+               is_active = 1
+           WHERE id = ?`
+        ).run(resolvedBus ? resolvedBus.id : null, req.user!.id, targetUserId);
+      } else {
+        db.prepare('UPDATE shuttle_buses SET driver_user_id = NULL WHERE driver_user_id = ?').run(targetUserId);
+        db.prepare(
+          `UPDATE users
+           SET shuttle_bus_id = NULL,
+               approval_status = 'REJECTED',
+               rejection_reason = ?
+           WHERE id = ?`
+        ).run(reason || 'Declined by Fleet Manager / Administrator', targetUserId);
+        db.prepare('DELETE FROM sessions WHERE user_id = ?').run(targetUserId);
+      }
+    });
+
+    const updated = db
+      .prepare(
+        `SELECT u.id, u.nickname, u.group_username, u.role, u.driver_kind, u.shuttle_bus_id,
+                u.contact_number, u.is_active, u.approval_status, sb.bus_code, sb.vendor_name
+         FROM users u
+         LEFT JOIN shuttle_buses sb ON sb.id = u.shuttle_bus_id
+         WHERE u.id = ?`
+      )
+      .get(targetUserId) as any;
+
+    recordAudit(
+      db,
+      req.user,
+      isApprove ? 'SHUTTLE_BUS_DRIVER_APPROVED' : 'SHUTTLE_BUS_DRIVER_REJECTED',
+      'USER',
+      targetUserId,
+      targetUser,
+      updated
+    );
+
+    sendUserNotification(db, {
+      userId: targetUserId,
+      triggerType: isApprove ? 'ACCOUNT_APPROVED' : 'ACCOUNT_REJECTED',
+      title: isApprove ? 'Shuttle Bus Driver Account Approved' : 'Shuttle Bus Driver Registration Declined',
+      body: isApprove
+        ? resolvedBus
+          ? `Welcome ${targetUser.nickname}! Your Shuttle Bus Driver account (@${targetUser.group_username}) is approved and assigned to Bus ${resolvedBus.bus_code}.`
+          : `Welcome ${targetUser.nickname}! Your Shuttle Bus Driver account (@${targetUser.group_username}) is approved in the Flexible Bus Pool.`
+        : `Your Shuttle Bus Driver registration was declined${reason ? `: ${reason}` : '.'}`,
+      relatedEntityType: 'USER',
+      relatedEntityId: targetUserId,
+    });
+
+    liveEvents.emit('update', {
+      type: isApprove ? 'SHUTTLE_BUS_DRIVER_APPROVED' : 'SHUTTLE_BUS_DRIVER_REJECTED',
+      userId: targetUserId,
+      busId: resolvedBus?.id ?? null,
+    });
+
+    res.json({
+      success: true,
+      decision: isApprove ? 'APPROVED' : 'REJECTED',
+      busDriver: updated,
+    });
   });
 
   app.post('/api/shuttle/bus-drivers', requireAuth, requireRoles(['ADM', 'FM', 'HWS']), (req: Request, res: Response) => {

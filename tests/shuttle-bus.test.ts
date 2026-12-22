@@ -2218,4 +2218,104 @@ describe('Shuttle Bus Hardening (Paket A/B), Fleet Manager Batch Approval, PO, B
     expect(csvRes.text).toContain(`"'=CMD(""calc"")"`);
     expect(csvRes.text).not.toContain(`"=CMD(""calc"")"`);
   });
+
+  it('supports Hybrid Shuttle Bus Driver self-registration with FM/Admin 1-click approval, bus assignment, rejection & driver_kind conversion', async () => {
+    const db = getDb();
+    const targetBus = db.prepare('SELECT id, bus_code FROM shuttle_buses WHERE is_active = 1 ORDER BY id DESC LIMIT 1').get() as {
+      id: number;
+      bus_code: string;
+    };
+    expect(targetBus).toBeTruthy();
+
+    // 1. Charter bus driver self-registers on public registration endpoint
+    const regRes = await request(app).post('/api/auth/register').send({
+      nickname: 'Pak Hendri Bus',
+      group_username: 'selfreg_bus_hendri',
+      password: 'BusPassword@123',
+      contact_number: '081234567891',
+      requested_role: 'DRV',
+      driver_kind: 'SHUTTLE_BUS',
+      vendor_note: 'PO Sinar Jaya / Bus 36 XO',
+    });
+    expect(regRes.status).toBe(201);
+    expect(regRes.body.role).toBe('DRV');
+    expect(regRes.body.driver_kind).toBe('SHUTTLE_BUS');
+    expect(regRes.body.approval_status).toBe('PENDING_APPROVAL');
+    const pendingDriverId = Number(regRes.body.id);
+
+    // 2. Unapproved bus driver cannot sign in yet
+    const blockedLogin = await request(app).post('/api/auth/login').send({
+      group_username: 'selfreg_bus_hendri',
+      password: 'BusPassword@123',
+    });
+    expect(blockedLogin.status).toBe(403);
+
+    // 3. FM sees pending driver in GET /api/shuttle/bus-drivers -> pendingBusDrivers (isolated from approved busDrivers)
+    const listPending = await request(app)
+      .get('/api/shuttle/bus-drivers')
+      .set('Authorization', `Bearer ${fmToken}`);
+    expect(listPending.status).toBe(200);
+    const pendingEntry = (listPending.body.pendingBusDrivers || []).find((d: any) => Number(d.id) === pendingDriverId);
+    expect(pendingEntry).toBeTruthy();
+    expect(pendingEntry.vendor_note).toBe('PO Sinar Jaya / Bus 36 XO');
+    expect((listPending.body.busDrivers || []).some((d: any) => Number(d.id) === pendingDriverId)).toBe(false);
+
+    // 4. FM 1-click approves & assigns driver to targetBus
+    const approveRes = await request(app)
+      .post(`/api/shuttle/bus-drivers/${pendingDriverId}/decision`)
+      .set('Authorization', `Bearer ${fmToken}`)
+      .send({ decision: 'APPROVE', shuttle_bus_id: targetBus.id });
+    expect(approveRes.status).toBe(200);
+    expect(approveRes.body.decision).toBe('APPROVED');
+    expect(Number(approveRes.body.busDriver.shuttle_bus_id)).toBe(Number(targetBus.id));
+
+    // Must NOT pollute company-car driver_profiles
+    const carProfile = db.prepare('SELECT id FROM driver_profiles WHERE user_id = ?').get(pendingDriverId);
+    expect(carProfile).toBeUndefined();
+
+    // 5. Approved Shuttle Bus Driver can now sign in and access their bus runs
+    const okLogin = await request(app).post('/api/auth/login').send({
+      group_username: 'selfreg_bus_hendri',
+      password: 'BusPassword@123',
+    });
+    expect(okLogin.status).toBe(200);
+    expect(okLogin.body.user.driver_kind).toBe('SHUTTLE_BUS');
+    expect(Number(okLogin.body.user.shuttle_bus_id)).toBe(Number(targetBus.id));
+
+    const myRuns = await request(app)
+      .get('/api/shuttle/driver/my-runs')
+      .set('Authorization', `Bearer ${okLogin.body.token}`);
+    expect(myRuns.status).toBe(200);
+
+    // 6. Second self-registered bus driver (using requested_role='SHUTTLE_BUS_DRV' without department_id) -> FM rejects
+    const reg2 = await request(app).post('/api/auth/register').send({
+      nickname: 'Unverified Bus Driver',
+      group_username: 'selfreg_bus_reject',
+      password: 'BusPassword@123',
+      contact_number: '081234567892',
+      requested_role: 'SHUTTLE_BUS_DRV',
+    });
+    expect(reg2.status).toBe(201);
+    const rejRes = await request(app)
+      .post(`/api/shuttle/bus-drivers/${reg2.body.id}/decision`)
+      .set('Authorization', `Bearer ${fmToken}`)
+      .send({ decision: 'REJECT', reason: 'Not on PO vendor roster' });
+    expect(rejRes.status).toBe(200);
+    expect(rejRes.body.decision).toBe('REJECTED');
+
+    const rejLogin = await request(app).post('/api/auth/login').send({
+      group_username: 'selfreg_bus_reject',
+      password: 'BusPassword@123',
+    });
+    expect(rejLogin.status).toBe(403);
+
+    // 7. Admin can convert a DRV user's driver_kind via PATCH /api/users/:id
+    const convertRes = await request(app)
+      .patch(`/api/users/${pendingDriverId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ role: 'DRV', driver_kind: 'COMPANY_CAR' });
+    expect(convertRes.status).toBe(200);
+    expect(convertRes.body.user.driver_kind).toBe('COMPANY_CAR');
+    expect(convertRes.body.user.shuttle_bus_id).toBeNull();
+  });
 });

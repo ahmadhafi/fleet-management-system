@@ -2352,6 +2352,14 @@ export const TRANSLATION_ITEMS: TranslationItem[] = [
   { en: 'Bus is currently full; you will be auto-confirmed if a seat opens.', id: 'Bus saat ini penuh; Anda akan otomatis terkonfirmasi jika ada kursi kosong.', ko: '현재 버스가 만석입니다. 빈 좌석이 생기면 자동으로 확정됩니다.' },
   { en: "What's New in GalaxyFleet", id: 'Apa yang Baru di GalaxyFleet', ko: 'GalaxyFleet 새 기능 안내' },
   { en: 'View latest release notes & app updates', id: 'Lihat catatan rilis & pembaruan aplikasi terbaru', ko: '최신 릴리스 노트 및 앱 업데이트 보기' },
+  { en: 'Shuttle Bus Driver (Charter Bus / PO Vendor)', id: 'Pengemudi Bus Karyawan (Bus Carter / PO Vendor)', ko: '셔틀버스 기사 (전세버스 / 운수사)' },
+  { en: 'Bus Vendor / Bus Code (Optional)', id: 'PO Bus / Kode Bus (Opsional)', ko: '버스 운수사 / 버스 코드 (선택)' },
+  { en: 'Helps Fleet Manager verify your PO Bus and assign you quickly.', id: 'Membantu Fleet Manager memverifikasi PO Bus dan menetapkan armada Anda lebih cepat.', ko: '차량 관리자가 운수사를 확인하고 빠르게 배차할 수 있도록 돕습니다.' },
+  { en: 'Pending Bus Driver Registrations', id: 'Pendaftaran Pengemudi Bus Menunggu Persetujuan', ko: '승인 대기 중인 셔틀버스 기사 등록' },
+  { en: 'Self-registered charter bus drivers awaiting Fleet Manager or Admin verification.', id: 'Pengemudi bus carter yang mendaftar mandiri menunggu persetujuan Fleet Manager atau Admin.', ko: '차량 관리자 또는 시스템 관리자의 승인을 기다리는 자체 등록 셔틀버스 기사입니다.' },
+  { en: 'Shuttle Bus Driver approved and assigned.', id: 'Pengemudi Bus Karyawan berhasil disetujui dan ditugaskan.', ko: '셔틀버스 기사가 승인 및 배정되었습니다.' },
+  { en: 'Shuttle Bus Driver registration declined.', id: 'Pendaftaran Pengemudi Bus Karyawan ditolak.', ko: '셔틀버스 기사 등록이 거절되었습니다.' },
+  { en: 'Pending Approval', id: 'Menunggu Persetujuan', ko: '승인 대기' },
 ];
 
 /**

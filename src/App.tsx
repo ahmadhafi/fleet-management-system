@@ -687,7 +687,8 @@ export function App() {
   const [regUsername, setRegUsername] = useState('');
   const [regPassword, setRegPassword] = useState('');
   const [regContactNumber, setRegContactNumber] = useState('');
-  const [regRole, setRegRole] = useState<'EMP' | 'DRV'>('EMP');
+  const [regRole, setRegRole] = useState<'EMP' | 'DRV' | 'SHUTTLE_BUS_DRV'>('EMP');
+  const [regBusVendorNote, setRegBusVendorNote] = useState('');
   const [authMessage, setAuthMessage] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
 
   // Forgot Password & Admin Direct Password Reset state
@@ -2831,6 +2832,7 @@ export function App() {
       return;
     }
     try {
+      const isShuttleBusDrv = regRole === 'SHUTTLE_BUS_DRV';
       const res = await apiRequest('/api/auth/register', {
         method: 'POST',
         body: JSON.stringify({
@@ -2839,7 +2841,13 @@ export function App() {
           group_username: regUsername,
           password: regPassword,
           contact_number: regContactNumber.trim(),
-          requested_role: regRole,
+          requested_role: isShuttleBusDrv ? 'DRV' : regRole,
+          ...(isShuttleBusDrv
+            ? {
+                driver_kind: 'SHUTTLE_BUS',
+                vendor_note: regBusVendorNote.trim() || undefined,
+              }
+            : {}),
         }),
       });
       setAuthMessage({
@@ -2850,6 +2858,7 @@ export function App() {
       setRegUsername('');
       setRegPassword('');
       setRegContactNumber('');
+      setRegBusVendorNote('');
       setAuthMode('LOGIN');
     } catch (err: any) {
       setAuthMessage({ type: 'error', text: err.message });
@@ -4611,18 +4620,22 @@ export function App() {
 
   const handleApproveUser = async (targetUserId: number, approve: boolean, selectedRole: string, selectedDepartmentId?: number) => {
     try {
+      const isShuttleBusDrv = selectedRole === 'DRV_SHUTTLE';
+      const normalizedRole = isShuttleBusDrv ? 'DRV' : selectedRole;
       await apiRequest(`/api/users/${targetUserId}`, {
         method: 'PATCH',
         body: JSON.stringify({
           approval_status: approve ? 'APPROVED' : 'REJECTED',
-          role: selectedRole,
+          role: normalizedRole,
+          ...(normalizedRole === 'DRV' ? { driver_kind: isShuttleBusDrv ? 'SHUTTLE_BUS' : 'COMPANY_CAR' } : {}),
           ...(selectedDepartmentId ? { department_id: Number(selectedDepartmentId) } : {}),
           rejection_reason: approve ? null : 'Declined by Administrator',
         }),
       });
+      const roleDisplay = isShuttleBusDrv ? 'DRV (Shuttle Bus Driver)' : normalizedRole;
       setStatusBanner({
         type: 'success',
-        text: approve ? `User account #${targetUserId} approved as ${selectedRole}.` : `User account #${targetUserId} rejected.`,
+        text: approve ? `User account #${targetUserId} approved as ${roleDisplay}.` : `User account #${targetUserId} rejected.`,
       });
       await loadAllData(user);
     } catch (err: any) {
@@ -4668,11 +4681,21 @@ export function App() {
     }
   };
 
-  const handleUpdateUserRoleOrGroup = async (targetUserId: number, updates: { role?: string; department_id?: number }) => {
+  const handleUpdateUserRoleOrGroup = async (
+    targetUserId: number,
+    updates: { role?: string; driver_kind?: 'COMPANY_CAR' | 'SHUTTLE_BUS'; department_id?: number }
+  ) => {
     try {
+      const payload: Record<string, any> = { ...updates };
+      if (payload.role === 'DRV_SHUTTLE') {
+        payload.role = 'DRV';
+        payload.driver_kind = 'SHUTTLE_BUS';
+      } else if (payload.role === 'DRV' && !payload.driver_kind) {
+        payload.driver_kind = 'COMPANY_CAR';
+      }
       await apiRequest(`/api/users/${targetUserId}`, {
         method: 'PATCH',
-        body: JSON.stringify(updates),
+        body: JSON.stringify(payload),
       });
       setStatusBanner({ type: 'success', text: `User #${targetUserId} updated.` });
       await loadAllData(user);
@@ -5759,11 +5782,11 @@ export function App() {
                   className="gf-select"
                   value={regRole}
                   onChange={(e) => {
-                    const nextRole = e.target.value as 'EMP' | 'DRV';
+                    const nextRole = e.target.value as 'EMP' | 'DRV' | 'SHUTTLE_BUS_DRV';
                     setRegRole(nextRole);
                     const pool = activeGroups.length > 0 ? activeGroups : groupsList;
                     const defaultEmpGroup = pool.find((g) => g.id !== driverGroupId)?.id || pool[0]?.id || 1;
-                    if (nextRole === 'DRV' && driverGroupId) {
+                    if ((nextRole === 'DRV' || nextRole === 'SHUTTLE_BUS_DRV') && driverGroupId) {
                       setRegDeptId(driverGroupId);
                     } else if (nextRole === 'EMP' && regDeptId === driverGroupId && defaultEmpGroup !== driverGroupId) {
                       setRegDeptId(defaultEmpGroup);
@@ -5772,8 +5795,29 @@ export function App() {
                 >
                   <option value="EMP">{t('User / Employee (Book & Reserve Cars)')}</option>
                   <option value="DRV">{t('Company Driver (Receive Dispatch Orders)')}</option>
+                  <option value="SHUTTLE_BUS_DRV">{t('Shuttle Bus Driver (Charter Bus / PO Vendor)')}</option>
                 </select>
               </div>
+
+              {regRole === 'SHUTTLE_BUS_DRV' && (
+                <div>
+                  <label className="type-caption" htmlFor="reg-bus-vendor-note" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
+                    {t('Bus Vendor / Bus Code (Optional)')}
+                  </label>
+                  <input
+                    id="reg-bus-vendor-note"
+                    className="gf-input"
+                    type="text"
+                    maxLength={120}
+                    placeholder="e.g. PO Sinar Jaya / Bus 36 XO"
+                    value={regBusVendorNote}
+                    onChange={(e) => setRegBusVendorNote(e.target.value)}
+                  />
+                  <div className="type-caption" style={{ marginTop: '3px', color: 'var(--color-text-secondary)' }}>
+                    {t('Helps Fleet Manager verify your PO Bus and assign you quickly.')}
+                  </div>
+                </div>
+              )}
 
               <button id="register-submit-btn" type="submit" className="gf-btn gf-btn-primary gf-btn-full">
                 {t('Submit Registration')}
@@ -15734,11 +15778,29 @@ export function App() {
                           </thead>
                           <tbody>
                             {pendingUsers.map((u) => {
-                              const roleVal = pendingRoleSelections[u.id] || u.role || 'EMP';
+                              const defaultRoleVal = u.role === 'DRV' && u.driver_kind === 'SHUTTLE_BUS' ? 'DRV_SHUTTLE' : u.role || 'EMP';
+                              const roleVal = pendingRoleSelections[u.id] || defaultRoleVal;
                               const groupVal = pendingGroupSelections[u.id] ?? u.department_id;
                               return (
                                 <tr key={u.id}>
-                                  <td style={{ fontWeight: 700 }}>{u.nickname}</td>
+                                  <td style={{ fontWeight: 700 }}>
+                                    {u.nickname}
+                                    {u.role === 'DRV' && u.driver_kind === 'SHUTTLE_BUS' && (
+                                      <span
+                                        style={{
+                                          marginLeft: '6px',
+                                          fontSize: '10px',
+                                          fontWeight: 800,
+                                          padding: '2px 6px',
+                                          borderRadius: '999px',
+                                          background: 'rgba(0, 114, 222, 0.12)',
+                                          color: '#005bb5',
+                                        }}
+                                      >
+                                        SHUTTLE BUS
+                                      </span>
+                                    )}
+                                  </td>
                                   <td className="mono">@{u.group_username}</td>
                                   <td>
                                     <select
@@ -15766,15 +15828,16 @@ export function App() {
                                       onChange={(e) => {
                                         const nextRole = e.target.value;
                                         setPendingRoleSelections({ ...pendingRoleSelections, [u.id]: nextRole });
-                                        if (nextRole === 'DRV' && driverGroupId) {
+                                        if ((nextRole === 'DRV' || nextRole === 'DRV_SHUTTLE') && driverGroupId) {
                                           setPendingGroupSelections({ ...pendingGroupSelections, [u.id]: driverGroupId });
-                                        } else if (nextRole !== 'DRV' && groupVal === driverGroupId && u.department_id !== driverGroupId) {
+                                        } else if (nextRole !== 'DRV' && nextRole !== 'DRV_SHUTTLE' && groupVal === driverGroupId && u.department_id !== driverGroupId) {
                                           setPendingGroupSelections({ ...pendingGroupSelections, [u.id]: u.department_id });
                                         }
                                       }}
                                     >
                                       <option value="EMP">EMP (Employee)</option>
-                                      <option value="DRV">DRV (Driver)</option>
+                                      <option value="DRV">DRV (Company Car Driver)</option>
+                                      <option value="DRV_SHUTTLE">DRV (Shuttle Bus Driver)</option>
                                       <option value="FM">FM (Fleet Operation PIC)</option>
                                       <option value="HWS">HWS (Head Of WS Part)</option>
                                       <option value="ADM">ADM (Admin)</option>
@@ -15800,12 +15863,30 @@ export function App() {
 
                     <div className="gf-mobile-only-cards">
                       {pendingUsers.map((u) => {
-                        const roleVal = pendingRoleSelections[u.id] || u.role || 'EMP';
+                        const defaultRoleVal = u.role === 'DRV' && u.driver_kind === 'SHUTTLE_BUS' ? 'DRV_SHUTTLE' : u.role || 'EMP';
+                        const roleVal = pendingRoleSelections[u.id] || defaultRoleVal;
                         const groupVal = pendingGroupSelections[u.id] ?? u.department_id;
                         return (
                           <div key={u.id} className="gf-proto-card" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-                              <span style={{ fontWeight: 800, fontSize: '14.5px' }}>{u.nickname}</span>
+                              <span style={{ fontWeight: 800, fontSize: '14.5px' }}>
+                                {u.nickname}
+                                {u.role === 'DRV' && u.driver_kind === 'SHUTTLE_BUS' && (
+                                  <span
+                                    style={{
+                                      marginLeft: '6px',
+                                      fontSize: '10px',
+                                      fontWeight: 800,
+                                      padding: '2px 6px',
+                                      borderRadius: '999px',
+                                      background: 'rgba(0, 114, 222, 0.12)',
+                                      color: '#005bb5',
+                                    }}
+                                  >
+                                    SHUTTLE BUS
+                                  </span>
+                                )}
+                              </span>
                               <span className="mono type-caption">@{u.group_username}</span>
                             </div>
                             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
@@ -15833,15 +15914,16 @@ export function App() {
                                 onChange={(e) => {
                                   const nextRole = e.target.value;
                                   setPendingRoleSelections({ ...pendingRoleSelections, [u.id]: nextRole });
-                                  if (nextRole === 'DRV' && driverGroupId) {
+                                  if ((nextRole === 'DRV' || nextRole === 'DRV_SHUTTLE') && driverGroupId) {
                                     setPendingGroupSelections({ ...pendingGroupSelections, [u.id]: driverGroupId });
-                                  } else if (nextRole !== 'DRV' && groupVal === driverGroupId && u.department_id !== driverGroupId) {
+                                  } else if (nextRole !== 'DRV' && nextRole !== 'DRV_SHUTTLE' && groupVal === driverGroupId && u.department_id !== driverGroupId) {
                                     setPendingGroupSelections({ ...pendingGroupSelections, [u.id]: u.department_id });
                                   }
                                 }}
                               >
                                 <option value="EMP">EMP</option>
-                                <option value="DRV">DRV</option>
+                                <option value="DRV">DRV (Car)</option>
+                                <option value="DRV_SHUTTLE">DRV (Shuttle Bus)</option>
                                 <option value="FM">FM</option>
                                 <option value="HWS">HWS</option>
                                 <option value="ADM">ADM</option>
@@ -16217,11 +16299,12 @@ export function App() {
                                         className="gf-select"
                                         style={{ minHeight: '36px', padding: '0 8px' }}
                                         aria-label={`Role for ${u.nickname}`}
-                                        value={u.role}
+                                        value={u.role === 'DRV' && u.driver_kind === 'SHUTTLE_BUS' ? 'DRV_SHUTTLE' : u.role}
                                         onChange={(e) => handleUpdateUserRoleOrGroup(u.id, { role: e.target.value })}
                                       >
                                         <option value="EMP">EMP (Employee)</option>
-                                        <option value="DRV">DRV (Driver)</option>
+                                        <option value="DRV">DRV (Company Car Driver)</option>
+                                        <option value="DRV_SHUTTLE">DRV (Shuttle Bus Driver)</option>
                                         <option value="FM">FM (Fleet Operation PIC)</option>
                                         <option value="HWS">HWS (Head Of WS Part)</option>
                                         <option value="ADM">ADM (Admin)</option>
@@ -16240,7 +16323,14 @@ export function App() {
                                             type="button"
                                             className="gf-btn gf-btn-primary"
                                             style={{ minHeight: '34px', padding: '0 10px' }}
-                                            onClick={() => handleApproveUser(u.id, true, u.role, u.department_id)}
+                                            onClick={() =>
+                                              handleApproveUser(
+                                                u.id,
+                                                true,
+                                                u.role === 'DRV' && u.driver_kind === 'SHUTTLE_BUS' ? 'DRV_SHUTTLE' : u.role,
+                                                u.department_id
+                                              )
+                                            }
                                           >
                                             Approve
                                           </button>
@@ -16334,11 +16424,12 @@ export function App() {
                                   className="gf-select"
                                   style={{ minHeight: '36px', padding: '0 8px', fontSize: '12.5px' }}
                                   aria-label={`Mobile role for ${u.nickname}`}
-                                  value={u.role}
+                                  value={u.role === 'DRV' && u.driver_kind === 'SHUTTLE_BUS' ? 'DRV_SHUTTLE' : u.role}
                                   onChange={(e) => handleUpdateUserRoleOrGroup(u.id, { role: e.target.value })}
                                 >
                                   <option value="EMP">EMP</option>
-                                  <option value="DRV">DRV</option>
+                                  <option value="DRV">DRV (Car)</option>
+                                  <option value="DRV_SHUTTLE">DRV (Shuttle Bus)</option>
                                   <option value="FM">FM</option>
                                   <option value="HWS">HWS</option>
                                   <option value="ADM">ADM</option>
@@ -16350,7 +16441,14 @@ export function App() {
                                   <button
                                     type="button"
                                     className="gf-proto-btn gf-proto-btn-s pressable"
-                                    onClick={() => handleApproveUser(u.id, true, u.role, u.department_id)}
+                                    onClick={() =>
+                                      handleApproveUser(
+                                        u.id,
+                                        true,
+                                        u.role === 'DRV' && u.driver_kind === 'SHUTTLE_BUS' ? 'DRV_SHUTTLE' : u.role,
+                                        u.department_id
+                                      )
+                                    }
                                   >
                                     Approve
                                   </button>

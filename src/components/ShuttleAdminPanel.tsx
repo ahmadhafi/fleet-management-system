@@ -187,6 +187,8 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
   };
 
   const [pendingLateRequests, setPendingLateRequests] = useState<any[]>([]);
+  const [pendingBusDrivers, setPendingBusDrivers] = useState<any[]>([]);
+  const [pendingBusAssignMap, setPendingBusAssignMap] = useState<Record<number, string>>({});
 
   const loadAdminShuttleData = useCallback(
     async (silent = false) => {
@@ -195,7 +197,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
         const [catRes, waveRes, drvRes, liveRes, batchRes, qrRes, lateRes] = await Promise.all([
           apiRequest('/api/shuttle/catalog'),
           apiRequest(`/api/shuttle/waves?service_date=${encodeURIComponent(serviceDate)}`),
-          apiRequest('/api/shuttle/bus-drivers').catch(() => ({ busDrivers: [] })),
+          apiRequest('/api/shuttle/bus-drivers').catch(() => ({ busDrivers: [], pendingBusDrivers: [] })),
           apiRequest(`/api/shuttle/live-positions?service_date=${encodeURIComponent(serviceDate)}`).catch(() => ({ buses: [] })),
           apiRequest('/api/shuttle/batch-approvals?status=PENDING_FM_APPROVAL').catch(() => ({ batches: [] })),
           apiRequest('/api/shuttle/route-qrs').catch(() => ({ routeQrs: [] })),
@@ -210,6 +212,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
         setComplianceAlerts(catRes.complianceAlerts || []);
         setWaves(waveRes.waves || []);
         setBusDrivers(drvRes.busDrivers || []);
+        setPendingBusDrivers(drvRes.pendingBusDrivers || []);
         setLiveBuses(liveRes.buses || []);
         setPendingBatches(batchRes.batches || []);
       } catch (err: any) {
@@ -831,6 +834,31 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
     }
   };
 
+  const handleDecidePendingBusDriver = async (driverId: number, decision: 'APPROVE' | 'REJECT') => {
+    setBusy(true);
+    try {
+      const selectedBusStr = pendingBusAssignMap[driverId] || '';
+      await apiRequest(`/api/shuttle/bus-drivers/${driverId}/decision`, {
+        method: 'POST',
+        body: JSON.stringify({
+          decision,
+          shuttle_bus_id: decision === 'APPROVE' && selectedBusStr ? Number(selectedBusStr) : null,
+        }),
+      });
+      notify(
+        decision === 'APPROVE' ? 'success' : 'info',
+        decision === 'APPROVE'
+          ? t('Shuttle Bus Driver approved and assigned.')
+          : t('Shuttle Bus Driver registration declined.')
+      );
+      await loadAdminShuttleData(true);
+    } catch (err: any) {
+      notify('danger', err?.message || 'Failed to process Shuttle Bus Driver registration.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleCreateBus = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
@@ -1021,7 +1049,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
           { id: 'LIVE_GPS' as const, label: `${t('Live Bus GPS')} (${liveBuses.filter((b) => Number(b.is_online) === 1).length})`, icon: <Route size={14} />, elId: 'shuttle-admin-tab-live' },
           {
             id: 'BUSES_DRIVERS' as const,
-            label: `${t('Buses & Bus Drivers')} (${buses.length})${complianceAlerts.length ? ` [!] ` : ''}`,
+            label: `${t('Buses & Bus Drivers')} (${buses.length})${pendingBusDrivers.length ? ` • ${pendingBusDrivers.length} ${t('Pending Approval')}` : ''}${complianceAlerts.length ? ` [!] ` : ''}`,
             icon: <UserPlus size={14} />,
             elId: 'shuttle-admin-tab-drivers',
           },
@@ -2535,7 +2563,103 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
           </div>
         </div>
       ) : subTab === 'BUSES_DRIVERS' ? (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '12px' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+          {/* Pending Self-Registered Shuttle Bus Drivers (FM & Admin 1-Click Approval + Bus Assignment) */}
+          {pendingBusDrivers.length > 0 && (
+            <div
+              id="shuttle-pending-bus-drivers-card"
+              className="gf-card-flat"
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '10px',
+                border: '1.5px solid rgba(0, 114, 222, 0.35)',
+                background: 'rgba(0, 114, 222, 0.05)',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <div>
+                  <h3 className="type-title" style={{ margin: 0, fontSize: '15px', color: '#005bb5', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <ShieldCheck size={16} style={{ color: '#0072de' }} />
+                    <span>{t('Pending Bus Driver Registrations')} ({pendingBusDrivers.length})</span>
+                  </h3>
+                  <p className="type-caption" style={{ margin: '2px 0 0' }}>
+                    {t('Self-registered charter bus drivers awaiting Fleet Manager or Admin verification.')}
+                  </p>
+                </div>
+                <StatusBadge label={`${pendingBusDrivers.length} ${t('Pending Approval')}`} tone="blue" />
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                {pendingBusDrivers.map((pDrv) => (
+                  <div
+                    key={pDrv.id}
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: '10px',
+                      background: 'var(--color-bg-elevated, #ffffff)',
+                      border: '1px solid var(--color-border)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '8px',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px', flexWrap: 'wrap' }}>
+                      <div>
+                        <div style={{ fontWeight: 800, fontSize: '13.5px' }}>{pDrv.nickname}</div>
+                        <div className="type-caption">
+                          @{pDrv.group_username} • WA: {pDrv.contact_number || '-'}
+                          {pDrv.vendor_note ? ` • ${pDrv.vendor_note}` : ''}
+                        </div>
+                      </div>
+                      <StatusBadge label={t('Pending Approval')} tone="amber" />
+                    </div>
+
+                    {isFmOrAdmin && (
+                      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                        <select
+                          aria-label={`Assign bus for ${pDrv.nickname}`}
+                          className="gf-select"
+                          style={{ flex: '1 1 200px', height: '34px', padding: '4px 8px', fontSize: '12.5px' }}
+                          value={pendingBusAssignMap[pDrv.id] || ''}
+                          onChange={(e) => setPendingBusAssignMap((m) => ({ ...m, [pDrv.id]: e.target.value }))}
+                        >
+                          <option value="">{t('Flexible Pool (Not Fixed to 1 Bus)')}</option>
+                          {buses.map((b) => (
+                            <option key={b.id} value={b.id}>
+                              {b.bus_code} ({b.default_route_label || b.vendor_name})
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          id={`shuttle-approve-bus-driver-${pDrv.id}`}
+                          type="button"
+                          className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                          style={{ minHeight: '34px', padding: '0 12px' }}
+                          disabled={busy}
+                          onClick={() => handleDecidePendingBusDriver(Number(pDrv.id), 'APPROVE')}
+                        >
+                          <CheckCircle2 size={14} /> {t('Approve & Assign')}
+                        </button>
+                        <button
+                          id={`shuttle-reject-bus-driver-${pDrv.id}`}
+                          type="button"
+                          className="gf-btn gf-btn-outline-danger gf-btn-sm pressable"
+                          style={{ minHeight: '34px', padding: '0 12px' }}
+                          disabled={busy}
+                          onClick={() => handleDecidePendingBusDriver(Number(pDrv.id), 'REJECT')}
+                        >
+                          {t('Reject')}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '12px' }}>
           {/* Separate Bus Driver Login Accounts */}
           <div className="gf-card-flat" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
             <div>
@@ -3005,6 +3129,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
               })}
             </div>
           </div>
+        </div>
         </div>
       ) : (
         /* Approved Main-Road Stops Manager + Fixed Route Boarding QR Posters */
