@@ -1203,23 +1203,63 @@ export function createApp() {
 
     // 1. Instant Match from Nationwide & Greater Jakarta Indonesian POI Directory
     const matchedPois = searchIndonesianPois(q, 18);
-    const results: Array<{ place_id: string | number; name: string; address: string; lat: number; lon: number }> = matchedPois
-      .map(({ score: _s, ...rest }) => rest);
+    type ScoredGeoResult = {
+      place_id: string | number;
+      name: string;
+      address: string;
+      lat: number;
+      lon: number;
+      relevance: number;
+    };
+    const results: ScoredGeoResult[] = matchedPois.map(({ score, ...rest }) => ({
+      ...rest,
+      relevance: Math.min(200, Math.max(80, Number(score || 100))),
+    }));
 
     const isInsideIndonesia = (lat: number, lon: number) =>
       Number.isFinite(lat) && Number.isFinite(lon) && lat >= -11.5 && lat <= 6.5 && lon >= 94.5 && lon <= 141.5;
 
-    const pushUniqueResult = (candidate: { place_id: string | number; name: string; address: string; lat: number; lon: number }) => {
-      if (!isInsideIndonesia(candidate.lat, candidate.lon)) return;
-      const duplicate = results.some(
-        (r) => Math.abs(r.lat - candidate.lat) < 0.0006 && Math.abs(r.lon - candidate.lon) < 0.0006
-      );
-      if (!duplicate) {
-        results.push(candidate);
+    const qLower = q.toLowerCase();
+    const qTokens = qLower
+      .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+      .split(/\s+/)
+      .filter((tok) => tok.length >= 2);
+
+    const computeTextRelevance = (name: string, address: string, providerBoost: number): number => {
+      const nameL = name.toLowerCase();
+      const addrL = address.toLowerCase();
+      let score = providerBoost;
+      if (nameL === qLower) score += 90;
+      else if (nameL.startsWith(qLower)) score += 65;
+      else if (nameL.includes(qLower)) score += 45;
+      else if (addrL.includes(qLower)) score += 25;
+
+      if (qTokens.length > 0) {
+        let matched = 0;
+        const hay = `${nameL} ${addrL}`;
+        for (const tok of qTokens) {
+          if (hay.includes(tok)) matched += 1;
+        }
+        score += Math.round((matched / qTokens.length) * 40);
       }
+      return score;
     };
 
-    // 2. Fetch ArcGIS World Geocoder, MapTiler, OSM Nominatim, & Photon Komoot across ALL of Indonesia in parallel (no Jabodetabek-only lock)
+    const pushUniqueResult = (candidate: ScoredGeoResult) => {
+      if (!isInsideIndonesia(candidate.lat, candidate.lon)) return;
+      const existingIdx = results.findIndex(
+        (r) => Math.abs(r.lat - candidate.lat) < 0.0006 && Math.abs(r.lon - candidate.lon) < 0.0006
+      );
+      if (existingIdx >= 0) {
+        if (candidate.relevance > results[existingIdx].relevance) {
+          results[existingIdx] = candidate;
+        }
+        return;
+      }
+      results.push(candidate);
+    };
+
+    // 2. Fetch ArcGIS World Geocoder, MapTiler, OSM Nominatim, & Photon in parallel with crisp timeouts
     const arcgisPromise = (async () => {
       const locParam = hasNear ? `&location=${encodeURIComponent(`${nearLon},${nearLat}`)}` : '';
       const url = `https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?SingleLine=${encodeURIComponent(
@@ -1227,12 +1267,14 @@ export function createApp() {
       )}&countryCode=IDN${locParam}&maxLocations=15&outFields=PlaceName,Place_addr,Match_addr,City,Region&f=pjson`;
       const resp = await fetch(url, {
         headers: { Accept: 'application/json' },
-        signal: AbortSignal.timeout(4500),
+        signal: AbortSignal.timeout(3500),
       });
-      if (!resp.ok) return [] as Array<{ place_id: string | number; name: string; address: string; lat: number; lon: number }>;
+      if (!resp.ok) return [] as ScoredGeoResult[];
       const data = (await resp.json()) as { candidates?: Array<any> };
-      const list: Array<{ place_id: string | number; name: string; address: string; lat: number; lon: number }> = [];
+      const list: ScoredGeoResult[] = [];
       for (const cand of Array.isArray(data.candidates) ? data.candidates : []) {
+        const candScore = Number(cand.score ?? 100);
+        if (Number.isFinite(candScore) && candScore < 72) continue;
         const lat = Number(cand.location?.y);
         const lon = Number(cand.location?.x);
         const attrs = cand.attributes || {};
@@ -1245,6 +1287,7 @@ export function createApp() {
             address,
             lat,
             lon,
+            relevance: computeTextRelevance(primary, address, Math.round(candScore * 0.4)),
           });
         }
       }
@@ -1252,26 +1295,29 @@ export function createApp() {
     })();
 
     const maptilerPromise = (async () => {
+      const proxParam = hasNear ? `&proximity=${encodeURIComponent(`${nearLon},${nearLat}`)}` : '';
       const maptilerUrl = `https://api.maptiler.com/geocoding/${encodeURIComponent(q)}.json?key=${encodeURIComponent(
         MAPTILER_API_KEY
-      )}&country=id&bbox=94.5,-11.2,141.5,6.2&limit=12&language=id,en`;
-      const mtResp = await fetch(maptilerUrl, { signal: AbortSignal.timeout(4500) });
-      if (!mtResp.ok) return [] as Array<{ place_id: string | number; name: string; address: string; lat: number; lon: number }>;
+      )}&country=id&bbox=94.5,-11.2,141.5,6.2${proxParam}&limit=12&language=id,en`;
+      const mtResp = await fetch(maptilerUrl, { signal: AbortSignal.timeout(3500) });
+      if (!mtResp.ok) return [] as ScoredGeoResult[];
       const mtData = (await mtResp.json()) as { features?: Array<any> };
-      const list: Array<{ place_id: string | number; name: string; address: string; lat: number; lon: number }> = [];
+      const list: ScoredGeoResult[] = [];
       for (const feat of Array.isArray(mtData.features) ? mtData.features : []) {
         const center = Array.isArray(feat.center) ? feat.center : feat.geometry?.coordinates || [];
         const placeName = String(feat.place_name || feat.text || q);
         const primary = String(feat.text || placeName.split(',')[0] || q).trim();
         const lat = Number(center[1]);
         const lon = Number(center[0]);
-        if (isInsideIndonesia(lat, lon)) {
+        const mtRel = Number(feat.relevance ?? 0.8);
+        if (isInsideIndonesia(lat, lon) && mtRel >= 0.45) {
           list.push({
             place_id: feat.id || `mt_${lat.toFixed(4)}_${lon.toFixed(4)}`,
             name: primary,
             address: placeName,
             lat,
             lon,
+            relevance: computeTextRelevance(primary, placeName, Math.round(mtRel * 45)),
           });
         }
       }
@@ -1287,23 +1333,24 @@ export function createApp() {
           'User-Agent': 'GalaxyFleet/2.0 (Corporate Fleet Management System)',
           'Accept-Language': 'id,en',
         },
-        signal: AbortSignal.timeout(4500),
+        signal: AbortSignal.timeout(3500),
       });
-      if (!resp.ok) return [] as Array<{ place_id: string | number; name: string; address: string; lat: number; lon: number }>;
+      if (!resp.ok) return [] as ScoredGeoResult[];
       const data = (await resp.json()) as Array<any>;
-      const list: Array<{ place_id: string | number; name: string; address: string; lat: number; lon: number }> = [];
+      const list: ScoredGeoResult[] = [];
       for (const item of Array.isArray(data) ? data : []) {
         const display = String(item.display_name || '');
-        const primary = item.name || display.split(',')[0] || q;
+        const primary = String(item.name || display.split(',')[0] || q).trim();
         const lat = Number(item.lat);
         const lon = Number(item.lon);
         if (isInsideIndonesia(lat, lon)) {
           list.push({
             place_id: item.place_id || `nom_${lat.toFixed(4)}_${lon.toFixed(4)}`,
-            name: String(primary).trim(),
+            name: primary,
             address: display,
             lat,
             lon,
+            relevance: computeTextRelevance(primary, display, 36),
           });
         }
       }
@@ -1311,14 +1358,14 @@ export function createApp() {
     })();
 
     const photonPromise = (async () => {
-      const url = `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&bbox=94.5,-11.2,141.5,6.2&limit=15`;
+      const url = `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&bbox=94.5,-11.2,141.5,6.2&limit=12`;
       const resp = await fetch(url, {
         headers: { Accept: 'application/json' },
-        signal: AbortSignal.timeout(4500),
+        signal: AbortSignal.timeout(2500),
       });
-      if (!resp.ok) return [] as Array<{ place_id: string | number; name: string; address: string; lat: number; lon: number }>;
+      if (!resp.ok) return [] as ScoredGeoResult[];
       const data = (await resp.json()) as { features?: Array<any> };
-      const list: Array<{ place_id: string | number; name: string; address: string; lat: number; lon: number }> = [];
+      const list: ScoredGeoResult[] = [];
       for (const feat of Array.isArray(data.features) ? data.features : []) {
         const coords = feat.geometry?.coordinates || [];
         const lon = Number(coords[0]);
@@ -1344,6 +1391,7 @@ export function createApp() {
             address,
             lat,
             lon,
+            relevance: computeTextRelevance(primary, address, 32),
           });
         }
       }
@@ -1359,16 +1407,18 @@ export function createApp() {
       }
     }
 
-    if (hasNear && results.length > 1) {
-      const distSq = (r: { lat: number; lon: number }) => {
-        const dLat = r.lat - nearLat;
-        const dLon = r.lon - nearLon;
-        return dLat * dLat + dLon * dLon;
+    // Rank by text relevance first, with a gentle proximity tie-breaker when nearLat/nearLon is supplied
+    results.sort((a, b) => {
+      const proxBonus = (r: ScoredGeoResult) => {
+        if (!hasNear) return 0;
+        const distDeg = Math.hypot(r.lat - nearLat, r.lon - nearLon);
+        // Up to +18 bonus for places within ~5km, tapering smoothly so proximity never overrides exact matches
+        return Math.max(0, 18 - distDeg * 18);
       };
-      results.sort((a, b) => distSq(a) - distSq(b));
-    }
+      return b.relevance + proxBonus(b) - (a.relevance + proxBonus(a));
+    });
 
-    const finalResults = results.slice(0, 35);
+    const finalResults = results.slice(0, 35).map(({ relevance: _rel, ...rest }) => rest);
     if (finalResults.length > 0) {
       setBoundedCache(geocodeSearchCache, cacheKey, {
         expiresAt: Date.now() + 10 * 60_000,
@@ -1381,7 +1431,7 @@ export function createApp() {
   app.get('/api/geocode/reverse', requireAuth, async (req: Request, res: Response) => {
     const lat = Number(req.query.lat);
     const lon = Number(req.query.lon);
-    if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
       res.status(400).json({ error: 'Valid lat and lon are required' });
       return;
     }
@@ -1410,61 +1460,63 @@ export function createApp() {
       return;
     }
 
-    try {
-      const maptilerUrl = `https://api.maptiler.com/geocoding/${encodeURIComponent(String(lon))},${encodeURIComponent(String(lat))}.json?key=${encodeURIComponent(MAPTILER_API_KEY)}&limit=1&language=id,en`;
-      const mtResp = await fetch(maptilerUrl, { signal: AbortSignal.timeout(2200) }).catch(() => null);
-      if (mtResp && mtResp.ok) {
+    // Race ArcGIS Reverse, MapTiler Reverse, and Nominatim Reverse in parallel for fast & accurate pin labels
+    const revProviders: Array<Promise<{ name: string; address: string }>> = [
+      (async () => {
+        const arcUrl = `https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/reverseGeocode?location=${encodeURIComponent(
+          `${lon},${lat}`
+        )}&langCode=ID&f=pjson`;
+        const resp = await fetch(arcUrl, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(2500) });
+        if (!resp.ok) throw new Error('ArcGIS reverse failed');
+        const data = (await resp.json()) as any;
+        const addr = data?.address;
+        const matchAddr = String(addr?.LongLabel || addr?.Match_addr || addr?.ShortLabel || '').trim();
+        const primary = String(addr?.PlaceName || addr?.Address || addr?.ShortLabel || matchAddr.split(',')[0] || '').trim();
+        if (!primary || !matchAddr) throw new Error('Empty ArcGIS reverse');
+        return { name: primary, address: matchAddr };
+      })(),
+      (async () => {
+        const maptilerUrl = `https://api.maptiler.com/geocoding/${encodeURIComponent(String(lon))},${encodeURIComponent(
+          String(lat)
+        )}.json?key=${encodeURIComponent(MAPTILER_API_KEY)}&limit=1&language=id,en`;
+        const mtResp = await fetch(maptilerUrl, { signal: AbortSignal.timeout(2500) });
+        if (!mtResp.ok) throw new Error('MapTiler reverse failed');
         const mtData = (await mtResp.json()) as { features?: Array<any> };
         const feat = mtData.features?.[0];
-        if (feat) {
-          const placeName = String(feat.place_name || feat.text || localPoi?.address || `${lat.toFixed(5)}, ${lon.toFixed(5)}`);
-          const primary = String(feat.text || placeName.split(',')[0] || localPoi?.name || `${lat.toFixed(5)}, ${lon.toFixed(5)}`).trim();
-          const payload = {
-            name: primary,
-            address: placeName,
-            lat,
-            lon,
-            place: { name: primary, address: placeName, lat, lon },
-          };
-          setBoundedCache(reverseGeocodeCache, revKey, {
-            expiresAt: Date.now() + 15 * 60_000,
-            payload,
-          });
-          res.json(payload);
-          return;
-        }
-      }
-
-      const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(String(lat))}&lon=${encodeURIComponent(String(lon))}`;
-      const resp = await fetch(url, {
-        headers: {
-          'User-Agent': 'GalaxyFleet/2.0 (Corporate Fleet Management System)',
-          'Accept-Language': 'id,en',
-        },
-        signal: AbortSignal.timeout(2200),
-      }).catch(() => null);
-
-      if (!resp || !resp.ok) {
-        const fallbackName = localPoi?.name || `${lat.toFixed(5)}, ${lon.toFixed(5)}`;
-        const fallbackAddr = localPoi?.address || `Coordinates ${lat.toFixed(5)}, ${lon.toFixed(5)}`;
-        res.json({
-          name: fallbackName,
-          address: fallbackAddr,
-          lat,
-          lon,
-          place: { name: fallbackName, address: fallbackAddr, lat, lon },
+        if (!feat) throw new Error('Empty MapTiler reverse');
+        const placeName = String(feat.place_name || feat.text || '').trim();
+        const primary = String(feat.text || placeName.split(',')[0] || '').trim();
+        if (!primary || !placeName) throw new Error('Empty MapTiler reverse label');
+        return { name: primary, address: placeName };
+      })(),
+      (async () => {
+        const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(String(lat))}&lon=${encodeURIComponent(
+          String(lon)
+        )}`;
+        const resp = await fetch(url, {
+          headers: {
+            'User-Agent': 'GalaxyFleet/2.0 (Corporate Fleet Management System)',
+            'Accept-Language': 'id,en',
+          },
+          signal: AbortSignal.timeout(2500),
         });
-        return;
-      }
-      const item = (await resp.json()) as any;
-      const display = String(item.display_name || localPoi?.address || `${lat.toFixed(5)}, ${lon.toFixed(5)}`);
-      const primary = String(item.name || display.split(',')[0] || localPoi?.name || `${lat.toFixed(5)}, ${lon.toFixed(5)}`).trim();
+        if (!resp.ok) throw new Error('Nominatim reverse failed');
+        const item = (await resp.json()) as any;
+        const display = String(item.display_name || '').trim();
+        const primary = String(item.name || display.split(',')[0] || '').trim();
+        if (!primary || !display) throw new Error('Empty Nominatim reverse');
+        return { name: primary, address: display };
+      })(),
+    ];
+
+    try {
+      const winner = await Promise.any(revProviders);
       const payload = {
-        name: primary,
-        address: display,
+        name: winner.name,
+        address: winner.address,
         lat,
         lon,
-        place: { name: primary, address: display, lat, lon },
+        place: { name: winner.name, address: winner.address, lat, lon },
       };
       setBoundedCache(reverseGeocodeCache, revKey, {
         expiresAt: Date.now() + 15 * 60_000,
@@ -1496,7 +1548,15 @@ export function createApp() {
       !Number.isFinite(originLat) ||
       !Number.isFinite(originLon) ||
       !Number.isFinite(destLat) ||
-      !Number.isFinite(destLon)
+      !Number.isFinite(destLon) ||
+      originLat < -90 ||
+      originLat > 90 ||
+      destLat < -90 ||
+      destLat > 90 ||
+      originLon < -180 ||
+      originLon > 180 ||
+      destLon < -180 ||
+      destLon > 180
     ) {
       res.status(400).json({ error: 'Valid originLat, originLon, destLat, and destLon are required' });
       return;
@@ -1506,6 +1566,23 @@ export function createApp() {
       departureTimeRaw && !Number.isNaN(new Date(departureTimeRaw).getTime())
         ? new Date(departureTimeRaw).getTime()
         : Date.now();
+
+    // Near-identical origin & destination (< 25m): return crisp 2-point segment immediately
+    if (Math.hypot(destLat - originLat, destLon - originLon) < 0.00025) {
+      const etaDate = new Date(baseDepartureMs + 2 * 60_000);
+      res.json({
+        distanceKm: 0.2,
+        durationMin: 2,
+        etaIso: etaDate.toISOString(),
+        etaText: etaDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        geometry: [
+          [originLat, originLon],
+          [destLat, destLon],
+        ],
+        source: 'same-point',
+      });
+      return;
+    }
 
     const routeCacheKey = `${originLat.toFixed(4)},${originLon.toFixed(4)}->${destLat.toFixed(4)},${destLon.toFixed(4)}`;
     const cachedRoute = routeCalcCache.get(routeCacheKey);
@@ -1570,7 +1647,7 @@ export function createApp() {
             'User-Agent': 'GalaxyFleetManagement/2.0 (Indonesian Fleet System)',
             Accept: 'application/json',
           },
-          signal: AbortSignal.timeout(6000),
+          signal: AbortSignal.timeout(7000),
         });
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         const data = (await resp.json()) as {
@@ -1611,7 +1688,7 @@ export function createApp() {
             'User-Agent': 'GalaxyFleetManagement/2.0 (Indonesian Fleet System)',
             Accept: 'application/json',
           },
-          signal: AbortSignal.timeout(6000),
+          signal: AbortSignal.timeout(7000),
         });
         if (!resp.ok) throw new Error(`Valhalla HTTP ${resp.status}`);
         const data = (await resp.json()) as any;

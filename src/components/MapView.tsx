@@ -441,11 +441,14 @@ export const MapView: React.FC<MapViewProps> = ({
     if (destCoords && Number.isFinite(destCoords.lat) && Number.isFinite(destCoords.lon)) {
       return [destCoords.lat, destCoords.lon];
     }
-    if (destination && destination.trim()) {
-      return [effOrigin[0] - 0.018, effOrigin[1] + 0.022];
+    if (Array.isArray(routeGeometry) && routeGeometry.length >= 2) {
+      const lastPt = routeGeometry[routeGeometry.length - 1];
+      if (Array.isArray(lastPt) && Number.isFinite(lastPt[0]) && Number.isFinite(lastPt[1])) {
+        return [lastPt[0], lastPt[1]];
+      }
     }
     return null;
-  }, [destCoords, destination, effOrigin]);
+  }, [destCoords, routeGeometry]);
 
   const metrics = useMemo(() => {
     if (routeMetrics && routeMetrics.distanceKm > 0 && routeMetrics.durationMin > 0) {
@@ -1355,21 +1358,7 @@ export const MapView: React.FC<MapViewProps> = ({
 
       const cleanRoutePoints = sanitizePoints(routeGeometry);
       const hasFullGeometry = cleanRoutePoints.length >= 2;
-      const ctrlLat = (effOrigin[0] + effDest[0]) / 2 + (effDest[1] - effOrigin[1]) * 0.1;
-      const ctrlLon = (effOrigin[1] + effDest[1]) / 2 - (effDest[0] - effOrigin[0]) * 0.1;
-      const fallbackCurve: Array<[number, number]> = [];
-      if (!hasFullGeometry) {
-        for (let i = 0; i <= 20; i++) {
-          const t = i / 20;
-          const omt = 1 - t;
-          fallbackCurve.push([
-            omt * omt * effOrigin[0] + 2 * omt * t * ctrlLat + t * t * effDest[0],
-            omt * omt * effOrigin[1] + 2 * omt * t * ctrlLon + t * t * effDest[1],
-          ]);
-        }
-      }
-      const rawPoints: Array<[number, number]> = hasFullGeometry ? cleanRoutePoints : fallbackCurve;
-      const latlngs: L.LatLngExpression[] = rawPoints as L.LatLngExpression[];
+      const latlngs: L.LatLngExpression[] = hasFullGeometry ? (cleanRoutePoints as L.LatLngExpression[]) : [];
 
       const hasRealDriverCoords = Boolean(
         driverActive && driverCoords && Number.isFinite(driverCoords.lat) && Number.isFinite(driverCoords.lon)
@@ -1379,9 +1368,10 @@ export const MapView: React.FC<MapViewProps> = ({
         : null;
       const focusingPassengerPickup = Boolean(!driverMapMode && liveCarPoint && !passengerTripInProgress && approachRoadPoints.length >= 2);
 
-      // While driver is still heading to pickup, subtly dim the upcoming Pickup->Destination leg
-      // so the active street-level Driver->Pickup route stands out clearly on top.
-      drawRoadPolyline(latlngs, 5.5, focusingPassengerPickup ? 0.42 : 1);
+      // Draw real street-level road path only (never a fake curved arc across buildings/water)
+      if (hasFullGeometry) {
+        drawRoadPolyline(latlngs, 5.5, focusingPassengerPickup ? 0.42 : 1);
+      }
 
       if (liveCarPoint) {
         // Draw street-level road path from assigned driver's live location to passenger pickup (no straight-line jumps!)
@@ -1437,7 +1427,8 @@ export const MapView: React.FC<MapViewProps> = ({
         }
       };
 
-      const routeFitKey = `${driverRoutePhase}|${focusingPassengerPickup ? 'pickup' : 'trip'}|${effOrigin[0].toFixed(3)},${effOrigin[1].toFixed(3)}|${effDest[0].toFixed(3)},${effDest[1].toFixed(3)}|g:${hasFullGeometry ? 1 : 0}|a:${approachRoadPoints.length >= 2 ? 1 : 0}`;
+      const geomTier = cleanRoutePoints.length > 25 ? 2 : hasFullGeometry ? 1 : 0;
+      const routeFitKey = `${driverRoutePhase}|${focusingPassengerPickup ? 'pickup' : 'trip'}|${effOrigin[0].toFixed(3)},${effOrigin[1].toFixed(3)}|${effDest[0].toFixed(3)},${effDest[1].toFixed(3)}|g:${geomTier}|a:${approachRoadPoints.length >= 2 ? 1 : 0}`;
       if (routeFitKey !== lastFittedRouteKeyRef.current) {
         lastFittedRouteKeyRef.current = routeFitKey;
         fitGojekRouteCamera(true);

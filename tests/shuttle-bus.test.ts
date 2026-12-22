@@ -2318,4 +2318,77 @@ describe('Shuttle Bus Hardening (Paket A/B), Fleet Manager Batch Approval, PO, B
     expect(convertRes.body.user.driver_kind).toBe('COMPANY_CAR');
     expect(convertRes.body.user.shuttle_bus_id).toBeNull();
   });
+
+  it('preserves geocode text relevance with proximity bias, validates /api/route bounds & same-point, and avoids shuttle anchor U-turns', async () => {
+    // 1. Geocode search with nearLat/nearLon near Cikarang MUST still rank Grand Indonesia #1 (relevance > raw distance)
+    const geoRes = await request(app)
+      .get('/api/geocode/search?q=Grand%20Indonesia&nearLat=-6.2875&nearLon=107.1356')
+      .set('Authorization', `Bearer ${empToken}`);
+    expect(geoRes.status).toBe(200);
+    expect(Array.isArray(geoRes.body.results)).toBe(true);
+    expect(geoRes.body.results.length).toBeGreaterThan(0);
+    expect(String(geoRes.body.results[0].name).toLowerCase()).toContain('grand indonesia');
+
+    // 2. Reverse geocode resolves cleanly with name & address
+    const revRes = await request(app)
+      .get('/api/geocode/reverse?lat=-6.2875&lon=107.1356')
+      .set('Authorization', `Bearer ${empToken}`);
+    expect(revRes.status).toBe(200);
+    expect(revRes.body.name).toBeTruthy();
+    expect(revRes.body.address).toBeTruthy();
+
+    // 3. /api/route handles near-identical points cleanly and rejects out-of-bounds coords
+    const samePtRes = await request(app)
+      .get('/api/route?originLat=-6.2875&originLon=107.1356&destLat=-6.28751&destLon=107.13561')
+      .set('Authorization', `Bearer ${empToken}`);
+    expect(samePtRes.status).toBe(200);
+    expect(samePtRes.body.source).toBe('same-point');
+    expect(samePtRes.body.geometry.length).toBe(2);
+
+    const badRouteRes = await request(app)
+      .get('/api/route?originLat=120&originLon=107.1356&destLat=-6.2875&destLon=107.1356')
+      .set('Authorization', `Bearer ${empToken}`);
+    expect(badRouteRes.status).toBe(400);
+
+    // 4. Shuttle control waypoints MUST NOT inject a distant toll anchor that overshoots a nearby stop
+    const { buildMainRoadControlWaypoints } = await import('../src/utils/shuttleRouting.ts');
+    const hubStop = {
+      id: 1,
+      code: 'SEIN_P',
+      corridor_id: 1,
+      name: 'SEIN-P',
+      short_label: 'SEIN-P',
+      road_name: 'Jl. Jababeka Raya',
+      road_type: 'FACTORY_HUB' as const,
+      latitude: -6.2875,
+      longitude: 107.1356,
+      sequence_order: 0,
+      est_minutes_from_hub: 0,
+      is_hub: 1,
+      is_active: 1,
+    };
+    const nearbyStop = {
+      ...hubStop,
+      id: 2,
+      code: 'PLAZA_JABABEKA',
+      name: 'Plaza Jababeka',
+      short_label: 'JABABEKA',
+      road_type: 'PRIMARY_ARTERIAL' as const,
+      latitude: -6.2905,
+      longitude: 107.1475,
+      sequence_order: 5,
+      is_hub: 0,
+    };
+    // Overshooting anchor far west of SEIN-P should be excluded when going east to nearby Plaza Jababeka
+    const waypoints = buildMainRoadControlWaypoints({
+      orderedStops: [hubStop, nearbyStop],
+      anchorWaypoints: [
+        [-6.306, 107.095], // Cikarang Barat toll gate (wrong direction / overshoot)
+        [-6.265, 107.02], // Bekasi Timur
+      ],
+    });
+    expect(waypoints).toHaveLength(2);
+    expect(waypoints[0]).toEqual([hubStop.latitude, hubStop.longitude]);
+    expect(waypoints[1]).toEqual([nearbyStop.latitude, nearbyStop.longitude]);
+  });
 });

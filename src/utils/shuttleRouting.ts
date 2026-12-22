@@ -476,16 +476,26 @@ export function buildMainRoadControlWaypoints(params: {
   );
 
   // Interleave hub -> relevant toll/arterial entrance anchors -> stops (or reverse on inbound)
-  const hubPt = stopPts[0];
-  const restPts = stopPts.slice(1);
+  // Only inject an anchor if it genuinely lies between hub and the adjacent stop (no overshoot/U-turn).
+  const isAnchorOnPath = (a: [number, number], b: [number, number], wp: [number, number]): boolean => {
+    const ab = shuttleHaversineKm(a[0], a[1], b[0], b[1]);
+    if (ab < 2.0) return false;
+    const aw = shuttleHaversineKm(a[0], a[1], wp[0], wp[1]);
+    const wb = shuttleHaversineKm(wp[0], wp[1], b[0], b[1]);
+    return aw >= 0.45 && wb >= 0.45 && aw < ab * 0.92 && wb < ab * 0.92 && aw + wb <= ab * 1.24;
+  };
+
   if (isOutboundFromHub) {
-    // Only inject the earliest highway entrance anchor (e.g. Cikarang Barat Toll Gate) between Hub and first stop
-    const gateAnchor = filteredAnchors.slice(0, 2);
+    const hubPt = stopPts[0];
+    const firstStop = stopPts[1];
+    const restPts = stopPts.slice(1);
+    const gateAnchor = filteredAnchors.filter((wp) => isAnchorOnPath(hubPt, firstStop, wp)).slice(0, 2);
     return [hubPt, ...gateAnchor, ...restPts];
   }
   const tailStops = stopPts.slice(0, -1);
+  const lastNonHub = tailStops[tailStops.length - 1];
   const finalHub = stopPts[stopPts.length - 1];
-  const gateAnchor = filteredAnchors.slice(-2);
+  const gateAnchor = filteredAnchors.filter((wp) => isAnchorOnPath(lastNonHub, finalHub, wp)).slice(-2);
   return [...tailStops, ...gateAnchor, finalHub];
 }
 

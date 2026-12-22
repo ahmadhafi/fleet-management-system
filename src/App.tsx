@@ -1813,22 +1813,39 @@ export function App() {
       Number.isFinite(lat) && Number.isFinite(lon) && lat >= -11.5 && lat <= 6.5 && lon >= 94.5 && lon <= 141.5;
 
     const timer = window.setTimeout(async () => {
+      const arcCtrl = new AbortController();
+      const photonCtrl = new AbortController();
+      const arcTimeout = window.setTimeout(() => arcCtrl.abort(), 3500);
+      const photonTimeout = window.setTimeout(() => photonCtrl.abort(), 2000);
       try {
-        const serverPromise = apiRequest(`/api/geocode/search?q=${encodeURIComponent(queryText)}`)
+        const nearBias =
+          originCoords && Number.isFinite(originCoords.lat) && Number.isFinite(originCoords.lon)
+            ? originCoords
+            : myCoords && Number.isFinite(myCoords.lat) && Number.isFinite(myCoords.lon)
+            ? myCoords
+            : null;
+        const nearQs = nearBias
+          ? `&nearLat=${encodeURIComponent(nearBias.lat)}&nearLon=${encodeURIComponent(nearBias.lon)}`
+          : '';
+
+        const serverPromise = apiRequest(`/api/geocode/search?q=${encodeURIComponent(queryText)}${nearQs}`)
           .then((res) => (Array.isArray(res?.results) ? (res.results as GeoPlace[]) : []))
           .catch(() => [] as GeoPlace[]);
 
-        // Direct browser-to-ArcGIS World Geocoder (100% free, zero API key, CORS-enabled, complete all-Indonesia streets/POIs/malls/hotels/offices)
+        // Fast browser-to-ArcGIS fallback (with strict 3.5s abort timeout & score >= 72 quality filter)
+        const locParam = nearBias ? `&location=${encodeURIComponent(`${nearBias.lon},${nearBias.lat}`)}` : '';
         const browserArcgisPromise = fetch(
           `https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?SingleLine=${encodeURIComponent(
             queryText
-          )}&countryCode=IDN&maxLocations=12&outFields=PlaceName,Place_addr,Match_addr&f=pjson`,
-          { headers: { Accept: 'application/json' } }
+          )}&countryCode=IDN${locParam}&maxLocations=10&outFields=PlaceName,Place_addr,Match_addr&f=pjson`,
+          { headers: { Accept: 'application/json' }, signal: arcCtrl.signal }
         )
           .then((r) => (r.ok ? r.json() : null))
           .then((data: any) => {
             const list: GeoPlace[] = [];
             for (const cand of Array.isArray(data?.candidates) ? data.candidates : []) {
+              const score = Number(cand.score ?? 100);
+              if (Number.isFinite(score) && score < 72) continue;
               const lat = Number(cand.location?.y);
               const lon = Number(cand.location?.x);
               if (!isInsideIndonesia(lat, lon)) continue;
@@ -1841,10 +1858,10 @@ export function App() {
           })
           .catch(() => [] as GeoPlace[]);
 
-        // Direct browser-to-Photon Komoot OpenStreetMap geocoder (100% free, zero API key, CORS-enabled, all Indonesia)
+        // Fast-timeout browser-to-Photon fallback (2s max so an unreachable Photon endpoint never delays search)
         const browserPhotonPromise = fetch(
-          `https://photon.komoot.io/api/?q=${encodeURIComponent(queryText)}&bbox=94.5,-11.2,141.5,6.2&limit=10`,
-          { headers: { Accept: 'application/json' } }
+          `https://photon.komoot.io/api/?q=${encodeURIComponent(queryText)}&bbox=94.5,-11.2,141.5,6.2&limit=8`,
+          { headers: { Accept: 'application/json' }, signal: photonCtrl.signal }
         )
           .then((r) => (r.ok ? r.json() : null))
           .then((data: any) => {
@@ -1860,22 +1877,13 @@ export function App() {
               const parts = Array.from(
                 new Set([props.name, props.street, props.district || props.locality, props.city || props.county, props.state, props.country].filter(Boolean).map((s) => String(s).trim()))
               );
-              list.push({
-                name,
-                address: parts.join(', ') || name,
-                lat,
-                lon,
-              });
+              list.push({ name, address: parts.join(', ') || name, lat, lon });
             }
             return list;
           })
           .catch(() => [] as GeoPlace[]);
 
-        const [serverItems, arcItems, photonItems] = await Promise.all([
-          serverPromise,
-          browserArcgisPromise,
-          browserPhotonPromise,
-        ]);
+        const [serverItems, arcItems, photonItems] = await Promise.all([serverPromise, browserArcgisPromise, browserPhotonPromise]);
         if (cancelled) return;
 
         const merged: GeoPlace[] = [];
@@ -1886,23 +1894,27 @@ export function App() {
           );
           if (!dup) merged.push(p);
         };
+        const canonicalHit = resolveCanonicalCorporatePoiCoords(queryText);
+        if (canonicalHit) {
+          const matchedCorp = QUICK_CORPORATE_POIS.find((cp) => cp.tag === canonicalHit.tag);
+          addUnique({
+            name: matchedCorp?.name || (canonicalHit.tag === 'SEIN-P' ? SAMSUNG_JABABEKA_FACILITY.name : canonicalHit.tag),
+            address: matchedCorp?.address || (canonicalHit.tag === 'SEIN-P' ? SAMSUNG_JABABEKA_FACILITY.address : queryText),
+            lat: canonicalHit.lat,
+            lon: canonicalHit.lon,
+          });
+        }
         for (const p of serverItems) addUnique(p);
         for (const p of arcItems) addUnique(p);
         for (const p of photonItems) addUnique(p);
 
         const finalList = merged.slice(0, 30);
         setGeoResults(finalList);
-        // Automatically resolve coordinates for typed addresses only when not explicitly selected yet
-        if (finalList.length > 0 && Number.isFinite(finalList[0].lat) && Number.isFinite(finalList[0].lon)) {
-          if (activeRouteField === 'pickup') {
-            setOriginCoords((prev) => prev || { lat: finalList[0].lat, lon: finalList[0].lon });
-          } else if (activeRouteField === 'destination') {
-            setDestCoords((prev) => prev || { lat: finalList[0].lat, lon: finalList[0].lon });
-          }
-        }
       } catch {
         if (!cancelled) setGeoResults([]);
       } finally {
+        window.clearTimeout(arcTimeout);
+        window.clearTimeout(photonTimeout);
         if (!cancelled) setGeoLoading(false);
       }
     }, 180);
@@ -1910,7 +1922,7 @@ export function App() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [bookingStep, routeTab, activeRouteField, bookOrigin, bookDest]);
+  }, [bookingStep, routeTab, activeRouteField, bookOrigin, bookDest, originCoords?.lat, originCoords?.lon, myCoords?.lat, myCoords?.lon]);
 
   // Live Geocode Search for Cancel & Transfer modal ONLY when "Different Location" is selected
   useEffect(() => {
@@ -1986,7 +1998,7 @@ export function App() {
     }
   };
 
-  // Calculate real road route path, distance (km), ride time (min), and arrival ETA whenever pickup & destination are set
+  // Calculate real street-level road route path, distance (km), ride time (min), and arrival ETA whenever pickup & destination are set
   useEffect(() => {
     if (!user || !bookDest.trim()) {
       setCalculatedRoute(null);
@@ -1994,185 +2006,155 @@ export function App() {
     }
 
     let cancelled = false;
+    const origLatVal = originCoords && Number.isFinite(originCoords.lat) ? originCoords.lat : null;
+    const origLonVal = originCoords && Number.isFinite(originCoords.lon) ? originCoords.lon : null;
+    const destLatVal = destCoords && Number.isFinite(destCoords.lat) ? destCoords.lat : null;
+    const destLonVal = destCoords && Number.isFinite(destCoords.lon) ? destCoords.lon : null;
+    const myLatVal = myCoords && Number.isFinite(myCoords.lat) ? myCoords.lat : null;
+    const myLonVal = myCoords && Number.isFinite(myCoords.lon) ? myCoords.lon : null;
 
-    // Instant optimistic route & ETA whenever explicit destination coordinates are chosen (zero network wait for Gojek map zoom)
-    if (destCoords && Number.isFinite(destCoords.lat) && Number.isFinite(destCoords.lon)) {
-      const fastOrigLat = originCoords?.lat ?? myCoords?.lat ?? -6.22728;
-      const fastOrigLon = originCoords?.lon ?? myCoords?.lon ?? 106.80816;
+    // Instant optimistic distance/ETA metrics ONLY (never inject a fake curved Bezier polyline across buildings!)
+    if (destLatVal !== null && destLonVal !== null) {
+      const fastOrigLat = origLatVal ?? myLatVal ?? -6.22728;
+      const fastOrigLon = origLonVal ?? myLonVal ?? 106.80816;
       const fastEst = estimateRouteMetrics(
         bookOrigin || 'Samsung Office Jakarta (Lobby)',
         bookDest,
         { lat: fastOrigLat, lon: fastOrigLon },
-        destCoords
+        { lat: destLatVal, lon: destLonVal }
       );
       const fastDepMs =
         scheduleMode === 'SCHEDULE' && bookStart ? new Date(bookStart).getTime() || Date.now() : Date.now();
       const fastEtaDate = new Date(fastDepMs + fastEst.durationMin * 60_000);
-      const ctrlLat = (fastOrigLat + destCoords.lat) / 2 + (destCoords.lon - fastOrigLon) * 0.1;
-      const ctrlLon = (fastOrigLon + destCoords.lon) / 2 - (destCoords.lat - fastOrigLat) * 0.1;
-      const fastCurve: Array<[number, number]> = [];
-      for (let i = 0; i <= 20; i++) {
-        const t = i / 20;
-        const omt = 1 - t;
-        fastCurve.push([
-          omt * omt * fastOrigLat + 2 * omt * t * ctrlLat + t * t * destCoords.lat,
-          omt * omt * fastOrigLon + 2 * omt * t * ctrlLon + t * t * destCoords.lon,
-        ]);
-      }
-      setCalculatedRoute({
-        distanceKm: fastEst.distanceKm,
-        durationMin: fastEst.durationMin,
+      setCalculatedRoute((prev) => ({
+        distanceKm: prev?.distanceKm && prev.geometry && prev.geometry.length > 25 ? prev.distanceKm : fastEst.distanceKm,
+        durationMin: prev?.durationMin && prev.geometry && prev.geometry.length > 25 ? prev.durationMin : fastEst.durationMin,
         etaIso: fastEtaDate.toISOString(),
         etaText: fastEtaDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        geometry: fastCurve,
-      });
+        geometry: prev?.geometry,
+      }));
     }
 
     const timer = window.setTimeout(async () => {
       setCalculatingRoute(true);
       try {
-        let resolvedOrig = originCoords;
-        let resolvedDest = destCoords;
+        let resolvedOrig = origLatVal !== null && origLonVal !== null ? { lat: origLatVal, lon: origLonVal } : null;
+        let resolvedDest = destLatVal !== null && destLonVal !== null ? { lat: destLatVal, lon: destLonVal } : null;
 
         if (!bookOrigin.trim()) {
           // Leave pickup blank — do not auto-fill a default office address; only compute route preview using current GPS if available
-          resolvedOrig = myCoords ? { lat: myCoords.lat, lon: myCoords.lon } : null;
+          resolvedOrig = myLatVal !== null && myLonVal !== null ? { lat: myLatVal, lon: myLonVal } : null;
         }
 
-        const quickResolveCoords = async (queryStr: string): Promise<{ lat: number; lon: number } | null> => {
-          const gServer = await apiRequest(`/api/geocode/search?q=${encodeURIComponent(queryStr)}`).catch(() => null);
-          if (gServer?.results?.[0]) {
+        const quickResolveCoords = async (
+          queryStr: string,
+          bias?: { lat: number; lon: number } | null
+        ): Promise<{ lat: number; lon: number } | null> => {
+          const cleaned = queryStr
+            .replace(/\s*\(Spot [ABC]\)$/i, '')
+            .replace(/\s*•\s*Spot [ABC]$/i, '')
+            .replace(/\s*\(Main Lobby Gate\)$/i, '')
+            .trim();
+          if (cleaned.length < 2) return null;
+          const canonical = resolveCanonicalCorporatePoiCoords(cleaned);
+          if (canonical) return { lat: canonical.lat, lon: canonical.lon };
+
+          const nearQs =
+            bias && Number.isFinite(bias.lat) && Number.isFinite(bias.lon)
+              ? `&nearLat=${encodeURIComponent(bias.lat)}&nearLon=${encodeURIComponent(bias.lon)}`
+              : '';
+          const gServer = await apiRequest(`/api/geocode/search?q=${encodeURIComponent(cleaned)}${nearQs}`).catch(() => null);
+          if (gServer?.results?.[0] && Number.isFinite(Number(gServer.results[0].lat)) && Number.isFinite(Number(gServer.results[0].lon))) {
             return { lat: Number(gServer.results[0].lat), lon: Number(gServer.results[0].lon) };
           }
-          // Fallback directly to free ArcGIS World Geocoder if server search had no hit
-          const gArc = await fetch(
-            `https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?SingleLine=${encodeURIComponent(
-              queryStr
-            )}&countryCode=IDN&maxLocations=1&f=pjson`
-          )
-            .then((r) => (r.ok ? r.json() : null))
-            .catch(() => null);
-          const cand = gArc?.candidates?.[0];
-          if (cand && Number.isFinite(Number(cand.location?.y)) && Number.isFinite(Number(cand.location?.x))) {
-            return { lat: Number(cand.location.y), lon: Number(cand.location.x) };
+          // Fallback directly to free ArcGIS World Geocoder (score >= 72) if server search had no hit
+          const locParam =
+            bias && Number.isFinite(bias.lat) && Number.isFinite(bias.lon)
+              ? `&location=${encodeURIComponent(`${bias.lon},${bias.lat}`)}`
+              : '';
+          const ctrl = new AbortController();
+          const tOut = window.setTimeout(() => ctrl.abort(), 3500);
+          try {
+            const gArc = await fetch(
+              `https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?SingleLine=${encodeURIComponent(
+                cleaned
+              )}&countryCode=IDN${locParam}&maxLocations=3&f=pjson`,
+              { signal: ctrl.signal }
+            )
+              .then((r) => (r.ok ? r.json() : null))
+              .catch(() => null);
+            const cand = (Array.isArray(gArc?.candidates) ? gArc.candidates : []).find((c: any) => Number(c?.score ?? 100) >= 72);
+            if (cand && Number.isFinite(Number(cand.location?.y)) && Number.isFinite(Number(cand.location?.x))) {
+              return { lat: Number(cand.location.y), lon: Number(cand.location.x) };
+            }
+          } finally {
+            window.clearTimeout(tOut);
           }
           return null;
         };
 
+        const gpsBias = myLatVal !== null && myLonVal !== null ? { lat: myLatVal, lon: myLonVal } : null;
+
         if (!resolvedOrig && bookOrigin.trim().length >= 2) {
-          const cleanOrigQuery = bookOrigin.replace(/\s*\(Spot [ABC]\)$/i, '').replace(/\s*\(Main Lobby Gate\)$/i, '').trim();
-          const hit = await quickResolveCoords(cleanOrigQuery);
+          const hit = await quickResolveCoords(bookOrigin, gpsBias);
           if (hit) {
             resolvedOrig = hit;
-            if (!cancelled) setOriginCoords(resolvedOrig);
+            if (!cancelled) setOriginCoords(hit);
           }
         }
         if (!resolvedDest && bookDest.trim().length >= 2) {
-          const cleanDestQuery = bookDest.replace(/\s*\(Main Lobby Gate\)$/i, '').trim();
-          const hit = await quickResolveCoords(cleanDestQuery);
+          const hit = await quickResolveCoords(bookDest, resolvedOrig || gpsBias);
           if (hit) {
             resolvedDest = hit;
-            if (!cancelled) setDestCoords(resolvedDest);
+            if (!cancelled) setDestCoords(hit);
           }
         }
 
-        const origLat = resolvedOrig?.lat ?? (myCoords?.lat ?? -6.22728);
-        const origLon = resolvedOrig?.lon ?? (myCoords?.lon ?? 106.80816);
-        const dstLat = resolvedDest?.lat ?? origLat - 0.018;
-        const dstLon = resolvedDest?.lon ?? origLon + 0.022;
+        // Do NOT invent a fake destination coordinate if destination hasn't resolved to real coordinates yet
+        if (!resolvedDest) {
+          if (!cancelled) setCalculatedRoute(null);
+          return;
+        }
+
+        const origLat = resolvedOrig?.lat ?? (myLatVal ?? -6.22728);
+        const origLon = resolvedOrig?.lon ?? (myLonVal ?? 106.80816);
+        const dstLat = resolvedDest.lat;
+        const dstLon = resolvedDest.lon;
         const depTime = scheduleMode === 'SCHEDULE' && bookStart ? new Date(bookStart).toISOString() : new Date().toISOString();
         const baseDepMs = new Date(depTime).getTime() || Date.now();
 
-        const fetchDirectOsrm = async (dUrl: string) => {
-          const ctrl = new AbortController();
-          const timer = window.setTimeout(() => ctrl.abort(), 7000);
-          try {
-            // Simple GET without custom headers avoids CORS preflight latency in browser & Android WebView
-            const dr = await fetch(dUrl, { signal: ctrl.signal });
-            if (!dr.ok) throw new Error(`HTTP ${dr.status}`);
-            const dd = await dr.json();
-            const rt = dd?.routes?.[0];
-            if (!rt || typeof rt.distance !== 'number' || typeof rt.duration !== 'number') {
-              throw new Error('No OSRM route');
-            }
-            const geom = Array.isArray(rt.geometry?.coordinates)
-              ? rt.geometry.coordinates
-                  .filter((pt: any) => Array.isArray(pt) && pt.length >= 2)
-                  .map((pt: any) => [Number(pt[1]), Number(pt[0])] as [number, number])
-              : [];
-            if (geom.length < 2) throw new Error('Empty OSRM geometry');
-            const dKm = Math.max(0.2, Number((rt.distance / 1000).toFixed(1)));
-            const dMin = Math.max(2, Math.round((rt.duration * 1.2) / 60));
-            const etaDate = new Date(baseDepMs + dMin * 60_000);
-            return {
-              distanceKm: dKm,
-              durationMin: dMin,
-              etaIso: etaDate.toISOString(),
-              etaText: etaDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-              geometry: geom,
-              source: 'browser-osrm',
-            };
-          } finally {
-            window.clearTimeout(timer);
-          }
-        };
+        // Races /api/route (OSRM + OSM-DE + Valhalla) against direct router.project-osrm.org & routing.openstreetmap.de
+        const routeRes = await fetchBestRoadRoute(
+          { lat: origLat, lon: origLon },
+          { lat: dstLat, lon: dstLon },
+          apiRequest,
+          depTime
+        );
 
-        const fetchServerRoute = async () => {
-          const r = await apiRequest(
-            `/api/route?originLat=${encodeURIComponent(origLat)}&originLon=${encodeURIComponent(origLon)}&destLat=${encodeURIComponent(dstLat)}&destLon=${encodeURIComponent(dstLon)}&departureTime=${encodeURIComponent(depTime)}`
-          );
-          if (!r || r.source === 'fallback' || !Array.isArray(r.geometry) || r.geometry.length < 2) {
-            throw new Error('Server route fell back');
-          }
-          return r;
-        };
-
-        let routeRes: any = null;
-        try {
-          routeRes = await Promise.any([
-            fetchServerRoute(),
-            fetchDirectOsrm(`https://router.project-osrm.org/route/v1/driving/${origLon},${origLat};${dstLon},${dstLat}?overview=full&geometries=geojson`),
-            fetchDirectOsrm(`https://routing.openstreetmap.de/routed-car/route/v1/driving/${origLon},${origLat};${dstLon},${dstLat}?overview=full&geometries=geojson`),
-          ]);
-        } catch {
-          routeRes = null;
-        }
-
-        if (!cancelled && routeRes && routeRes.distanceKm > 0) {
+        if (!cancelled && routeRes && routeRes.distanceKm > 0 && Array.isArray(routeRes.geometry) && routeRes.geometry.length >= 2) {
           const etaDate = routeRes.etaIso ? new Date(routeRes.etaIso) : new Date(baseDepMs + Number(routeRes.durationMin || 10) * 60_000);
           setCalculatedRoute({
             distanceKm: Number(routeRes.distanceKm || 0),
             durationMin: Number(routeRes.durationMin || 0),
             etaIso: routeRes.etaIso,
             etaText: etaDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-            geometry: Array.isArray(routeRes.geometry) ? routeRes.geometry : undefined,
+            geometry: routeRes.geometry,
           });
         } else if (!cancelled) {
           const est = estimateRouteMetrics(bookOrigin || 'Samsung Office Jakarta (Lobby)', bookDest, { lat: origLat, lon: origLon }, { lat: dstLat, lon: dstLon });
           const etaDate = new Date(baseDepMs + est.durationMin * 60_000);
-          const ctrlLat = (origLat + dstLat) / 2 + (dstLon - origLon) * 0.1;
-          const ctrlLon = (origLon + dstLon) / 2 - (dstLat - origLat) * 0.1;
-          const curve: Array<[number, number]> = [];
-          for (let i = 0; i <= 20; i++) {
-            const t = i / 20;
-            const omt = 1 - t;
-            curve.push([
-              omt * omt * origLat + 2 * omt * t * ctrlLat + t * t * dstLat,
-              omt * omt * origLon + 2 * omt * t * ctrlLon + t * t * dstLon,
-            ]);
-          }
           setCalculatedRoute({
             distanceKm: est.distanceKm,
             durationMin: est.durationMin,
             etaIso: etaDate.toISOString(),
             etaText: etaDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-            geometry: curve,
+            geometry: undefined,
           });
         }
       } catch {
-        if (!cancelled) {
-          const fallbackOrig = originCoords || (myCoords ? { lat: myCoords.lat, lon: myCoords.lon } : { lat: -6.22728, lon: 106.80816 });
-          const fallbackDest = destCoords || { lat: fallbackOrig.lat - 0.018, lon: fallbackOrig.lon + 0.022 };
+        if (!cancelled && destLatVal !== null && destLonVal !== null) {
+          const fallbackOrig = origLatVal !== null && origLonVal !== null ? { lat: origLatVal, lon: origLonVal } : myLatVal !== null && myLonVal !== null ? { lat: myLatVal, lon: myLonVal } : { lat: -6.22728, lon: 106.80816 };
+          const fallbackDest = { lat: destLatVal, lon: destLonVal };
           const est = estimateRouteMetrics(bookOrigin || 'Samsung Office Jakarta (Lobby)', bookDest, fallbackOrig, fallbackDest);
           const etaDate = new Date(Date.now() + est.durationMin * 60_000);
           setCalculatedRoute({
@@ -2180,23 +2162,31 @@ export function App() {
             durationMin: est.durationMin,
             etaIso: etaDate.toISOString(),
             etaText: etaDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-            geometry: [
-              [fallbackOrig.lat, fallbackOrig.lon],
-              [(fallbackOrig.lat + fallbackDest.lat) / 2, (fallbackOrig.lon + fallbackDest.lon) / 2],
-              [fallbackDest.lat, fallbackDest.lon],
-            ],
+            geometry: undefined,
           });
         }
       } finally {
         if (!cancelled) setCalculatingRoute(false);
       }
-    }, 120);
+    }, 140);
 
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [user, bookOrigin, bookDest, originCoords, destCoords, myCoords, scheduleMode, bookStart]);
+  }, [
+    user?.id,
+    bookOrigin,
+    bookDest,
+    originCoords?.lat,
+    originCoords?.lon,
+    destCoords?.lat,
+    destCoords?.lon,
+    myCoords?.lat,
+    myCoords?.lon,
+    scheduleMode,
+    bookStart,
+  ]);
 
   const computeEtaReturnMs = useCallback((startMs: number, durationMin: number): number => {
     const safeMin = Math.max(15, Math.ceil(Math.max(1, durationMin) / 5) * 5);
@@ -2671,26 +2661,26 @@ export function App() {
         bias && Number.isFinite(bias.lat) && Number.isFinite(bias.lon)
           ? `&location=${encodeURIComponent(`${bias.lon},${bias.lat}`)}`
           : '';
-      const gArc = await fetch(
-        `https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?SingleLine=${encodeURIComponent(
-          cleaned
-        )}&countryCode=IDN${locParam}&maxLocations=5&f=pjson`
-      )
-        .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null);
-      const cands = Array.isArray(gArc?.candidates) ? gArc.candidates : [];
-      if (cands.length > 0) {
-        const best =
-          bias && Number.isFinite(bias.lat) && Number.isFinite(bias.lon)
-            ? [...cands].sort((a: any, b: any) => {
-                const da = Math.hypot(Number(a.location?.y) - bias.lat, Number(a.location?.x) - bias.lon);
-                const db = Math.hypot(Number(b.location?.y) - bias.lat, Number(b.location?.x) - bias.lon);
-                return da - db;
-              })[0]
-            : cands[0];
-        if (best && Number.isFinite(Number(best.location?.y)) && Number.isFinite(Number(best.location?.x))) {
-          return { lat: Number(best.location.y), lon: Number(best.location.x) };
+      const ctrl = new AbortController();
+      const tOut = window.setTimeout(() => ctrl.abort(), 3500);
+      try {
+        const gArc = await fetch(
+          `https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?SingleLine=${encodeURIComponent(
+            cleaned
+          )}&countryCode=IDN${locParam}&maxLocations=5&f=pjson`,
+          { signal: ctrl.signal }
+        )
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null);
+        const cands = (Array.isArray(gArc?.candidates) ? gArc.candidates : []).filter((c: any) => Number(c?.score ?? 100) >= 72);
+        if (cands.length > 0) {
+          const best = cands[0];
+          if (best && Number.isFinite(Number(best.location?.y)) && Number.isFinite(Number(best.location?.x))) {
+            return { lat: Number(best.location.y), lon: Number(best.location.x) };
+          }
         }
+      } finally {
+        window.clearTimeout(tOut);
       }
       return null;
     };
@@ -2757,17 +2747,13 @@ export function App() {
       } else {
         const est = estimateRouteMetrics('Driver', activeLeg.targetLabel || 'Target', activeLeg.from, activeLeg.to);
         const etaDate = new Date(Date.now() + est.durationMin * 60_000);
-        setDriverRoute({
+        setDriverRoute((prev) => ({
           distanceKm: est.distanceKm,
           durationMin: est.durationMin,
           etaIso: etaDate.toISOString(),
           etaText: etaDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          geometry: [
-            [activeLeg.from.lat, activeLeg.from.lon],
-            [(activeLeg.from.lat + activeLeg.to.lat) / 2, (activeLeg.from.lon + activeLeg.to.lon) / 2],
-            [activeLeg.to.lat, activeLeg.to.lon],
-          ],
-        });
+          geometry: prev?.geometry,
+        }));
       }
     };
 
@@ -5532,13 +5518,40 @@ export function App() {
     if ((bookingStep !== 'WAITING' && bookingStep !== 'IN_TRIP') || !focusedTrip) return;
     if (focusedTrip.origin && focusedTrip.origin !== bookOrigin) {
       setBookOrigin(focusedTrip.origin);
-      setOriginCoords(null);
+      const canonOrig = resolveCanonicalCorporatePoiCoords(focusedTrip.origin);
+      const savedOrigLat = Number(focusedTrip.origin_lat);
+      const savedOrigLon = Number(focusedTrip.origin_lon);
+      if (canonOrig) {
+        setOriginCoords({ lat: canonOrig.lat, lon: canonOrig.lon });
+      } else if (focusedTrip.origin_lat != null && focusedTrip.origin_lon != null && Number.isFinite(savedOrigLat) && Number.isFinite(savedOrigLon)) {
+        setOriginCoords({ lat: savedOrigLat, lon: savedOrigLon });
+      } else {
+        setOriginCoords(null);
+      }
     }
     if (focusedTrip.destination && focusedTrip.destination !== bookDest) {
       setBookDest(focusedTrip.destination);
-      setDestCoords(null);
+      const canonDest = resolveCanonicalCorporatePoiCoords(focusedTrip.destination);
+      const savedDestLat = Number(focusedTrip.dest_lat);
+      const savedDestLon = Number(focusedTrip.dest_lon);
+      if (canonDest) {
+        setDestCoords({ lat: canonDest.lat, lon: canonDest.lon });
+      } else if (focusedTrip.dest_lat != null && focusedTrip.dest_lon != null && Number.isFinite(savedDestLat) && Number.isFinite(savedDestLon)) {
+        setDestCoords({ lat: savedDestLat, lon: savedDestLon });
+      } else {
+        setDestCoords(null);
+      }
     }
-  }, [bookingStep, focusedTrip?.id, focusedTrip?.origin, focusedTrip?.destination]);
+  }, [
+    bookingStep,
+    focusedTrip?.id,
+    focusedTrip?.origin,
+    focusedTrip?.destination,
+    focusedTrip?.origin_lat,
+    focusedTrip?.origin_lon,
+    focusedTrip?.dest_lat,
+    focusedTrip?.dest_lon,
+  ]);
 
   // Real user recent destinations from their actual trip history (no dummy places)
   const recentDestinationChips = useMemo(() => {
@@ -5550,11 +5563,27 @@ export function App() {
     for (const t of trips) {
       const dest = String(t.destination || '').trim();
       if (dest && !map.has(dest)) {
-        map.set(dest, { name: dest, address: `Trip #${t.id} • ${t.purpose || 'Previous ride'}`, lat: -6.2088, lon: 106.8456 });
+        const canonDest = resolveCanonicalCorporatePoiCoords(dest);
+        const dLat = canonDest ? canonDest.lat : t.dest_lat != null ? Number(t.dest_lat) : NaN;
+        const dLon = canonDest ? canonDest.lon : t.dest_lon != null ? Number(t.dest_lon) : NaN;
+        map.set(dest, {
+          name: dest,
+          address: `Trip #${t.id} • ${t.purpose || 'Previous ride'}`,
+          lat: Number.isFinite(dLat) ? dLat : NaN,
+          lon: Number.isFinite(dLon) ? dLon : NaN,
+        });
       }
       const orig = String(t.origin || '').trim();
       if (orig && !map.has(orig)) {
-        map.set(orig, { name: orig, address: `Pickup • Trip #${t.id}`, lat: -6.2088, lon: 106.8456 });
+        const canonOrig = resolveCanonicalCorporatePoiCoords(orig);
+        const oLat = canonOrig ? canonOrig.lat : t.origin_lat != null ? Number(t.origin_lat) : NaN;
+        const oLon = canonOrig ? canonOrig.lon : t.origin_lon != null ? Number(t.origin_lon) : NaN;
+        map.set(orig, {
+          name: orig,
+          address: `Pickup • Trip #${t.id}`,
+          lat: Number.isFinite(oLat) ? oLat : NaN,
+          lon: Number.isFinite(oLon) ? oLon : NaN,
+        });
       }
     }
     return Array.from(map.values());
@@ -24093,7 +24122,7 @@ export function App() {
             destination={bookDest}
             onPickupChange={(val) => {
               setBookOrigin(val);
-              if (!val.trim()) setOriginCoords(null);
+              setOriginCoords(null);
             }}
             onDestinationChange={(val) => {
               setBookDest(val);
@@ -24380,9 +24409,12 @@ export function App() {
             <div>
               {listToDisplay.map((p, idx) => {
                 const isSaved = savedPlaces.some((sp) => sp.name === p.name && sp.address === p.address);
-                const approxKm = originCoords
-                  ? Math.max(0.4, Math.hypot((p.lat - originCoords.lat) * 111, (p.lon - originCoords.lon) * 111)).toFixed(1)
-                  : (1.8 + idx * 1.4).toFixed(1);
+                const hasValidCoords = Number.isFinite(p.lat) && Number.isFinite(p.lon);
+                const refCoord = originCoords || myCoords;
+                const approxKm =
+                  hasValidCoords && refCoord && Number.isFinite(refCoord.lat) && Number.isFinite(refCoord.lon)
+                    ? `${Math.max(0.2, haversineMeters(refCoord, { lat: p.lat, lon: p.lon }) / 1000).toFixed(1)}km`
+                    : '';
 
                 return (
                   <React.Fragment key={`${p.name}-${idx}`}>
@@ -24391,9 +24423,11 @@ export function App() {
                       icon={
                         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '1px' }}>
                           {routeTab === 'SAVED' ? <Bookmark size={16} /> : <MapPin size={16} />}
-                          <span style={{ fontSize: '9.5px', fontWeight: 700, color: 'var(--color-text-muted)' }}>
-                            {approxKm}km
-                          </span>
+                          {approxKm && (
+                            <span style={{ fontSize: '9.5px', fontWeight: 700, color: 'var(--color-text-muted)' }}>
+                              {approxKm}
+                            </span>
+                          )}
                         </div>
                       }
                       title={showingLiveSearch ? highlightQueryMatch(p.name, activeText) : p.name}
@@ -24420,11 +24454,11 @@ export function App() {
                       onClick={() => {
                         if (activeRouteField === 'pickup') {
                           setBookOrigin(p.name);
-                          setOriginCoords({ lat: p.lat, lon: p.lon });
+                          setOriginCoords(hasValidCoords ? { lat: p.lat, lon: p.lon } : null);
                           setActiveRouteField('destination');
                         } else {
                           setBookDest(p.name);
-                          setDestCoords({ lat: p.lat, lon: p.lon });
+                          setDestCoords(hasValidCoords ? { lat: p.lat, lon: p.lon } : null);
                           setSheetSnap('peek');
                         }
                       }}

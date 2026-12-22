@@ -115,13 +115,15 @@ async function calculateMainRoadBusRoute(
     };
   }
 
-  // Only perform external HTTP routing outside fast synchronous fallback; timeouts are short (3.5s)
+  // Perform external road routing with resilient timeouts (5.5s) across Valhalla bus + OSRM + OSM-DE
   const valhallaPromise = (async () => {
     const payload = JSON.stringify({
-      locations: waypoints.map(([lat, lon], idx) => ({
+      locations: waypoints.map(([lat, lon]) => ({
         lat,
         lon,
-        type: idx === 0 || idx === waypoints.length - 1 ? 'break' : 'through',
+        type: 'break',
+        radius: 150,
+        search_cutoff: 5000,
       })),
       costing: 'bus',
       costing_options: {
@@ -143,7 +145,7 @@ async function calculateMainRoadBusRoute(
         'User-Agent': 'GalaxyFleetManagement/2.0 (SEIN-P Shuttle Bus Router)',
         Accept: 'application/json',
       },
-      signal: AbortSignal.timeout(3500),
+      signal: AbortSignal.timeout(5500),
     });
     if (!resp.ok) throw new Error(`Valhalla HTTP ${resp.status}`);
     const data = (await resp.json()) as any;
@@ -178,7 +180,7 @@ async function calculateMainRoadBusRoute(
           'User-Agent': 'GalaxyFleetManagement/2.0 (SEIN-P Shuttle Bus Router)',
           Accept: 'application/json',
         },
-        signal: AbortSignal.timeout(3500),
+        signal: AbortSignal.timeout(5500),
       });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = (await resp.json()) as any;
@@ -1428,31 +1430,64 @@ export function registerShuttleRoutes(app: Express): void {
           }
         }
 
-        // 3. Live Geocoder Fallback (ArcGIS World Geocoder biased near SEIN-P Jababeka)
+        // 3. Live Geocoder Fallback (Parallel ArcGIS World Geocoder score>=72 + OSM Nominatim biased near SEIN-P Jababeka)
         if (!resolvedLocation) {
           try {
-            const url = `https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?SingleLine=${encodeURIComponent(
-              query
-            )}&countryCode=IDN&location=107.1356,-6.2875&maxLocations=3&outFields=PlaceName,Place_addr,Match_addr&f=pjson`;
-            const resp = await fetch(url, {
-              headers: { Accept: 'application/json' },
-              signal: AbortSignal.timeout(2500),
-            });
-            if (resp.ok) {
+            const arcPromise = (async (): Promise<ResolvedDestinationPlace> => {
+              const url = `https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?SingleLine=${encodeURIComponent(
+                query
+              )}&countryCode=IDN&location=107.1356,-6.2875&maxLocations=5&outFields=PlaceName,Place_addr,Match_addr&f=pjson`;
+              const resp = await fetch(url, {
+                headers: { Accept: 'application/json' },
+                signal: AbortSignal.timeout(3000),
+              });
+              if (!resp.ok) throw new Error('ArcGIS failed');
               const data = (await resp.json()) as { candidates?: Array<any> };
-              const cand = Array.isArray(data.candidates) ? data.candidates[0] : null;
+              const cand = (Array.isArray(data.candidates) ? data.candidates : []).find((c) => Number(c?.score ?? 100) >= 72);
               const lat = Number(cand?.location?.y);
               const lon = Number(cand?.location?.x);
-              if (Number.isFinite(lat) && Number.isFinite(lon) && lat >= -11.5 && lat <= 6.5 && lon >= 94.5 && lon <= 141.5) {
-                resolvedLocation = {
-                  name: String(cand.attributes?.PlaceName || cand.address?.split(',')[0] || query).trim(),
-                  address: String(cand.attributes?.Place_addr || cand.attributes?.Match_addr || cand.address || query).trim(),
-                  lat,
-                  lon,
-                  source: 'GEOCODER',
-                };
+              if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -11.5 || lat > 6.5 || lon < 94.5 || lon > 141.5) {
+                throw new Error('No valid ArcGIS candidate');
               }
-            }
+              return {
+                name: String(cand.attributes?.PlaceName || cand.address?.split(',')[0] || query).trim(),
+                address: String(cand.attributes?.Place_addr || cand.attributes?.Match_addr || cand.address || query).trim(),
+                lat,
+                lon,
+                source: 'GEOCODER',
+              };
+            })();
+
+            const nomPromise = (async (): Promise<ResolvedDestinationPlace> => {
+              const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&countrycodes=id&limit=3&q=${encodeURIComponent(
+                query
+              )}`;
+              const resp = await fetch(url, {
+                headers: {
+                  'User-Agent': 'GalaxyFleet/2.0 (Corporate Fleet Management System)',
+                  'Accept-Language': 'id,en',
+                },
+                signal: AbortSignal.timeout(3000),
+              });
+              if (!resp.ok) throw new Error('Nominatim failed');
+              const data = (await resp.json()) as Array<any>;
+              const item = Array.isArray(data) ? data[0] : null;
+              const lat = Number(item?.lat);
+              const lon = Number(item?.lon);
+              if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -11.5 || lat > 6.5 || lon < 94.5 || lon > 141.5) {
+                throw new Error('No valid Nominatim candidate');
+              }
+              const display = String(item.display_name || query).trim();
+              return {
+                name: String(item.name || display.split(',')[0] || query).trim(),
+                address: display,
+                lat,
+                lon,
+                source: 'GEOCODER',
+              };
+            })();
+
+            resolvedLocation = await Promise.any([arcPromise, nomPromise]);
           } catch {
             // offline / timeout gracefully ignored
           }
