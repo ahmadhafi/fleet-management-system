@@ -3540,6 +3540,187 @@ describe('Shuttle Bus Hardening (Paket A/B), Fleet Manager Batch Approval, PO, B
     expect(gzipRes.status).toBe(200);
     expect(gzipRes.headers['content-encoding']).toBe('gzip');
   });
+
+  it('prunes off-corridor route wrinkles (Summarecon main-road straight line), syncs bus (XXp) capacity with Admin input, and persists Driver Pool / Saved Driver config until changed', async () => {
+    const { pruneRouteSpurWrinkles } = await import('../src/server/route-flow.ts');
+    const { syncBusCodeCapacityLabel, formatBusCodeWithCapacity } = await import('../src/utils/shuttleRouting.ts');
+
+    // 1. Wrinkle / Dead-End Spur Pruning: simulate Bekasi arterial road with an off-road Summarecon Mall detour & return
+    const wrinkledLine: Array<[number, number]> = [
+      [-6.2450, 107.0150], // Jl. Ir. H. Juanda (east)
+      [-6.2380, 107.0030], // Approaching Stasiun Bekasi
+      [-6.2361, 106.9990], // Main-road junction (Stasiun Bekasi / Jl. Pintu Air)
+      [-6.2315, 107.0005], // Detour NORTH up Jl. Pintu Air (off main road)
+      [-6.2261, 107.0011], // Inside Summarecon Mall Bekasi building complex (hairpin U-turn!)
+      [-6.2316, 107.0004], // Driving BACK SOUTH down Jl. Pintu Air
+      [-6.2360, 106.9987], // Re-entering main road within 40m of Stasiun Bekasi junction!
+      [-6.2345, 106.9920], // Continuing straight west on Jl. Jend. Sudirman
+      [-6.2245, 106.9798], // Stasiun Kranji
+    ];
+    const pruned = pruneRouteSpurWrinkles(wrinkledLine);
+    expect(pruned.removedSpurs).toBe(1);
+    expect(pruned.removedKm).toBeGreaterThan(1.5);
+    expect(pruned.geometry.length).toBeLessThan(wrinkledLine.length);
+    // The mall-interior hairpin vertex (-6.2261, 107.0011) MUST be completely removed!
+    expect(pruned.geometry.some((pt) => Math.abs(pt[0] - -6.2261) < 0.001)).toBe(false);
+    // Start & end main-road points remain intact
+    expect(pruned.geometry[0]).toEqual(wrinkledLine[0]);
+    expect(pruned.geometry[pruned.geometry.length - 1]).toEqual(wrinkledLine[wrinkledLine.length - 1]);
+
+    // Normal curved main highway without backtrack MUST NOT be pruned
+    const normalHighway: Array<[number, number]> = [
+      [-6.2888, 107.1359],
+      [-6.2750, 107.0900],
+      [-6.2615, 107.0168],
+      [-6.2494, 106.9930],
+      [-6.2356, 106.9934],
+      [-6.2245, 106.9798],
+    ];
+    const normalCheck = pruneRouteSpurWrinkles(normalHighway);
+    expect(normalCheck.removedSpurs).toBe(0);
+    expect(normalCheck.geometry.length).toBe(normalHighway.length);
+
+    // 2. Bus Code (XXp) capacity suffix sync helpers
+    expect(syncBusCodeCapacityLabel('L 93 (45p)', 30)).toBe('L 93 (30p)');
+    expect(syncBusCodeCapacityLabel('L 93', 30)).toBe('L 93');
+    expect(formatBusCodeWithCapacity('L 93', 30)).toBe('L 93 (30p)');
+    expect(formatBusCodeWithCapacity('L 93 (45p)', 30)).toBe('L 93 (30p)');
+
+    resetDbForTesting(':memory:');
+    const app = createApp();
+    const db = getDb();
+
+    const login = async (group_username: string, password: string) => {
+      const r = await request(app).post('/api/auth/login').send({ group_username, password });
+      expect(r.status).toBe(200);
+      return r.body;
+    };
+
+    const fm = await login('fleetmgr', 'Fleet@123');
+    const emp = await login('emp_alex', 'Emp@123');
+
+    // Verify SUMMARECON_BEKASI is pinned on the main arterial road (Jl. Jend. Sudirman), NOT inside the mall complex
+    const sumStop = db.prepare("SELECT * FROM shuttle_stops WHERE code = 'SUMMARECON_BEKASI'").get() as any;
+    expect(sumStop).toBeTruthy();
+    expect(Number(sumStop.latitude)).toBeCloseTo(-6.2356, 3);
+    expect(Number(sumStop.longitude)).toBeCloseTo(106.9934, 3);
+
+    // 3. Create 2 Shuttle Bus Drivers: 1 Pool Driver (no fixed bus) + 1 Dedicated Driver
+    const poolDrvCreate = await request(app)
+      .post('/api/shuttle/bus-drivers')
+      .set('Authorization', `Bearer ${fm.token}`)
+      .send({ nickname: 'Pak Pool', group_username: 'drv_pool_cfg', password: 'Password@123' });
+    expect(poolDrvCreate.status).toBe(201);
+    const poolDriverId = poolDrvCreate.body.busDriver.id;
+
+    const savedDrvCreate = await request(app)
+      .post('/api/shuttle/bus-drivers')
+      .set('Authorization', `Bearer ${fm.token}`)
+      .send({ nickname: 'Pak Tetap', group_username: 'drv_saved_cfg', password: 'Password@123' });
+    expect(savedDrvCreate.status).toBe(201);
+    const savedDriverId = savedDrvCreate.body.busDriver.id;
+
+    // 4. Book a passenger on Day +3, auto-draft, and test Capacity sync + Driver Pool vs Saved Config persistence
+    const day3 = offsetWibDate(3);
+    const day4 = offsetWibDate(4);
+    const wavesDay3 = await request(app).get(`/api/shuttle/waves?service_date=${day3}`).set('Authorization', `Bearer ${fm.token}`);
+    const wave3 = wavesDay3.body.waves.find((w: any) => w.direction === 'OUTBOUND' && w.departure_time === '16:35');
+    const hub = db.prepare('SELECT id FROM shuttle_stops WHERE is_hub = 1 LIMIT 1').get() as { id: number };
+    const ukiStop = db.prepare("SELECT id FROM shuttle_stops WHERE code = 'CAWANG_UKI' LIMIT 1").get() as { id: number };
+
+    const book3 = await request(app)
+      .post('/api/shuttle/orders')
+      .set('Authorization', `Bearer ${emp.token}`)
+      .send({ wave_id: wave3.id, pickup_stop_id: hub.id, dropoff_stop_id: ukiStop.id, passenger_count: 1 });
+    expect(book3.status).toBe(201);
+
+    const draft3 = await request(app)
+      .post(`/api/shuttle/waves/${wave3.id}/auto-draft`)
+      .set('Authorization', `Bearer ${fm.token}`)
+      .send({});
+    expect(draft3.status).toBe(200);
+    const run3 = draft3.body.runs[0];
+    expect(run3).toBeTruthy();
+    const busId = Number(run3.bus_id);
+
+    // 5. FM edits Seat Capacity on the Run (45 -> 30) AND assigns to Driver Pool (saved permanently on bus)
+    const patchPool = await request(app)
+      .patch(`/api/shuttle/runs/${run3.id}`)
+      .set('Authorization', `Bearer ${fm.token}`)
+      .send({
+        seat_capacity: 30,
+        driver_assignment_mode: 'POOL',
+        driver_user_id: null,
+        save_as_bus_default: true,
+      });
+    expect(patchPool.status).toBe(200);
+    expect(Number(patchPool.body.run.seat_capacity)).toBe(30);
+    expect(patchPool.body.run.driver_assignment_mode).toBe('POOL');
+    expect(patchPool.body.run.driver_user_id).toBeNull();
+
+    // Master shuttle_buses row MUST immediately reflect seat_capacity = 30 (so dropdown shows "L 93 (30p)") and POOL mode!
+    const busAfterPool = db.prepare('SELECT seat_capacity, driver_user_id, driver_assignment_mode FROM shuttle_buses WHERE id = ?').get(busId) as any;
+    expect(Number(busAfterPool.seat_capacity)).toBe(30);
+    expect(busAfterPool.driver_user_id).toBeNull();
+    expect(busAfterPool.driver_assignment_mode).toBe('POOL');
+
+    // Publish Wave 3 -> Flexible Pool Driver sees the open Driver Pool run & can claim/start it!
+    const pub3 = await request(app)
+      .post(`/api/shuttle/waves/${wave3.id}/publish`)
+      .set('Authorization', `Bearer ${fm.token}`)
+      .send({});
+    expect(pub3.status).toBe(200);
+
+    const poolDrvLogin = await login('drv_pool_cfg', 'Password@123');
+    const poolMyRuns = await request(app)
+      .get(`/api/shuttle/driver/my-runs?service_date=${day3}`)
+      .set('Authorization', `Bearer ${poolDrvLogin.token}`);
+    expect(poolMyRuns.status).toBe(200);
+    const openRun = (poolMyRuns.body.runs || []).find((r: any) => Number(r.id) === Number(run3.id));
+    expect(openRun).toBeTruthy();
+    expect(openRun.is_driver_pool_run).toBe(true);
+
+    const startPoolRun = await request(app)
+      .post(`/api/shuttle/runs/${run3.id}/start`)
+      .set('Authorization', `Bearer ${poolDrvLogin.token}`)
+      .send({ latitude: -6.2888, longitude: 107.1359 });
+    expect(startPoolRun.status).toBe(200);
+    expect(Number(startPoolRun.body.run.driver_user_id)).toBe(Number(poolDriverId));
+
+    // 6. Now FM saves a persistent Driver ("Pak Tetap") + Capacity 28 on that bus via PATCH /api/shuttle/buses/:id
+    const savePermBus = await request(app)
+      .patch(`/api/shuttle/buses/${busId}`)
+      .set('Authorization', `Bearer ${fm.token}`)
+      .send({
+        seat_capacity: 28,
+        driver_user_id: savedDriverId,
+        driver_assignment_mode: 'SAVED',
+      });
+    expect(savePermBus.status).toBe(200);
+    expect(Number(savePermBus.body.bus.seat_capacity)).toBe(28);
+    expect(Number(savePermBus.body.bus.driver_user_id)).toBe(Number(savedDriverId));
+    expect(savePermBus.body.bus.driver_assignment_mode).toBe('SAVED');
+
+    // 7. On Day +4 (next day's wave), Auto-Draft MUST automatically preserve Pak Tetap (SAVED) & 28 seats until FM/Admin changes it!
+    const wavesDay4 = await request(app).get(`/api/shuttle/waves?service_date=${day4}`).set('Authorization', `Bearer ${fm.token}`);
+    const wave4 = wavesDay4.body.waves.find((w: any) => w.direction === 'OUTBOUND' && w.departure_time === '16:35');
+    const book4 = await request(app)
+      .post('/api/shuttle/orders')
+      .set('Authorization', `Bearer ${emp.token}`)
+      .send({ wave_id: wave4.id, pickup_stop_id: hub.id, dropoff_stop_id: ukiStop.id, passenger_count: 1 });
+    expect(book4.status).toBe(201);
+
+    const draft4 = await request(app)
+      .post(`/api/shuttle/waves/${wave4.id}/auto-draft`)
+      .set('Authorization', `Bearer ${fm.token}`)
+      .send({});
+    expect(draft4.status).toBe(200);
+    const run4 = draft4.body.runs[0];
+    expect(Number(run4.bus_id)).toBe(busId);
+    expect(Number(run4.seat_capacity)).toBe(28);
+    expect(Number(run4.driver_user_id)).toBe(Number(savedDriverId));
+    expect(run4.driver_assignment_mode).toBe('SAVED');
+  });
 });
 
 

@@ -47,11 +47,39 @@ export interface ShuttleBusRecord {
   default_sub_route_code?: string;
   driver_user_id?: number | null;
   driver_name?: string | null;
+  driver_assignment_mode?: 'POOL' | 'SAVED';
   is_active: number;
   is_online?: number;
   last_lat?: number | null;
   last_lon?: number | null;
   last_gps_at?: string | null;
+}
+
+/**
+ * If a bus code itself contains a trailing capacity suffix like "(45p)" or "(29 pax)",
+ * rewrite the number inside parentheses to match the Admin-configured seat capacity.
+ */
+export function syncBusCodeCapacityLabel(busCode: string, seatCapacity: number): string {
+  const cleanCode = String(busCode || '').trim();
+  const cap = Math.max(8, Math.min(80, Math.round(Number(seatCapacity) || 45)));
+  if (!cleanCode) return cleanCode;
+  if (/\(\s*\d+\s*(?:p|pax|kursi|seats?)?\s*\)\s*$/i.test(cleanCode)) {
+    return cleanCode.replace(/\(\s*\d+\s*(?:p|pax|kursi|seats?)?\s*\)\s*$/i, `(${cap}p)`);
+  }
+  return cleanCode;
+}
+
+/**
+ * Formats a bus code followed by its exact Admin-configured seat capacity (e.g. "L 93 (30p)"),
+ * avoiding duplicate "(45p) (30p)" suffixes.
+ */
+export function formatBusCodeWithCapacity(busCode: string, seatCapacity: number): string {
+  const cap = Math.max(8, Math.min(80, Math.round(Number(seatCapacity) || 45)));
+  const base = String(busCode || '')
+    .trim()
+    .replace(/\s*\(\s*\d+\s*(?:p|pax|kursi|seats?)?\s*\)\s*$/i, '')
+    .trim();
+  return `${base || 'BUS'} (${cap}p)`;
 }
 
 export interface ShuttleOrderRecord {

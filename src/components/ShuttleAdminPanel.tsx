@@ -42,6 +42,7 @@ import { saveBlobAsFile } from './ReportPreviewModal';
 import { ShuttlePoInvoicePanel } from './ShuttlePoInvoicePanel';
 import { buildVendorDispatchSummaryText, formatIdr } from '../utils/shuttleBilling';
 import type { ShuttleDirection } from '../utils/shuttleCatalog';
+import { formatBusCodeWithCapacity, syncBusCodeCapacityLabel } from '../utils/shuttleRouting';
 
 interface ShuttleAdminPanelProps {
   user?: any;
@@ -744,18 +745,24 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
       await apiRequest(`/api/shuttle/waves/${activeWave.id}/runs`, {
         method: 'PUT',
         body: JSON.stringify({
-          runs: preparedRuns.map((r) => ({
-            id: r.id,
-            bus_id: r.bus_id ? Number(r.bus_id) : null,
-            bus_code: r.bus_code,
-            route_label: r.route_label,
-            corridor_code: r.corridor_code,
-            seat_capacity: Math.max(8, Math.min(80, Math.round(Number(r.seat_capacity || 45)))),
-            driver_user_id: r.run_driver_user_id ? Number(r.run_driver_user_id) : null,
-            stop_ids: r.stop_ids || [],
-            preserve_stop_order: Boolean(r.preserve_stop_order),
-            order_ids: r._keptOrderIds,
-          })),
+          runs: preparedRuns.map((r) => {
+            const cap = Math.max(8, Math.min(80, Math.round(Number(r.seat_capacity || 45))));
+            const isPool = String(r.driver_assignment_mode || '').toUpperCase() === 'POOL' || !r.run_driver_user_id;
+            return {
+              id: r.id,
+              bus_id: r.bus_id ? Number(r.bus_id) : null,
+              bus_code: syncBusCodeCapacityLabel(String(r.bus_code || ''), cap),
+              route_label: r.route_label,
+              corridor_code: r.corridor_code,
+              seat_capacity: cap,
+              driver_user_id: isPool ? null : Number(r.run_driver_user_id),
+              driver_assignment_mode: isPool ? 'POOL' : 'SAVED',
+              save_as_bus_default: r.save_as_bus_default !== false,
+              stop_ids: r.stop_ids || [],
+              preserve_stop_order: Boolean(r.preserve_stop_order),
+              order_ids: r._keptOrderIds,
+            };
+          }),
         }),
       });
       setRunsDirty(false);
@@ -2203,11 +2210,17 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                           }}
                         >
                           <option value="">{t('Extra / Standby Bus')}</option>
-                          {buses.map((b) => (
-                            <option key={b.id} value={b.id}>
-                              {b.bus_code} ({b.seat_capacity}p)
-                            </option>
-                          ))}
+                          {buses.map((b) => {
+                            const liveCap =
+                              Number(b.id) === Number(run.bus_id) && Number(run.seat_capacity) > 0
+                                ? Math.max(8, Math.min(80, Math.round(Number(run.seat_capacity))))
+                                : Number(b.seat_capacity || 45);
+                            return (
+                              <option key={b.id} value={b.id}>
+                                {formatBusCodeWithCapacity(b.bus_code, liveCap)}
+                              </option>
+                            );
+                          })}
                         </select>
                         <input
                           aria-label={t('Bus Code')}
@@ -2237,7 +2250,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                         />
                       </div>
 
-                      {/* FM & Admin: Editable Seat Capacity per Route + Flexible Bus Driver Placement */}
+                      {/* FM & Admin: Editable Seat Capacity per Route + Driver Pool / Saved Driver Config */}
                       <div
                         style={{
                           display: 'grid',
@@ -2259,25 +2272,55 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                             disabled={isLockedRun || !isFmOrAdmin}
                             onChange={(e) => {
                               const raw = e.target.value;
-                              setEditableRuns((prev) => prev.map((item, i) => (i === idx ? { ...item, seat_capacity: raw } : item)));
+                              const num = Number(raw);
+                              setEditableRuns((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx
+                                    ? {
+                                        ...item,
+                                        seat_capacity: raw,
+                                        bus_code:
+                                          raw !== '' && Number.isFinite(num) && num >= 8 && num <= 80
+                                            ? syncBusCodeCapacityLabel(String(item.bus_code || ''), num)
+                                            : item.bus_code,
+                                      }
+                                    : item
+                                )
+                              );
                               setRunsDirty(true);
                             }}
                             onBlur={() => {
                               const clamped = Math.max(8, Math.min(80, Math.round(Number(run.seat_capacity || 45)) || 45));
-                              setEditableRuns((prev) => prev.map((item, i) => (i === idx ? { ...item, seat_capacity: clamped } : item)));
+                              setEditableRuns((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx
+                                    ? {
+                                        ...item,
+                                        seat_capacity: clamped,
+                                        bus_code: syncBusCodeCapacityLabel(String(item.bus_code || ''), clamped),
+                                      }
+                                    : item
+                                )
+                              );
                             }}
                           />
                         </div>
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0 }}>
-                          <span style={{ fontSize: '10px', fontWeight: 700, color: 'var(--color-text-secondary)' }}>{t('Flexible Driver Placement')}</span>
+                          <span style={{ fontSize: '10px', fontWeight: 700, color: 'var(--color-text-secondary)' }}>{t('Driver Assignment (Pool / Saved)')}</span>
                           <select
                             aria-label={t('Flexible Driver Placement')}
                             className="gf-select"
                             style={{ height: '30px', padding: '2px 7px', fontSize: '11.5px', fontWeight: 700 }}
-                            value={run.run_driver_user_id || ''}
+                            value={
+                              String(run.driver_assignment_mode || '').toUpperCase() === 'POOL' || !run.driver_user_id
+                                ? '__POOL__'
+                                : String(run.run_driver_user_id || run.driver_user_id || '')
+                            }
                             disabled={isLockedRun || !isFmOrAdmin}
                             onChange={(e) => {
-                              const nextDrvId = e.target.value ? Number(e.target.value) : null;
+                              const rawVal = e.target.value;
+                              const isPool = rawVal === '__POOL__' || rawVal === '';
+                              const nextDrvId = isPool ? null : Number(rawVal);
                               const drvObj = nextDrvId ? busDrivers.find((d) => Number(d.id) === nextDrvId) : null;
                               const busObj = run.bus_id ? buses.find((b) => Number(b.id) === Number(run.bus_id)) : null;
                               setEditableRuns((prev) =>
@@ -2286,10 +2329,12 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                                     ? {
                                         ...item,
                                         run_driver_user_id: nextDrvId,
-                                        driver_user_id: nextDrvId || busObj?.driver_user_id || null,
-                                        driver_name: drvObj?.nickname || busObj?.driver_name || null,
+                                        driver_user_id: nextDrvId,
+                                        driver_name: isPool ? null : drvObj?.nickname || null,
+                                        driver_assignment_mode: isPool ? 'POOL' : 'SAVED',
+                                        save_as_bus_default: item.save_as_bus_default !== false,
                                         is_flexible_driver_override:
-                                          nextDrvId !== null && Number(nextDrvId) !== Number(busObj?.driver_user_id || 0),
+                                          !isPool && nextDrvId !== null && Number(nextDrvId) !== Number(busObj?.driver_user_id || 0),
                                       }
                                     : item
                                 )
@@ -2297,13 +2342,11 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                               setRunsDirty(true);
                             }}
                           >
-                            <option value="">
-                              {t('Default Bus Driver')} ({buses.find((b) => Number(b.id) === Number(run.bus_id))?.driver_name || t('Pool')})
-                            </option>
+                            <option value="__POOL__">{t('Driver Pool (Open to Flexible Pool Drivers)')}</option>
                             {busDrivers
                               .filter((d) => Number(d.is_active) === 1)
                               .map((d) => (
-                                <option key={d.id} value={d.id}>
+                                <option key={d.id} value={String(d.id)}>
                                   {d.nickname} ({d.bus_code || t('Flexible Pool')})
                                 </option>
                               ))}
@@ -2318,17 +2361,29 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                             onClick={async () => {
                               setBusy(true);
                               try {
+                                const parsedCap = Math.max(8, Math.min(80, Math.round(Number(run.seat_capacity || 45)) || 45));
+                                const isPool =
+                                  String(run.driver_assignment_mode || '').toUpperCase() === 'POOL' ||
+                                  !(run.run_driver_user_id || run.driver_user_id);
+                                const targetDrvId = isPool ? null : Number(run.run_driver_user_id || run.driver_user_id);
                                 await apiRequest(`/api/shuttle/runs/${run.id}`, {
                                   method: 'PATCH',
                                   body: JSON.stringify({
-                                    bus_code: run.bus_code,
-                                    seat_capacity: Math.max(8, Math.min(80, Math.round(Number(run.seat_capacity || 45)))),
-                                    driver_user_id: run.run_driver_user_id ? Number(run.run_driver_user_id) : null,
+                                    bus_code: syncBusCodeCapacityLabel(String(run.bus_code || ''), parsedCap),
+                                    seat_capacity: parsedCap,
+                                    driver_user_id: targetDrvId,
+                                    driver_assignment_mode: isPool ? 'POOL' : 'SAVED',
+                                    save_as_bus_default: run.save_as_bus_default !== false,
                                     route_label: run.route_label,
                                   }),
                                 });
                                 setRunsDirty(false);
-                                notify('success', t('Run capacity & flexible driver saved.'));
+                                notify(
+                                  'success',
+                                  run.save_as_bus_default !== false
+                                    ? t('Capacity & driver configuration saved permanently for this bus (until changed).')
+                                    : t('Run capacity & driver override saved for this wave.')
+                                );
                                 await loadAdminShuttleData(true);
                               } catch (err: any) {
                                 notify('danger', t(err?.message || 'Failed to update run capacity & driver.'));
@@ -2342,6 +2397,33 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                         )}
                       </div>
 
+                      {isFmOrAdmin && !isLockedRun && run.bus_id && (
+                        <label
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                            fontSize: '11px',
+                            fontWeight: 600,
+                            color: 'var(--color-text-secondary)',
+                            cursor: 'pointer',
+                            userSelect: 'none',
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={run.save_as_bus_default !== false}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setEditableRuns((prev) =>
+                                prev.map((item, i) => (i === idx ? { ...item, save_as_bus_default: checked } : item))
+                              );
+                            }}
+                          />
+                          <span>{t('Save driver / pool setting permanently for this bus (until FM/Admin changes it)')}</span>
+                        </label>
+                      )}
+
                       {/* Occupancy Progress Bar (Samsung Blue) */}
                       <div>
                         <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11.5px', fontWeight: 700, marginBottom: '3px' }}>
@@ -2349,7 +2431,11 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                             <Users size={12} style={{ verticalAlign: 'middle' }} /> {paxCount}/{cap} Pax ({pct}%)
                             {Number(run.no_show_count || 0) > 0 ? ` • ${run.no_show_count} ${t('No-Show')}` : ''}
                           </span>
-                          <span>{run.driver_name || t('Unassigned Driver')}</span>
+                          <span>
+                            {String(run.driver_assignment_mode || '').toUpperCase() === 'POOL' || !run.driver_name
+                              ? t('Driver Pool (Open)')
+                              : `${t('Saved')}: ${run.driver_name}`}
+                          </span>
                         </div>
                         <div style={{ height: '6px', background: 'var(--color-bg-subtle)', borderRadius: '9999px', overflow: 'hidden' }}>
                           <div style={{ width: `${pct}%`, height: '100%', background: paxCount > cap ? '#dc2626' : '#0072de' }} />
@@ -2898,7 +2984,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                         <option value="">{t('Flexible Pool (Not Fixed to 1 Bus)')}</option>
                         {buses.map((b) => (
                           <option key={b.id} value={b.id}>
-                            {b.bus_code} ({b.seat_capacity}p)
+                            {formatBusCodeWithCapacity(b.bus_code, b.seat_capacity)}
                           </option>
                         ))}
                       </select>
@@ -3070,10 +3156,17 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
                       <div style={{ minWidth: 0 }}>
                         <div style={{ fontWeight: 900, fontSize: '13px', color: '#0072de' }}>
-                          {b.bus_code} • <span style={{ color: 'var(--color-text-primary)' }}>{b.seat_capacity} {t('Seats')}</span> • {b.vendor_name}
+                          {formatBusCodeWithCapacity(
+                            draft.bus_code || b.bus_code,
+                            Math.max(8, Math.min(80, Math.round(Number(draft.seat_capacity || b.seat_capacity || 45)) || 45))
+                          )}{' '}
+                          • <span style={{ color: 'var(--color-text-primary)' }}>{draft.seat_capacity || b.seat_capacity} {t('Seats')}</span> • {b.vendor_name}
                         </div>
                         <div className="type-caption" style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                          {b.registration_plate || '-'} {b.replacement_plate ? `-> ${t('Sub')}: ${b.replacement_plate}` : ''} • {b.default_route_label || '-'} • {b.driver_name || t('Flexible Pool')}
+                          {b.registration_plate || '-'} {b.replacement_plate ? `-> ${t('Sub')}: ${b.replacement_plate}` : ''} • {b.default_route_label || '-'} •{' '}
+                          {b.driver_name && String(b.driver_assignment_mode || 'SAVED').toUpperCase() !== 'POOL'
+                            ? `${t('Saved')}: ${b.driver_name}`
+                            : t('Driver Pool (Open)')}
                         </div>
                       </div>
                       <button
@@ -3120,7 +3213,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                           }))
                         }
                       >
-                        <option value="">{t('Flexible Pool (No Fixed Driver)')}</option>
+                        <option value="">{t('Driver Pool (Open to Pool Drivers)')}</option>
                         {busDrivers
                           .filter((d) => Number(d.is_active) === 1)
                           .map((d) => (
@@ -3139,12 +3232,14 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                         disabled={!isFmOrAdmin}
                         onChange={(e) => {
                           const nextCat = e.target.value as 'BIG_BUS' | 'MEDIUM_BUS';
+                          const nextCapNum = nextCat === 'MEDIUM_BUS' ? 29 : 45;
                           setBusComplianceDraft((m) => ({
                             ...m,
                             [b.id]: {
                               ...draft,
                               bus_category: nextCat,
-                              seat_capacity: nextCat === 'MEDIUM_BUS' ? '29' : '45',
+                              seat_capacity: String(nextCapNum),
+                              bus_code: syncBusCodeCapacityLabel(draft.bus_code || b.bus_code, nextCapNum),
                             },
                           }));
                         }}
@@ -3162,17 +3257,30 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                         title={t('Capacity (Seats)')}
                         disabled={!isFmOrAdmin}
                         value={draft.seat_capacity}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          const num = Number(raw);
                           setBusComplianceDraft((m) => ({
                             ...m,
-                            [b.id]: { ...draft, seat_capacity: e.target.value },
-                          }))
-                        }
+                            [b.id]: {
+                              ...draft,
+                              seat_capacity: raw,
+                              bus_code:
+                                raw !== '' && Number.isFinite(num) && num >= 8 && num <= 80
+                                  ? syncBusCodeCapacityLabel(draft.bus_code || b.bus_code, num)
+                                  : draft.bus_code,
+                            },
+                          }));
+                        }}
                         onBlur={() => {
                           const clamped = Math.max(8, Math.min(80, Math.round(Number(draft.seat_capacity || b.seat_capacity || 45)) || 45));
                           setBusComplianceDraft((m) => ({
                             ...m,
-                            [b.id]: { ...draft, seat_capacity: String(clamped) },
+                            [b.id]: {
+                              ...draft,
+                              seat_capacity: String(clamped),
+                              bus_code: syncBusCodeCapacityLabel(draft.bus_code || b.bus_code, clamped),
+                            },
                           }));
                         }}
                       />
@@ -3225,11 +3333,13 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                           setBusy(true);
                           try {
                             const parsedCap = Math.max(8, Math.min(80, Math.round(Number(draft.seat_capacity || b.seat_capacity || 45)) || 45));
+                            const nextDriverId = draft.driver_user_id ? Number(draft.driver_user_id) : null;
                             await apiRequest(`/api/shuttle/buses/${b.id}`, {
                               method: 'PATCH',
                               body: JSON.stringify({
-                                bus_code: draft.bus_code.trim() || b.bus_code,
-                                driver_user_id: draft.driver_user_id ? Number(draft.driver_user_id) : null,
+                                bus_code: syncBusCodeCapacityLabel(draft.bus_code.trim() || b.bus_code, parsedCap),
+                                driver_user_id: nextDriverId,
+                                driver_assignment_mode: nextDriverId ? 'SAVED' : 'POOL',
                                 bus_category: draft.bus_category,
                                 seat_capacity: parsedCap,
                                 default_route_label: draft.default_route_label || null,
@@ -3244,7 +3354,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                               delete next[b.id];
                               return next;
                             });
-                            notify('success', t('Bus capacity, route & docs saved.'));
+                            notify('success', t('Bus capacity, driver/pool config & docs saved (persists until changed).'));
                             await loadAdminShuttleData(true);
                           } catch (err: any) {
                             notify('danger', t(err?.message || 'Failed to save bus settings.'));

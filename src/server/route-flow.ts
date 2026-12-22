@@ -156,6 +156,106 @@ export function selectBestTrafficFlowCandidate(
   return best;
 }
 
+/**
+ * Eliminates dead-end "wrinkle" / lollipop side-road detours (such as turning off a straight
+ * arterial road into a mall/building complex, U-turning, and driving back out to the same road).
+ * Keeps the bus polyline straight and smooth along the main arterial road.
+ */
+export function pruneRouteSpurWrinkles(
+  points: Array<[number, number]>,
+  options?: {
+    maxJunctionGapKm?: number;
+    minSpurLenKm?: number;
+    maxSpurLenKm?: number;
+    minExcursionKm?: number;
+    minDetourMultiplier?: number;
+  }
+): { geometry: Array<[number, number]>; removedSpurs: number; removedKm: number } {
+  if (!Array.isArray(points) || points.length < 5) {
+    return { geometry: Array.isArray(points) ? points : [], removedSpurs: 0, removedKm: 0 };
+  }
+
+  const maxJunctionGapKm = options?.maxJunctionGapKm ?? 0.22; // 220m main-road re-entry threshold
+  const minSpurLenKm = options?.minSpurLenKm ?? 0.22; // ignore tiny GPS micro-jitter
+  const maxSpurLenKm = options?.maxSpurLenKm ?? 9.0; // cap to side-road spurs (never cut real long loops)
+  const minExcursionKm = options?.minExcursionKm ?? 0.1; // must actually leave the main road >= 100m
+  const minDetourMultiplier = options?.minDetourMultiplier ?? 2.5; // true out-and-back spur, not a gentle curve
+
+  // Precompute cumulative distance along the polyline for O(1) span length lookup
+  const cumKm: number[] = new Array(points.length).fill(0);
+  for (let i = 1; i < points.length; i++) {
+    cumKm[i] = cumKm[i - 1] + routeHaversineKm(points[i - 1][0], points[i - 1][1], points[i][0], points[i][1]);
+  }
+
+  const out: Array<[number, number]> = [];
+  let removedSpurs = 0;
+  let removedKm = 0;
+  let i = 0;
+
+  while (i < points.length) {
+    out.push(points[i]);
+
+    // Search forward for the farthest main-road re-entry vertex `j` that closes a spur loop starting at `i`
+    let bestJ = -1;
+    let bestRemovedLen = 0;
+    for (let j = i + 3; j < points.length; j++) {
+      const spanKm = cumKm[j] - cumKm[i];
+      if (spanKm > maxSpurLenKm) break;
+      if (spanKm < minSpurLenKm) continue;
+
+      const gapKm = routeHaversineKm(points[i][0], points[i][1], points[j][0], points[j][1]);
+      if (gapKm > maxJunctionGapKm) continue;
+      if (spanKm / Math.max(0.05, gapKm) < minDetourMultiplier) continue;
+
+      // Verify genuine off-corridor excursion (point `k` departs >= minExcursionKm from junction midpoint)
+      const midLat = (points[i][0] + points[j][0]) / 2;
+      const midLon = (points[i][1] + points[j][1]) / 2;
+      let maxExc = 0;
+      for (let k = i + 1; k < j; k++) {
+        const exc = routeHaversineKm(midLat, midLon, points[k][0], points[k][1]);
+        if (exc > maxExc) maxExc = exc;
+      }
+      if (maxExc >= minExcursionKm) {
+        bestJ = j;
+        bestRemovedLen = Math.max(0, spanKm - gapKm);
+      }
+    }
+
+    if (bestJ > i) {
+      removedSpurs += 1;
+      removedKm += bestRemovedLen;
+      i = bestJ;
+    } else {
+      i += 1;
+    }
+  }
+
+  return {
+    geometry: out.length >= 2 ? out : points,
+    removedSpurs,
+    removedKm: Number(removedKm.toFixed(2)),
+  };
+}
+
+function applyBusWrinklePruning(candidate: TrafficFlowRouteCandidate, mode: 'bus' | 'car'): TrafficFlowRouteCandidate {
+  if (mode !== 'bus' || !Array.isArray(candidate.geometry) || candidate.geometry.length < 5) {
+    return candidate;
+  }
+  const pruned = pruneRouteSpurWrinkles(candidate.geometry);
+  if (pruned.removedSpurs === 0) return candidate;
+
+  const adjustedDist = Math.max(0.5, Number((candidate.distanceKm - pruned.removedKm).toFixed(1)));
+  const distRatio = candidate.distanceKm > 0 ? adjustedDist / candidate.distanceKm : 1;
+  const adjustedDur = Math.max(4, Math.round(candidate.durationMin * Math.max(0.45, Math.min(1, distRatio))));
+  return {
+    ...candidate,
+    geometry: pruned.geometry,
+    distanceKm: adjustedDist,
+    durationMin: adjustedDur,
+    uturnCount: Math.max(0, candidate.uturnCount - pruned.removedSpurs),
+  };
+}
+
 async function fetchValhallaRoute(params: {
   waypoints: Array<[number, number]>;
   headings: Array<number | null>;
@@ -165,11 +265,14 @@ async function fetchValhallaRoute(params: {
 }): Promise<TrafficFlowRouteCandidate> {
   const { waypoints, headings, mode, timeoutMs, sourceLabel } = params;
   const locations = waypoints.map(([lat, lon], idx) => {
+    const isIntermediateBusStop = mode === 'bus' && idx > 0 && idx < waypoints.length - 1;
     const loc: Record<string, any> = {
       lat,
       lon,
-      type: 'break',
-      radius: mode === 'bus' ? 180 : 120,
+      // Use 'through' on intermediate bus stops so Valhalla stays straight on the main arterial road
+      // instead of entering side roads / mall complexes to U-turn.
+      type: isIntermediateBusStop ? 'through' : 'break',
+      radius: isIntermediateBusStop ? 400 : mode === 'bus' ? 180 : 120,
       search_cutoff: 5000,
     };
     const h = headings[idx];
@@ -240,14 +343,17 @@ async function fetchValhallaRoute(params: {
   const minDist = mode === 'bus' ? 0.5 : 0.2;
   const minDur = mode === 'bus' ? 4 : 2;
   const timeFactor = mode === 'bus' ? 1.15 : 1.2;
-  return {
-    geometry: coords,
-    distanceKm: Math.max(minDist, Number(Number(summary.length).toFixed(1))),
-    durationMin: Math.max(minDur, Math.round((Number(summary.time || 600) * timeFactor) / 60)),
-    source: sourceLabel,
-    uturnCount,
-    snappedDistanceM: 20,
-  };
+  return applyBusWrinklePruning(
+    {
+      geometry: coords,
+      distanceKm: Math.max(minDist, Number(Number(summary.length).toFixed(1))),
+      durationMin: Math.max(minDur, Math.round((Number(summary.time || 600) * timeFactor) / 60)),
+      source: sourceLabel,
+      uturnCount,
+      snappedDistanceM: 20,
+    },
+    mode
+  );
 }
 
 async function fetchOsrmRoute(params: {
@@ -299,14 +405,17 @@ async function fetchOsrmRoute(params: {
   const minDist = mode === 'bus' ? 0.5 : 0.2;
   const minDur = mode === 'bus' ? 4 : 2;
   const timeFactor = mode === 'bus' ? 1.25 : 1.2;
-  return {
-    geometry: coords,
-    distanceKm: Math.max(minDist, Number((route.distance / 1000).toFixed(1))),
-    durationMin: Math.max(minDur, Math.round((Number(route.duration || 600) * timeFactor) / 60)),
-    source: sourceLabel,
-    uturnCount,
-    snappedDistanceM: Number(maxSnapM.toFixed(0)),
-  };
+  return applyBusWrinklePruning(
+    {
+      geometry: coords,
+      distanceKm: Math.max(minDist, Number((route.distance / 1000).toFixed(1))),
+      durationMin: Math.max(minDur, Math.round((Number(route.duration || 600) * timeFactor) / 60)),
+      source: sourceLabel,
+      uturnCount,
+      snappedDistanceM: Number(maxSnapM.toFixed(0)),
+    },
+    mode
+  );
 }
 
 /**

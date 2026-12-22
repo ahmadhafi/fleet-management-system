@@ -1531,6 +1531,7 @@ function initializeSchema(db: AppDatabase) {
     'ALTER TABLE shuttle_buses ADD COLUMN driver_sim_expiry TEXT;',
     'ALTER TABLE shuttle_buses ADD COLUMN replacement_plate TEXT;',
     'ALTER TABLE shuttle_buses ADD COLUMN replacement_note TEXT;',
+    "ALTER TABLE shuttle_buses ADD COLUMN driver_assignment_mode TEXT NOT NULL DEFAULT 'SAVED';",
     'ALTER TABLE shuttle_schedule_runs ADD COLUMN is_extra_bus INTEGER NOT NULL DEFAULT 0;',
     'ALTER TABLE shuttle_schedule_runs ADD COLUMN replacement_plate TEXT;',
     'ALTER TABLE shuttle_schedule_runs ADD COLUMN replacement_note TEXT;',
@@ -1540,6 +1541,7 @@ function initializeSchema(db: AppDatabase) {
     'ALTER TABLE shuttle_schedule_runs ADD COLUMN sla_late_minutes INTEGER NOT NULL DEFAULT 0;',
     'ALTER TABLE shuttle_schedule_runs ADD COLUMN unit_rate_idr INTEGER NOT NULL DEFAULT 0;',
     'ALTER TABLE shuttle_schedule_runs ADD COLUMN driver_user_id INTEGER;',
+    "ALTER TABLE shuttle_schedule_runs ADD COLUMN driver_assignment_mode TEXT NOT NULL DEFAULT 'SAVED';",
     "ALTER TABLE shuttle_schedule_runs ADD COLUMN incident_status TEXT NOT NULL DEFAULT 'NORMAL';",
     'ALTER TABLE shuttle_schedule_runs ADD COLUMN delay_minutes INTEGER NOT NULL DEFAULT 0;',
     'ALTER TABLE shuttle_schedule_runs ADD COLUMN delay_reason TEXT;',
@@ -1817,6 +1819,27 @@ export function seedShuttleCatalog(db: AppDatabase) {
       }
 
       db.prepare("INSERT OR REPLACE INTO system_settings (key, value, updated_at) VALUES ('shuttle_stops_geo_v2_synced', '1', datetime('now'))").run();
+    }
+
+    // One-time main-road v3 sync: move Summarecon Bekasi stop onto Jl. Jend. Sudirman main arterial road (removes side-road mall wrinkle)
+    // and initialize driver_assignment_mode = 'POOL' for buses without a fixed driver
+    const mainRoadV3Flag = db
+      .prepare("SELECT value FROM system_settings WHERE key = 'shuttle_stops_mainroad_v3_synced'")
+      .get() as { value: string } | undefined;
+    if (!mainRoadV3Flag) {
+      try {
+        db.prepare(
+          `UPDATE shuttle_stops
+           SET name = 'Summarecon Bekasi (Jl. Jend. Sudirman / Simpang Flyover)',
+               road_name = 'Jl. Jend. Sudirman – Simpang Flyover Summarecon Bekasi',
+               latitude = -6.2356,
+               longitude = 106.9934
+           WHERE code = 'SUMMARECON_BEKASI'`
+        ).run();
+        db.exec("UPDATE shuttle_buses SET driver_assignment_mode = 'POOL' WHERE driver_user_id IS NULL;");
+        db.exec("UPDATE shuttle_buses SET driver_assignment_mode = 'SAVED' WHERE driver_user_id IS NOT NULL;");
+      } catch {}
+      db.prepare("INSERT OR REPLACE INTO system_settings (key, value, updated_at) VALUES ('shuttle_stops_mainroad_v3_synced', '1', datetime('now'))").run();
     }
 
     // One-time Zero-PID privacy scrub: remove stored personal phone numbers from all accounts (no DPA/MSA risk)

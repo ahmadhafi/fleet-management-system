@@ -23,6 +23,7 @@ import { QrCodeSvg, buildPrintableRouteQrHtml } from './QrCodeSvg';
 import { QrCameraScanner } from './QrCameraScanner';
 import { SamsungBusLogo } from './SamsungBusLogo';
 import { EmptyState, StatusBadge } from './ui';
+import { formatBusCodeWithCapacity } from '../utils/shuttleRouting';
 
 interface ShuttleDriverViewProps {
   user: any;
@@ -566,7 +567,7 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
               <option value="">{t('Flexible Pool (Follow FM Dispatch)')}</option>
               {availableBuses.map((ab) => (
                 <option key={ab.id} value={ab.id}>
-                  {t('Drive Bus')} {ab.bus_code} ({ab.seat_capacity}p)
+                  {t('Drive Bus')} {formatBusCodeWithCapacity(ab.bus_code, ab.seat_capacity)}
                 </option>
               ))}
             </select>
