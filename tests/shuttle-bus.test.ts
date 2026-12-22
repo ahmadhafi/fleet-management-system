@@ -3341,6 +3341,205 @@ describe('Shuttle Bus Hardening (Paket A/B), Fleet Manager Batch Approval, PO, B
       (await request(app).post('/api/shuttle/passenger/proximity-board').set('Authorization', `Bearer ${drv.token}`).send({ passenger_lat: -6.2886, passenger_lon: 107.1359 })).status
     ).toBe(403);
   });
+
+  it('enforces Zero-PID privacy, Purchasing G -> Pu******ng G dept masking (unmasked only for ADM/FM/HWS), SHA-256 session hashing, no API key leaks, and cyber/cost hardening', async () => {
+    const fs = await import('fs');
+    const path = await import('path');
+    const { maskDepartmentName } = await import('../src/server/privacy.ts');
+
+    // 1. Exact department masking format requested by user
+    expect(maskDepartmentName('Purchasing G')).toBe('Pu******ng G');
+    expect(maskDepartmentName('Utility & EHS G')).toBe('Ut****ty & E***S G');
+
+    resetDbForTesting(':memory:');
+    const app = createApp();
+    const db = getDb();
+
+    const login = async (group_username: string, password: string) => {
+      const r = await request(app).post('/api/auth/login').send({ group_username, password });
+      expect(r.status).toBe(200);
+      return r.body;
+    };
+
+    // Ensure "Purchasing G" department exists
+    let purchDept = db
+      .prepare("SELECT id, name FROM departments WHERE name = 'Purchasing G' OR code = 'PURCH' LIMIT 1")
+      .get() as { id: number; name: string } | undefined;
+    if (!purchDept) {
+      const ins = db.prepare("INSERT INTO departments (name, code, is_active) VALUES ('Purchasing G', 'PURCH_TEST', 1)").run();
+      purchDept = { id: Number(ins.lastInsertRowid), name: 'Purchasing G' };
+    } else if (purchDept.name !== 'Purchasing G') {
+      db.prepare("UPDATE departments SET name = 'Purchasing G' WHERE id = ?").run(purchDept.id);
+      purchDept.name = 'Purchasing G';
+    }
+
+    // 2. Register user WITH personal phone -> Zero-PID ignores & stores NULL in SQLite
+    const reg = await request(app).post('/api/auth/register').send({
+      nickname: 'Rina Buyer',
+      department_id: purchDept.id,
+      group_username: 'rina_purch',
+      password: 'Password@123',
+      contact_number: '081299997777',
+    });
+    expect(reg.status).toBe(201);
+    const dbRegRow = db.prepare('SELECT contact_number FROM users WHERE id = ?').get(reg.body.id) as { contact_number: string | null };
+    expect(dbRegRow.contact_number).toBeNull();
+
+    const adm = await login('admin', 'Admin@123');
+    const fm = await login('fleetmgr', 'Fleet@123');
+    const hws = await login('hws_head', 'Hws@123');
+
+    // Approve Rina as regular employee in Purchasing G
+    const appr = await request(app)
+      .patch(`/api/users/${reg.body.id}`)
+      .set('Authorization', `Bearer ${adm.token}`)
+      .send({ approval_status: 'APPROVED', role: 'EMP' });
+    expect(appr.status).toBe(200);
+
+    // 3. Login as Rina (EMP): department_name MUST be masked to "Pu******ng G", contact_number MUST be absent/null
+    const rina = await login('rina_purch', 'Password@123');
+    expect(rina.user.department_name).toBe('Pu******ng G');
+    expect(rina.user.contact_number).toBeFalsy();
+
+    const rinaMe = await request(app).get('/api/auth/me').set('Authorization', `Bearer ${rina.token}`);
+    expect(rinaMe.status).toBe(200);
+    expect(rinaMe.body.user.department_name).toBe('Pu******ng G');
+    expect(rinaMe.body.user.contact_number).toBeFalsy();
+
+    // 4. ADM, FM, and HWS see UNMASKED department names ("Purchasing G") while contact_number remains NULL
+    const admUsers = await request(app).get('/api/users').set('Authorization', `Bearer ${adm.token}`);
+    expect(admUsers.status).toBe(200);
+    const admRina = (admUsers.body.users || []).find((u: any) => u.group_username === 'rina_purch');
+    expect(admRina).toBeTruthy();
+    expect(admRina.department_name).toBe('Purchasing G');
+    expect(admRina.contact_number).toBeNull();
+
+    // Verify FM and HWS see unmasked department_name in Shuttle Bus manifest HTML, while Driver sees "Pu******ng G"
+    const serviceDate = offsetWibDate(3);
+    const wavesRes = await request(app)
+      .get(`/api/shuttle/waves?service_date=${serviceDate}`)
+      .set('Authorization', `Bearer ${fm.token}`);
+    const wave = wavesRes.body.waves.find((w: any) => w.direction === 'OUTBOUND' && w.departure_time === '16:35') || wavesRes.body.waves[0];
+    const stopsRes = await request(app).get('/api/shuttle/catalog').set('Authorization', `Bearer ${fm.token}`);
+    const hub = stopsRes.body.stops.find((s: any) => Number(s.is_hub) === 1);
+    const stop = stopsRes.body.stops.find((s: any) => Number(s.is_hub) === 0);
+
+    const rinaBook = await request(app)
+      .post('/api/shuttle/orders')
+      .set('Authorization', `Bearer ${rina.token}`)
+      .send({ wave_id: wave.id, pickup_stop_id: hub.id, dropoff_stop_id: stop.id, passenger_count: 1 });
+    expect(rinaBook.status).toBe(201);
+
+    const draftRes = await request(app)
+      .post(`/api/shuttle/waves/${wave.id}/auto-draft`)
+      .set('Authorization', `Bearer ${fm.token}`)
+      .send({});
+    expect(draftRes.status).toBe(200);
+    const draftedRun = draftRes.body.runs[0];
+    expect(draftedRun).toBeTruthy();
+
+    const pubRes = await request(app)
+      .post(`/api/shuttle/waves/${wave.id}/publish`)
+      .set('Authorization', `Bearer ${fm.token}`)
+      .send({});
+    expect(pubRes.status).toBe(200);
+
+    const busDrvRes = await request(app)
+      .post('/api/shuttle/bus-drivers')
+      .set('Authorization', `Bearer ${fm.token}`)
+      .send({
+        nickname: 'Driver Privacy',
+        group_username: 'drv_pid_test',
+        password: 'Password@123',
+        contact_number: '081288887777',
+        shuttle_bus_id: draftedRun.bus_id,
+      });
+    expect(busDrvRes.status).toBe(201);
+    expect(busDrvRes.body.busDriver.contact_number).toBeNull();
+
+    const busDrv = await login('drv_pid_test', 'Password@123');
+    const drvRuns = await request(app)
+      .get(`/api/shuttle/driver/my-runs?service_date=${serviceDate}`)
+      .set('Authorization', `Bearer ${busDrv.token}`);
+    expect(drvRuns.status).toBe(200);
+    const drvManifestOrder = drvRuns.body.runs[0].orders[0];
+    expect(drvManifestOrder.department_name).toBe('Pu******ng G');
+    expect(drvManifestOrder.passenger_phone).toBeNull();
+
+    // Manifest HTML: Driver gets masked "Pu******ng G", FM & HWS get unmasked "Purchasing G"
+    const drvHtml = await request(app)
+      .get(`/api/shuttle/waves/${wave.id}/manifest-pdf`)
+      .set('Authorization', `Bearer ${busDrv.token}`);
+    expect(drvHtml.status).toBe(200);
+    expect(drvHtml.text).toContain('Pu******ng G');
+    expect(drvHtml.text).not.toContain('Purchasing G');
+
+    const fmHtml = await request(app)
+      .get(`/api/shuttle/waves/${wave.id}/manifest-pdf`)
+      .set('Authorization', `Bearer ${fm.token}`);
+    expect(fmHtml.status).toBe(200);
+    expect(fmHtml.text).toContain('Purchasing G');
+
+    const hwsHtml = await request(app)
+      .get(`/api/shuttle/waves/${wave.id}/manifest-pdf`)
+      .set('Authorization', `Bearer ${hws.token}`);
+    expect(hwsHtml.status).toBe(200);
+    expect(hwsHtml.text).toContain('Purchasing G');
+
+    // 5. Anti-Hacking: Session tokens are SHA-256 hashed at rest (NEVER stored in plaintext)
+    const sessionRows = db.prepare('SELECT token FROM sessions WHERE user_id = ?').all(rina.user.id) as Array<{ token: string }>;
+    expect(sessionRows.length).toBeGreaterThan(0);
+    for (const s of sessionRows) {
+      expect(s.token.startsWith('sha256:')).toBe(true);
+      expect(s.token).not.toContain(rina.token.split('.')[0]);
+    }
+
+    // 6. Anti-Hacking: Password change revokes OTHER active sessions immediately
+    const rinaSecondLogin = await login('rina_purch', 'Password@123');
+    const pwdChange = await request(app)
+      .post('/api/user/change-password')
+      .set('Authorization', `Bearer ${rinaSecondLogin.token}`)
+      .send({ current_password: 'Password@123', new_password: 'NewStrong@2027' });
+    expect(pwdChange.status).toBe(200);
+    const oldSessionAfterChange = await request(app).get('/api/auth/me').set('Authorization', `Bearer ${rina.token}`);
+    expect(oldSessionAfterChange.status).toBe(401);
+    const currentSessionAfterChange = await request(app).get('/api/auth/me').set('Authorization', `Bearer ${rinaSecondLogin.token}`);
+    expect(currentSessionAfterChange.status).toBe(200);
+
+    // 7. Anti-Hacking: No MapTiler API key leaked in /api/maps/config & zero hardcoded keys/secrets in src/
+    const mapsCfg = await request(app).get('/api/maps/config').set('Authorization', `Bearer ${adm.token}`);
+    expect(mapsCfg.status).toBe(200);
+    expect(mapsCfg.body.apiKey).toBeUndefined();
+    expect(JSON.stringify(mapsCfg.body)).not.toContain('KHmsrWcJhgdZjirijNbw');
+
+    const appTsSrc = fs.readFileSync(path.resolve('src/server/app.ts'), 'utf8');
+    const authTsSrc = fs.readFileSync(path.resolve('src/server/auth.ts'), 'utf8');
+    expect(appTsSrc).not.toContain('KHmsrWcJhgdZjirijNbw');
+    expect(authTsSrc).not.toContain('fms-internal-hmac-secret');
+
+    // 8. Anti-Hacking: Cyber headers + no X-Powered-By + Prototype Pollution stripped safely
+    expect(mapsCfg.headers['x-powered-by']).toBeUndefined();
+    expect(mapsCfg.headers['x-content-type-options']).toBe('nosniff');
+    expect(mapsCfg.headers['x-frame-options']).toBe('DENY');
+    expect(mapsCfg.headers['referrer-policy']).toBe('no-referrer');
+    expect(mapsCfg.headers['cross-origin-opener-policy']).toBe('same-origin');
+
+    const protoAttack = await request(app)
+      .patch('/api/user/profile')
+      .set('Authorization', `Bearer ${rinaSecondLogin.token}`)
+      .send('{"nickname":"Rina Safe","__proto__":{"polluted":"yes"},"constructor":{"prototype":{"polluted":"yes"}}}')
+      .set('Content-Type', 'application/json');
+    expect(protoAttack.status).toBe(200);
+    expect(({} as any).polluted).toBeUndefined();
+
+    // 9. Cost/Bandwidth Efficiency: gzip compression enabled on >1KB JSON responses
+    const gzipRes = await request(app)
+      .get('/api/shuttle/catalog')
+      .set('Authorization', `Bearer ${adm.token}`)
+      .set('Accept-Encoding', 'gzip');
+    expect(gzipRes.status).toBe(200);
+    expect(gzipRes.headers['content-encoding']).toBe('gzip');
+  });
 });
 
 

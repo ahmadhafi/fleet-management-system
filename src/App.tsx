@@ -686,7 +686,6 @@ export function App() {
   const [regDeptId, setRegDeptId] = useState(1);
   const [regUsername, setRegUsername] = useState('');
   const [regPassword, setRegPassword] = useState('');
-  const [regContactNumber, setRegContactNumber] = useState('');
   const [regRole, setRegRole] = useState<'EMP' | 'DRV' | 'SHUTTLE_BUS_DRV'>('EMP');
   const [regBusVendorNote, setRegBusVendorNote] = useState('');
   const [authMessage, setAuthMessage] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
@@ -1033,7 +1032,6 @@ export function App() {
   const [showProfileModal, setShowProfileModal] = useState<boolean>(false);
   const [showSettingsModal, setShowSettingsModal] = useState<boolean>(false);
   const [profileNickname, setProfileNickname] = useState<string>('');
-  const [profileContactNumber, setProfileContactNumber] = useState<string>('');
   const [profilePhotoUrl, setProfilePhotoUrl] = useState<string | null>(null);
   const [profileDepartmentId, setProfileDepartmentId] = useState<number>(1);
   const [profileTab, setProfileTab] = useState<'DETAILS' | 'PASSWORD'>('DETAILS');
@@ -2864,11 +2862,6 @@ export function App() {
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthMessage(null);
-    const digits = regContactNumber.replace(/\D/g, '');
-    if (digits.length < 8) {
-      setAuthMessage({ type: 'error', text: t('WhatsApp / phone number is mandatory (at least 8 digits) for account recovery.') });
-      return;
-    }
     try {
       const isShuttleBusDrv = regRole === 'SHUTTLE_BUS_DRV';
       const res = await apiRequest('/api/auth/register', {
@@ -2878,7 +2871,6 @@ export function App() {
           department_id: regDeptId,
           group_username: regUsername,
           password: regPassword,
-          contact_number: regContactNumber.trim(),
           requested_role: isShuttleBusDrv ? 'DRV' : regRole,
           ...(isShuttleBusDrv
             ? {
@@ -2895,7 +2887,6 @@ export function App() {
       setRegNickname('');
       setRegUsername('');
       setRegPassword('');
-      setRegContactNumber('');
       setRegBusVendorNote('');
       setAuthMode('LOGIN');
     } catch (err: any) {
@@ -2919,23 +2910,19 @@ export function App() {
       setForgotError(t('Please enter your username.'));
       return;
     }
-    if (forgotPhone.replace(/\D/g, '').length < 8) {
-      setForgotError(t('Please enter a valid WhatsApp / mobile phone number (at least 8 digits).'));
-      return;
-    }
     setForgotSubmitting(true);
     try {
       const res = await apiRequest('/api/auth/forgot-password', {
         method: 'POST',
         body: JSON.stringify({
           group_username: forgotUsername.trim(),
-          contact_number: forgotPhone.trim(),
+          nickname: forgotPhone.trim() || undefined,
           notes: forgotNotes.trim() || undefined,
         }),
       });
       setForgotResult({
         message: res.message || 'Password reset request sent to the Administrator.',
-        admin_whatsapp_url: res.admin_whatsapp_url || FLEET_HELPDESK_WHATSAPP_URL,
+        admin_whatsapp_url: null,
         requestId: res.requestId,
       });
     } catch (err: any) {
@@ -3220,7 +3207,6 @@ export function App() {
   const handleOpenProfileModal = () => {
     if (user) {
       setProfileNickname(user.nickname || '');
-      setProfileContactNumber(user.contact_number || '');
       setProfilePhotoUrl(user.photo_url || null);
       setProfileDepartmentId(user.department_id || activeGroups[0]?.id || groupsList[0]?.id || 1);
     }
@@ -3254,10 +3240,6 @@ export function App() {
       setProfileStatusBanner({ type: 'danger', text: 'Nickname must be at least 2 characters long.' });
       return;
     }
-    if (profileContactNumber.replace(/\D/g, '').length < 8) {
-      setProfileStatusBanner({ type: 'danger', text: t('WhatsApp / phone number is mandatory (at least 8 digits) for account recovery.') });
-      return;
-    }
     setProfileSaving(true);
     setProfileStatusBanner(null);
     try {
@@ -3265,7 +3247,6 @@ export function App() {
         method: 'PATCH',
         body: JSON.stringify({
           nickname: profileNickname.trim(),
-          contact_number: profileContactNumber.trim(),
           photo_url: profilePhotoUrl,
           ...(user?.role === 'ADM' && profileDepartmentId ? { department_id: Number(profileDepartmentId) } : {}),
         }),
@@ -3281,7 +3262,6 @@ export function App() {
               ? {
                   ...d,
                   full_name: profileNickname.trim(),
-                  contact_number: profileContactNumber.trim(),
                   photo_url: profilePhotoUrl,
                 }
               : d
@@ -3624,15 +3604,16 @@ export function App() {
       });
     };
 
-    // Fast fallback poller (runs every 1.8s when tab is visible — guarantees low latency even if proxy buffers SSE)
+    // Cost-efficient SSE safety fallback poller (only runs when tab is visible; SSE pushes live updates in < 50ms)
     const syncInterval = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
         void syncTripsAndSchedule(true);
       }
-    }, 1800);
+    }, 4000);
 
-    // Real-time notification poller (delivers alerts to Driver, User, Admin, Head of WS Part, Fleet Operation PIC)
+    // Real-time notification poller (pauses when tab is hidden to save API/CPU quota)
     const notifInterval = window.setInterval(async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       try {
         const res = await apiRequest('/api/notifications', { passivePoll: true });
         const list = applyLocalNegotiationDecisions(res.notifications || []);
@@ -3655,19 +3636,20 @@ export function App() {
           return list;
         });
       } catch {}
-    }, 8 * 1000);
+    }, 10 * 1000);
 
-    // Real-time Fleet Map GPS positions poller (updates vehicle markers to follow real drivers live)
+    // Real-time Fleet Map GPS positions poller (pauses when tab is hidden)
     let fleetInterval: number | null = null;
     if (['ADM', 'FM', 'HWS'].includes(user.role)) {
       fleetInterval = window.setInterval(async () => {
+        if (typeof document !== 'undefined' && document.hidden) return;
         try {
           const res = await apiRequest('/api/admin/fleet-map-positions', { passivePoll: true });
           if (res.fleetPositions) {
             setFleetPositions(res.fleetPositions);
           }
         } catch {}
-      }, 10 * 1000);
+      }, 12 * 1000);
     }
 
     // Ultra-low latency Real-Time Server-Sent Events (SSE) Stream (< 50ms push) with auto-reconnect
@@ -5788,7 +5770,7 @@ export function App() {
                   color: 'var(--color-text-secondary)',
                 }}
               >
-                <strong>{t('Account Registration')}:</strong> {t('Enter your nickname, group, WhatsApp phone number, username & password. Administrator approval is required before sign-in.')}
+                <strong>{t('Account Registration')}:</strong> {t('Zero-PID privacy mode: enter only your nickname, group, username & password (no phone or email stored). Administrator approval is required before sign-in.')}
               </div>
 
               <div>
@@ -5817,25 +5799,6 @@ export function App() {
                     </option>
                   ))}
                 </select>
-              </div>
-
-              <div>
-                <label className="type-caption" htmlFor="reg-contact-number" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
-                  {t('WhatsApp / Mobile Phone Number')} <span style={{ color: '#dc2626' }}>*</span>
-                </label>
-                <input
-                  id="reg-contact-number"
-                  className="gf-input"
-                  type="tel"
-                  required
-                  minLength={8}
-                  placeholder="e.g. 081234567890"
-                  value={regContactNumber}
-                  onChange={(e) => setRegContactNumber(e.target.value)}
-                />
-                <div className="type-caption" style={{ marginTop: '3px', color: 'var(--color-text-secondary)' }}>
-                  {t('Mandatory for account recovery & WhatsApp fleet coordination.')}
-                </div>
               </div>
 
               <div>
@@ -5889,7 +5852,7 @@ export function App() {
                     }
                   }}
                 >
-                  <option value="EMP">{t('User / Employee (Book & Reserve Cars)')}</option>
+                  <option value="EMP">{t('User / Employee (Shuttle Bus / Car via Dept Admin)')}</option>
                   <option value="DRV">{t('Company Driver (Receive Dispatch Orders)')}</option>
                   <option value="SHUTTLE_BUS_DRV">{t('Shuttle Bus Driver (Charter Bus / PO Vendor)')}</option>
                 </select>
@@ -6012,19 +5975,6 @@ export function App() {
                     <div>{forgotResult.message}</div>
                   </div>
 
-                  {forgotResult.admin_whatsapp_url && (
-                    <a
-                      id="forgot-password-wa-admin-link"
-                      href={forgotResult.admin_whatsapp_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="gf-btn gf-btn-primary gf-btn-full"
-                      style={{ textDecoration: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}
-                    >
-                      <Phone size={16} /> {t('Message Admin on WhatsApp (Free)')}
-                    </a>
-                  )}
-
                   <button
                     type="button"
                     className="gf-btn gf-btn-secondary gf-btn-full"
@@ -6045,7 +5995,7 @@ export function App() {
                       lineHeight: 1.45,
                     }}
                   >
-                    {t('Enter your username and registered WhatsApp number. Your request will appear in the Admin Console immediately, and you can also chat with the Admin on WhatsApp for free.')}
+                    {t('Enter your username (and optional nickname). Your password reset request will appear in the System Admin console immediately with zero personal phone/email data required.')}
                   </div>
 
                   {forgotError && (
@@ -6081,15 +6031,13 @@ export function App() {
 
                   <div>
                     <label className="type-caption" htmlFor="forgot-phone" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
-                      {t('Registered WhatsApp / Phone Number')} <span style={{ color: '#dc2626' }}>*</span>
+                      {t('Account Nickname (Optional Verification)')}
                     </label>
                     <input
                       id="forgot-phone"
                       className="gf-input"
-                      type="tel"
-                      required
-                      minLength={8}
-                      placeholder="e.g. 081234567890"
+                      type="text"
+                      placeholder={t('Enter your account nickname')}
                       value={forgotPhone}
                       onChange={(e) => setForgotPhone(e.target.value)}
                     />
@@ -11240,7 +11188,7 @@ export function App() {
 
                 <div>
                   <label className="type-caption" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
-                    {t('Full Name / Display Nickname')} <span style={{ color: '#dc2626' }}>*</span>
+                    {t('Display Nickname')} <span style={{ color: '#dc2626' }}>*</span>
                   </label>
                   <input
                     type="text"
@@ -11248,26 +11196,10 @@ export function App() {
                     required
                     value={profileNickname}
                     onChange={(e) => setProfileNickname(e.target.value)}
-                    placeholder="e.g. John Doe"
-                  />
-                </div>
-
-                <div>
-                  <label className="type-caption" htmlFor="profile-contact-number" style={{ fontWeight: 700, display: 'block', marginBottom: '4px' }}>
-                    {t('Contact Phone Number (WhatsApp / Mobile)')} <span style={{ color: '#dc2626' }}>*</span>
-                  </label>
-                  <input
-                    id="profile-contact-number"
-                    type="tel"
-                    className="gf-input"
-                    required
-                    minLength={8}
-                    value={profileContactNumber}
-                    onChange={(e) => setProfileContactNumber(e.target.value)}
-                    placeholder="e.g. 081234567890"
+                    placeholder="e.g. Alex"
                   />
                   <p className="type-caption" style={{ marginTop: '3px', color: 'var(--color-text-secondary)' }}>
-                    {t('Mandatory for account recovery, password reset via Admin WhatsApp, and ride coordination.')}
+                    {t('Zero-PID privacy mode: only your nickname and username are stored (no email or phone number).')}
                   </p>
                 </div>
 
@@ -12652,22 +12584,9 @@ export function App() {
                   </div>
                 </div>
 
-                {adminResetResult.whatsapp_url ? (
-                  <a
-                    id="admin-reset-wa-user-link"
-                    href={adminResetResult.whatsapp_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="gf-btn gf-btn-primary gf-btn-full"
-                    style={{ textDecoration: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}
-                  >
-                    <Phone size={16} /> {t('Send Password via WhatsApp (Free)')}
-                  </a>
-                ) : (
-                  <div className="type-caption" style={{ color: 'var(--color-text-secondary)', textAlign: 'center' }}>
-                    {t('No phone number saved on this user profile. Copy and share the temporary password directly.')}
-                  </div>
-                )}
+                <div className="type-caption" style={{ color: 'var(--color-text-secondary)', textAlign: 'center' }}>
+                  {t('Zero-PID mode: copy and share the temporary password via your internal corporate channel.')}
+                </div>
 
                 <button
                   type="button"
@@ -12692,12 +12611,7 @@ export function App() {
                     lineHeight: 1.45,
                   }}
                 >
-                  {t('Set a new temporary password for this user. All active sessions for this account will be signed out immediately, and you can send the new password via free WhatsApp link.')}
-                  {adminResetTargetUser.contact_number && (
-                    <div style={{ marginTop: '6px', fontWeight: 700, color: 'var(--color-text-primary)' }}>
-                      WhatsApp: {adminResetTargetUser.contact_number}
-                    </div>
-                  )}
+                  {t('Set a new temporary password for this user. All active sessions for this account will be signed out immediately.')}
                 </div>
 
                 {adminResetError && (
@@ -22458,7 +22372,7 @@ export function App() {
               <ListRow
                 icon={<User size={18} />}
                 title={t('Edit Profile & Nickname')}
-                subtitle={user.contact_number ? `${t('Phone')}: ${user.contact_number}` : t('Update contact phone or nickname')}
+                subtitle={t('Update display nickname or profile photo')}
                 showChevron
                 onClick={handleOpenProfileModal}
               />
@@ -22540,11 +22454,6 @@ export function App() {
                     {user.department_name || `Group #${user.department_id}`}
                   </span>
                 </div>
-                {user.contact_number && (
-                  <div className="type-caption" style={{ color: 'var(--color-text-secondary)', marginTop: '2px' }}>
-                    {user.contact_number}
-                  </div>
-                )}
                 <div style={{ marginTop: '4px', display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                   <StatusBadge label={`Role: ${getUserRoleDisplayLabel(user)}`} tone="blue" />
                   {isDeptAdmin && <StatusBadge label={t('Company Car + Shuttle')} tone="blue" />}
@@ -22562,35 +22471,6 @@ export function App() {
             </button>
           </div>
 
-          {!user.contact_number && (
-            <div
-              id="profile-missing-phone-banner"
-              style={{
-                padding: '12px 14px',
-                borderRadius: 'var(--radius-card)',
-                background: 'rgba(217, 119, 6, 0.1)',
-                border: '1px solid rgba(217, 119, 6, 0.35)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: '12px',
-                flexWrap: 'wrap',
-              }}
-            >
-              <div style={{ fontSize: '12.5px', color: 'var(--color-text-primary)', lineHeight: 1.45, flex: '1 1 200px' }}>
-                <strong>{t('WhatsApp Phone Required for Recovery')}:</strong>{' '}
-                {t('Add your WhatsApp / mobile phone number so the Administrator can verify and send password resets if needed.')}
-              </div>
-              <button
-                type="button"
-                className="gf-btn gf-btn-primary gf-btn-sm"
-                onClick={handleOpenProfileModal}
-              >
-                {t('Add Phone Number')}
-              </button>
-            </div>
-          )}
-
           <div>
             <ListRow
               icon={<Settings size={18} />}
@@ -22603,7 +22483,7 @@ export function App() {
             <ListRow
               icon={<User size={18} />}
               title={t('Edit Profile & Details')}
-              subtitle={user.contact_number ? `${t('Phone')}: ${user.contact_number}` : t('Update display nickname, phone & photo')}
+              subtitle={t('Update display nickname & photo')}
               showChevron
               onClick={handleOpenProfileModal}
             />

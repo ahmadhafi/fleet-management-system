@@ -32,6 +32,7 @@ import {
 import { registerShuttleBillingRoutes } from './shuttle-billing-routes.ts';
 import { analyzeWaveRouteMerging } from '../utils/shuttleAiOptimizer.ts';
 import { calculateTrafficFlowRoute, routeHaversineKm } from './route-flow.ts';
+import { canSeeUnmaskedDepartment, maskDepartmentName } from './privacy.ts';
 
 function getTodayWibDateStr(): string {
   const now = new Date();
@@ -69,6 +70,8 @@ const shuttleRouteCache = new Map<
     trafficFlowVerified: boolean;
   }
 >();
+
+const geminiNarrativeCache = new Map<string, { expiresAt: number; en: string; id: string }>();
 
 /**
  * Fetches a strict main-road / arterial driving path for Shuttle Buses that strictly obeys
@@ -158,12 +161,12 @@ async function calculateMainRoadBusRoute(
     };
   }
 
-  if (shuttleRouteCache.size >= 150) {
+  if (shuttleRouteCache.size >= 400) {
     const firstKey = shuttleRouteCache.keys().next().value;
     if (firstKey) shuttleRouteCache.delete(firstKey);
   }
   shuttleRouteCache.set(cacheKey, {
-    expiresAt: Date.now() + 15 * 60_000,
+    expiresAt: Date.now() + 6 * 60 * 60_000,
     ...resolved,
   });
 
@@ -1161,11 +1164,10 @@ export function registerShuttleRoutes(app: Express): void {
 
   app.post('/api/shuttle/bus-drivers', requireAuth, requireRoles(['ADM', 'FM', 'HWS']), (req: Request, res: Response) => {
     const db = getDb();
-    const { nickname, group_username, password, contact_number, shuttle_bus_id, bus_code } = req.body ?? {};
+    const { nickname, group_username, password, shuttle_bus_id, bus_code } = req.body ?? {};
     const cleanNick = String(nickname || '').trim();
     const cleanUser = String(group_username || '').trim();
     const cleanPass = String(password || '').trim();
-    const cleanPhone = String(contact_number || '').trim();
 
     if (!cleanNick || !cleanUser || cleanPass.length < 6) {
       res.status(400).json({ error: 'Driver name, username, and password (min 6 chars) are required' });
@@ -1199,7 +1201,7 @@ export function registerShuttleRoutes(app: Express): void {
           `INSERT INTO users (
             nickname, group_username, password_hash, role, driver_kind, shuttle_bus_id,
             is_department_admin, department_id, approval_status, approved_by, approved_at, is_active, contact_number
-          ) VALUES (?, ?, ?, 'DRV', 'SHUTTLE_BUS', ?, 0, ?, 'APPROVED', ?, datetime('now'), 1, ?)`
+          ) VALUES (?, ?, ?, 'DRV', 'SHUTTLE_BUS', ?, 0, ?, 'APPROVED', ?, datetime('now'), 1, NULL)`
         )
         .run(
           cleanNick,
@@ -1207,8 +1209,7 @@ export function registerShuttleRoutes(app: Express): void {
           hashPassword(cleanPass),
           resolvedBus ? resolvedBus.id : null,
           driverDeptId,
-          req.user!.id,
-          cleanPhone || '+62-800-0000'
+          req.user!.id
         );
       newUserId = Number(ins.lastInsertRowid);
 
@@ -1223,7 +1224,7 @@ export function registerShuttleRoutes(app: Express): void {
     const created = db
       .prepare(
         `SELECT u.id, u.nickname, u.group_username, u.role, u.driver_kind, u.shuttle_bus_id,
-                u.contact_number, u.is_active, sb.bus_code, sb.vendor_name
+                NULL as contact_number, u.is_active, sb.bus_code, sb.vendor_name
          FROM users u
          LEFT JOIN shuttle_buses sb ON sb.id = u.shuttle_bus_id
          WHERE u.id = ?`
@@ -1245,7 +1246,7 @@ export function registerShuttleRoutes(app: Express): void {
       return;
     }
 
-    const { nickname, contact_number, password, shuttle_bus_id, is_active } = req.body ?? {};
+    const { nickname, password, shuttle_bus_id, is_active } = req.body ?? {};
     runInTransaction(db, () => {
       const nextBusId = shuttle_bus_id !== undefined ? (shuttle_bus_id ? Number(shuttle_bus_id) : null) : existing.shuttle_bus_id;
       if (shuttle_bus_id !== undefined) {
@@ -1265,11 +1266,10 @@ export function registerShuttleRoutes(app: Express): void {
       const passwordChanged = Boolean(password && String(password).trim().length >= 6);
       db.prepare(
         `UPDATE users
-         SET nickname = ?, contact_number = ?, shuttle_bus_id = ?, is_active = ?
+         SET nickname = ?, contact_number = NULL, shuttle_bus_id = ?, is_active = ?
          WHERE id = ?`
       ).run(
         nickname !== undefined ? String(nickname).trim() : existing.nickname,
-        contact_number !== undefined ? String(contact_number).trim() : existing.contact_number,
         nextBusId,
         nextIsActive,
         targetUserId
@@ -1285,7 +1285,7 @@ export function registerShuttleRoutes(app: Express): void {
     const updated = db
       .prepare(
         `SELECT u.id, u.nickname, u.group_username, u.role, u.driver_kind, u.shuttle_bus_id,
-                u.contact_number, u.is_active, sb.bus_code, sb.vendor_name
+                NULL as contact_number, u.is_active, sb.bus_code, sb.vendor_name
          FROM users u
          LEFT JOIN shuttle_buses sb ON sb.id = u.shuttle_bus_id
          WHERE u.id = ?`
@@ -3116,37 +3116,68 @@ export function registerShuttleRoutes(app: Express): void {
     });
 
     // Optional live Gemini API narrative enhancement when GEMINI_API_KEY is set on cPanel (non-blocking 3s timeout)
+    // Cached for 6 hours per SHA-256 wave+suggestions fingerprint so repeated refreshes waste ZERO LLM calls!
     const geminiKey = String(process.env.GEMINI_API_KEY || '').trim();
     if (geminiKey && insight.suggestions.length > 0 && req.query.skip_llm !== '1') {
-      try {
-        const compactPrompt = `You are a corporate Shuttle Bus Fleet Manager advisor. Given this wave (${wave.departure_time} WIB ${wave.direction}), baseline ${insight.baselineBusCount} buses (${insight.baselineLoadFactorPct}% load) can be merged into ${insight.optimizedBusCount} buses (${insight.optimizedLoadFactorPct}% load), saving Rp ${insight.potentialSavingsIdr.toLocaleString('id-ID')}. Suggestions: ${insight.suggestions
-          .map((s) => `${s.sourceBusCodes[0]}+${s.sourceBusCodes[1]} -> ${s.mergedRouteLabel} (${s.combinedPassengers}/${s.targetSeatCapacity} pax, +${s.estimatedDetourKm}km/+${s.estimatedExtraMinutes}min)`)
-          .join('; ')}. Return JSON ONLY: {"en":"1 concise executive sentence","id":"1 kalimat ringkas eksekutif dalam Bahasa Indonesia"}.`;
-        const resp = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              contents: [{ parts: [{ text: compactPrompt }] }],
-              generationConfig: { temperature: 0.2, maxOutputTokens: 200 },
-            }),
-            signal: AbortSignal.timeout(3000),
+      const promptFingerprint = crypto
+        .createHash('sha256')
+        .update(
+          JSON.stringify({
+            w: waveId,
+            t: wave.departure_time,
+            d: wave.direction,
+            b: insight.baselineBusCount,
+            o: insight.optimizedBusCount,
+            s: insight.suggestions.map((s) => [s.sourceBusCodes, s.mergedRouteLabel, s.combinedPassengers, s.estimatedDetourKm]),
+          })
+        )
+        .digest('hex');
+
+      const cachedNar = geminiNarrativeCache.get(promptFingerprint);
+      if (cachedNar && cachedNar.expiresAt > Date.now()) {
+        insight.aiSummaryEn = cachedNar.en;
+        insight.aiSummaryId = cachedNar.id;
+        insight.engine = 'GEMINI_ENHANCED';
+      } else {
+        try {
+          const compactPrompt = `You are a corporate Shuttle Bus Fleet Manager advisor. Given this wave (${wave.departure_time} WIB ${wave.direction}), baseline ${insight.baselineBusCount} buses (${insight.baselineLoadFactorPct}% load) can be merged into ${insight.optimizedBusCount} buses (${insight.optimizedLoadFactorPct}% load), saving Rp ${insight.potentialSavingsIdr.toLocaleString('id-ID')}. Suggestions: ${insight.suggestions
+            .map((s) => `${s.sourceBusCodes[0]}+${s.sourceBusCodes[1]} -> ${s.mergedRouteLabel} (${s.combinedPassengers}/${s.targetSeatCapacity} pax, +${s.estimatedDetourKm}km/+${s.estimatedExtraMinutes}min)`)
+            .join('; ')}. Return JSON ONLY: {"en":"1 concise executive sentence","id":"1 kalimat ringkas eksekutif dalam Bahasa Indonesia"}.`;
+          const resp = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                contents: [{ parts: [{ text: compactPrompt }] }],
+                generationConfig: { temperature: 0.2, maxOutputTokens: 200 },
+              }),
+              signal: AbortSignal.timeout(3000),
+            }
+          );
+          if (resp.ok) {
+            const data = (await resp.json()) as any;
+            const rawText = String(data?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
+            const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+            if (jsonMatch) {
+              const parsed = JSON.parse(jsonMatch[0]);
+              if (typeof parsed.en === 'string' && parsed.en.trim()) insight.aiSummaryEn = parsed.en.trim();
+              if (typeof parsed.id === 'string' && parsed.id.trim()) insight.aiSummaryId = parsed.id.trim();
+              insight.engine = 'GEMINI_ENHANCED';
+              if (geminiNarrativeCache.size >= 150) {
+                const firstKey = geminiNarrativeCache.keys().next().value;
+                if (firstKey) geminiNarrativeCache.delete(firstKey);
+              }
+              geminiNarrativeCache.set(promptFingerprint, {
+                expiresAt: Date.now() + 6 * 60 * 60_000,
+                en: insight.aiSummaryEn,
+                id: insight.aiSummaryId,
+              });
+            }
           }
-        );
-        if (resp.ok) {
-          const data = (await resp.json()) as any;
-          const rawText = String(data?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
-          const jsonMatch = rawText.match(/\{[\s\S]*\}/);
-          if (jsonMatch) {
-            const parsed = JSON.parse(jsonMatch[0]);
-            if (typeof parsed.en === 'string' && parsed.en.trim()) insight.aiSummaryEn = parsed.en.trim();
-            if (typeof parsed.id === 'string' && parsed.id.trim()) insight.aiSummaryId = parsed.id.trim();
-            insight.engine = 'GEMINI_ENHANCED';
-          }
+        } catch {
+          // Fallback seamlessly to SMART_LOCAL built-in optimizer
         }
-      } catch {
-        // Fallback seamlessly to SMART_LOCAL built-in optimizer
       }
     }
 
@@ -3858,7 +3889,7 @@ export function registerShuttleRoutes(app: Express): void {
       const reachedStopIds = parseJsonArray<number>(r.reached_stop_ids_json, []);
       const orders = db
         .prepare(
-          `SELECT o.*, u.nickname as passenger_name, u.contact_number as passenger_phone, d.name as department_name
+          `SELECT o.*, u.nickname as passenger_name, NULL as passenger_phone, d.name as department_name
            FROM shuttle_orders o
            JOIN users u ON u.id = o.user_id
            LEFT JOIN departments d ON d.id = u.department_id
@@ -5773,6 +5804,13 @@ ${REPORT_PAGE_TOOLBAR_SCRIPT}
       .all(waveId) as Array<any>;
     const orders = req.user!.role === 'DRV' ? allOrders.filter((o) => allowedRunIds.has(Number(o.assigned_run_id))) : allOrders;
 
+    const allowUnmaskedDept = canSeeUnmaskedDepartment(req.user);
+    const displayDept = (raw: unknown) => {
+      const clean = String(raw || '').trim();
+      if (!clean) return '-';
+      return allowUnmaskedDept ? clean : maskDepartmentName(clean);
+    };
+
     const format = String(req.query.format || 'html').toLowerCase();
     if (format === 'pdf') {
       const lines: PdfLine[] = [
@@ -5797,7 +5835,7 @@ ${REPORT_PAGE_TOOLBAR_SCRIPT}
         }
         rOrders.forEach((o, i) => {
           lines.push({
-            text: `${i + 1}. ${o.passenger_name} (${o.department_name || '-'}) x${o.passenger_count || 1} | ${o.pickup_stop_name} -> ${o.dropoff_stop_name}`,
+            text: `${i + 1}. ${o.passenger_name} (${displayDept(o.department_name)}) x${o.passenger_count || 1} | ${o.pickup_stop_name} -> ${o.dropoff_stop_name}`,
             size: 9,
           });
         });
@@ -5838,7 +5876,7 @@ ${REPORT_PAGE_TOOLBAR_SCRIPT}
                   <tr>
                     <td>${i + 1}</td>
                     <td><strong>${esc(o.passenger_name)}</strong></td>
-                    <td>${esc(o.department_name || '-')}</td>
+                    <td>${esc(displayDept(o.department_name))}</td>
                     <td>${esc(o.passenger_count || 1)}</td>
                     <td>${esc(o.pickup_stop_name)}</td>
                     <td>${esc(o.dropoff_stop_name)}</td>
@@ -5929,6 +5967,7 @@ ${REPORT_PAGE_TOOLBAR_SCRIPT}
       )
       .all(waveId) as Array<any>;
 
+    const allowUnmaskedCsvDept = canSeeUnmaskedDepartment(req.user);
     const csvCell = (val: unknown) => {
       const raw = String(val ?? '');
       const safe = /^[=+@\t\r]/.test(raw) || (/^-.+/.test(raw) && !/^-\d+(\.\d+)?$/.test(raw)) ? `'${raw}` : raw;
@@ -5948,7 +5987,7 @@ ${REPORT_PAGE_TOOLBAR_SCRIPT}
           r.route_label || '-',
           r.ticket_code || '-',
           r.passenger_name,
-          r.department_name || '-',
+          r.department_name ? (allowUnmaskedCsvDept ? r.department_name : maskDepartmentName(r.department_name)) : '-',
           r.passenger_count || 1,
           r.pickup_stop,
           r.dropoff_stop,

@@ -30,11 +30,51 @@ declare global {
   }
 }
 
-const TOKEN_SECRET = process.env.SESSION_SECRET || 'fms-internal-hmac-secret-2026-secure-key';
+let cachedDynamicSecret: string | null = null;
+let cachedSecretDbRef: unknown = null;
+
+function getSessionHmacSecret(): string {
+  const envSecret = String(process.env.SESSION_SECRET || '').trim();
+  if (envSecret.length >= 16) return envSecret;
+
+  const db = getDb();
+  if (cachedDynamicSecret && cachedSecretDbRef === db) {
+    return cachedDynamicSecret;
+  }
+  try {
+    const row = db
+      .prepare("SELECT value FROM system_settings WHERE key = 'session_hmac_secret'")
+      .get() as { value?: string } | undefined;
+    if (row?.value && row.value.length >= 32) {
+      cachedDynamicSecret = row.value;
+      cachedSecretDbRef = db;
+      return cachedDynamicSecret;
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    db.prepare(
+      "INSERT OR REPLACE INTO system_settings (key, value, updated_at) VALUES ('session_hmac_secret', ?, datetime('now'))"
+    ).run(generated);
+    cachedDynamicSecret = generated;
+    cachedSecretDbRef = db;
+    return generated;
+  } catch {
+    // Fallback strictly to ephemeral per-process 256-bit random secret (never a hardcoded string)
+    if (!cachedDynamicSecret) {
+      cachedDynamicSecret = crypto.randomBytes(32).toString('hex');
+    }
+    return cachedDynamicSecret;
+  }
+}
+
+/** One-way SHA-256 hash for storing session keys at rest in SQLite (prevents session hijacking from DB dumps). */
+export function hashSessionKey(sessionId: string): string {
+  if (sessionId.startsWith('sha256:')) return sessionId;
+  return `sha256:${crypto.createHash('sha256').update(sessionId).digest('hex')}`;
+}
 
 export function createSessionToken(userId: number, sessionId: string): string {
   const payload = `${sessionId}.${userId}`;
-  const sig = crypto.createHmac('sha256', TOKEN_SECRET).update(payload).digest('hex');
+  const sig = crypto.createHmac('sha256', getSessionHmacSecret()).update(payload).digest('hex');
   return `${payload}.${sig}`;
 }
 
@@ -43,7 +83,7 @@ export function verifySignedToken(rawToken: string): { sessionId: string; userId
   if (parts.length !== 3) return null;
   const [sessionId, userIdStr, sig] = parts;
   const payload = `${sessionId}.${userIdStr}`;
-  const expectedSig = crypto.createHmac('sha256', TOKEN_SECRET).update(payload).digest('hex');
+  const expectedSig = crypto.createHmac('sha256', getSessionHmacSecret()).update(payload).digest('hex');
   const sigBuf = Buffer.from(sig, 'utf8');
   const expectedBuf = Buffer.from(expectedSig, 'utf8');
   if (sigBuf.length !== expectedBuf.length) return null;
@@ -93,8 +133,11 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
 
   const parsed = verifySignedToken(rawToken);
   const sessionKey = parsed ? parsed.sessionId : rawToken;
+  const hashedSessionKey = hashSessionKey(sessionKey);
 
-  const session = db.prepare('SELECT * FROM sessions WHERE token = ?').get(sessionKey) as
+  const session = db
+    .prepare('SELECT * FROM sessions WHERE token = ? OR token = ? LIMIT 1')
+    .get(hashedSessionKey, sessionKey) as
     | {
         token: string;
         user_id: number;
@@ -134,7 +177,7 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
            COALESCE(u.shuttle_bus_id, sb.id) as shuttle_bus_id,
            sb.bus_code as shuttle_bus_code,
            u.department_id, d.name as department_name, u.approval_status, u.is_active,
-           COALESCE(u.contact_number, dp.contact_number, '') as contact_number,
+           NULL as contact_number,
            COALESCE(u.photo_url, dp.photo_url) as photo_url,
            dp.id as driver_profile_id
     FROM users u
@@ -154,12 +197,12 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
     return;
   }
 
+  const storedTokenKey = session ? session.token : hashedSessionKey;
   const isDriver = user.role === 'DRV';
   if (!session && parsed && process.env.VERCEL) {
     const hydrateTtlMs = isDriver ? 10 * 365 * 24 * 3600 * 1000 : 24 * 3600 * 1000;
-    // Re-hydrate session on cold Vercel serverless instance if valid HMAC token
     db.prepare('INSERT OR IGNORE INTO sessions (token, user_id, created_at, last_active_at, expires_at, revoked) VALUES (?, ?, ?, ?, ?, 0)').run(
-      parsed.sessionId,
+      hashedSessionKey,
       parsed.userId,
       now,
       now,
@@ -174,7 +217,7 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
 
     if (!isDriver) {
       if (now > session.expires_at || now - session.last_active_at > idleTimeoutMs) {
-        db.prepare('UPDATE sessions SET revoked = 1 WHERE token = ?').run(sessionKey);
+        db.prepare('UPDATE sessions SET revoked = 1 WHERE token = ?').run(storedTokenKey);
         res.status(401).json({
           error: 'Session expired due to inactivity (AUTH-07)',
           code: 'SESSION_IDLE_EXPIRED',
@@ -182,15 +225,15 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
         return;
       }
       if (!isPassivePoll) {
-        db.prepare('UPDATE sessions SET last_active_at = ? WHERE token = ?').run(now, sessionKey);
+        db.prepare('UPDATE sessions SET last_active_at = ? WHERE token = ?').run(now, storedTokenKey);
       }
     } else if (!isPassivePoll) {
-      db.prepare('UPDATE sessions SET last_active_at = ? WHERE token = ?').run(now, sessionKey);
+      db.prepare('UPDATE sessions SET last_active_at = ? WHERE token = ?').run(now, storedTokenKey);
     }
   }
 
   req.user = user;
-  req.sessionToken = sessionKey;
+  req.sessionToken = storedTokenKey;
   next();
 }
 

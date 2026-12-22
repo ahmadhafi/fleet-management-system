@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { getDb, hashPassword, verifyPassword, runInTransaction, findDriverGroupId, ensureDriverGroup, resolveAppRoot, type AppDatabase } from './db.ts';
 import { ensureSqlEngineLoaded, isSqlEngineReady } from './sqlite-compat.ts';
@@ -8,11 +9,13 @@ import {
   blockShuttleDriverFromCompanyCar,
   canBookCompanyCar,
   createSessionToken,
+  hashSessionKey,
   isDepartmentAdminUser,
   isPrivilegedRole,
   requireAuth,
   requireRoles,
 } from './auth.ts';
+import { securityAndZeroPidMiddleware } from './privacy.ts';
 import { recordAudit } from './audit.ts';
 import { ensureVapidKeys, notifyAdmins, notifyRole, sendUserNotification } from './push.ts';
 import { checkDriverConflict, checkVehicleConflict } from './conflict.ts';
@@ -263,20 +266,66 @@ export function closeAllLiveStreams(): void {
 
 export function createApp() {
   const app = express();
+  app.disable('x-powered-by');
   app.set('trust proxy', true);
 
   // Security headers (NFR-02, NFR-04, TC-SEC-01) - Comprehensive Cyber Defense
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
-    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     res.setHeader('X-XSS-Protection', '1; mode=block');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+    res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
     res.setHeader(
       'Content-Security-Policy',
       "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://translate.google.com https://translate.googleapis.com https://translate-pa.googleapis.com https://www.gstatic.com https://ssl.gstatic.com; style-src 'self' 'unsafe-inline' https://translate.google.com https://translate.googleapis.com https://www.gstatic.com https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com https://ssl.gstatic.com; img-src 'self' data: blob: https://*.basemaps.cartocdn.com https://server.arcgisonline.com https://*.arcgisonline.com https://*.opentopomap.org https://*.maptiler.com https://api.maptiler.com https://*.openstreetmap.org https://www.google.com https://*.google.com https://translate.google.com https://translate.googleapis.com https://www.gstatic.com https://ssl.gstatic.com; connect-src 'self' https://api.maptiler.com https://nominatim.openstreetmap.org https://photon.komoot.io https://geocode.arcgis.com https://router.project-osrm.org https://routing.openstreetmap.de https://valhalla1.openstreetmap.de https://translate.googleapis.com https://translate-pa.googleapis.com https://translate.google.com; frame-src 'self' https://translate.google.com https://translate.googleapis.com; frame-ancestors 'none'; form-action 'self'; base-uri 'self';"
     );
     res.setHeader('Permissions-Policy', 'camera=(self), geolocation=(self), microphone=()');
+    next();
+  });
+
+  // Built-in lightweight gzip compression for JSON/HTML/JS/CSS responses > 1KB (saves ~75% server bandwidth at zero npm cost)
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const acceptEnc = String(req.headers['accept-encoding'] || '');
+    const reqPath = String(req.originalUrl || req.path || '');
+    if (!acceptEnc.includes('gzip') || reqPath.includes('/api/live/stream') || reqPath.startsWith('/api/maps/tiles/')) {
+      next();
+      return;
+    }
+    const origSend = res.send.bind(res);
+    res.send = ((body?: any) => {
+      if (res.headersSent || res.getHeader('Content-Encoding')) {
+        return origSend(body);
+      }
+      const cType = String(res.getHeader('Content-Type') || '');
+      const compressible =
+        !cType ||
+        cType.includes('application/json') ||
+        cType.includes('text/') ||
+        cType.includes('application/javascript');
+      if (!compressible || body == null) {
+        return origSend(body);
+      }
+      const buf = Buffer.isBuffer(body)
+        ? body
+        : typeof body === 'string'
+        ? Buffer.from(body, 'utf8')
+        : null;
+      if (!buf || buf.length < 1024) {
+        return origSend(body);
+      }
+      try {
+        const gz = zlib.gzipSync(buf, { level: 6 });
+        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Vary', 'Accept-Encoding');
+        res.setHeader('Content-Length', String(gz.length));
+        return origSend(gz);
+      } catch {
+        return origSend(body);
+      }
+    }) as Response['send'];
     next();
   });
 
@@ -329,16 +378,18 @@ export function createApp() {
     next();
   });
 
-  // Built-in MapTiler API Key & Multi-Provider Map Tile Proxy (Streets, Satellite, Terrain)
+  // Zero-PID Response Scrubber (removes email/phone/PII & masks passenger Dept Name for non-ADM/FM/HWS) + Prototype Pollution Guard
+  app.use(securityAndZeroPidMiddleware);
+
+  // Multi-Provider Map Tile Proxy (Streets, Satellite, Terrain) — zero hardcoded or leaked API keys
   // Mounted before rate limiter so concurrent Leaflet tile loads never trigger HTTP 429
-  const DEFAULT_MAPTILER_API_KEY = process.env.MAPTILER_API_KEY || process.env.VITE_MAPTILER_API_KEY || 'KHmsrWcJhgdZjirijNbw';
+  const DEFAULT_MAPTILER_API_KEY = String(process.env.MAPTILER_API_KEY || '').trim();
   const tileBinaryCache = new Map<string, { buffer: Buffer; contentType: string; expiresAt: number }>();
 
   app.get('/api/maps/config', (_req: Request, res: Response) => {
     res.json({
-      provider: 'MapTiler + Google Maps + CartoDB + OpenStreetMap',
+      provider: 'Google Maps + CartoDB + OpenStreetMap' + (DEFAULT_MAPTILER_API_KEY ? ' + MapTiler' : ''),
       apiKeyConfigured: Boolean(DEFAULT_MAPTILER_API_KEY),
-      apiKey: DEFAULT_MAPTILER_API_KEY,
       tileProxyUrl: '/api/maps/tiles/{layer}/{z}/{x}/{y}',
     });
   });
@@ -348,7 +399,7 @@ export function createApp() {
     const z = Math.max(0, Math.min(22, parseInt(String(req.params.z), 10) || 12));
     const x = Math.max(0, parseInt(String(req.params.x), 10) || 0);
     const y = Math.max(0, parseInt(String(req.params.y).replace(/\.(png|jpg|jpeg|webp)$/i, ''), 10) || 0);
-    const customKey = typeof req.query.key === 'string' && req.query.key.trim() ? req.query.key.trim() : DEFAULT_MAPTILER_API_KEY;
+    const customKey = DEFAULT_MAPTILER_API_KEY;
 
     const cacheKey = `${layer}:${z}:${x}:${y}`;
     const cached = tileBinaryCache.get(cacheKey);
@@ -368,19 +419,19 @@ export function createApp() {
         ? [
             `https://mt${subGoogle}.google.com/vt/lyrs=y&x=${x}&y=${y}&z=${z}`,
             `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`,
-            ...(customKey && customKey !== DEFAULT_MAPTILER_API_KEY ? [`https://api.maptiler.com/maps/hybrid/256/${z}/${x}/${y}.jpg?key=${encodeURIComponent(customKey)}`] : []),
+            ...(customKey ? [`https://api.maptiler.com/maps/hybrid/256/${z}/${x}/${y}.jpg?key=${encodeURIComponent(customKey)}`] : []),
           ]
         : layer === 'terrain'
         ? [
             `https://mt${subGoogle}.google.com/vt/lyrs=p&x=${x}&y=${y}&z=${z}`,
             `https://${subOsm}.tile.openstreetmap.org/${z}/${x}/${y}.png`,
-            ...(customKey && customKey !== DEFAULT_MAPTILER_API_KEY ? [`https://api.maptiler.com/maps/outdoor-v2/256/${z}/${x}/${y}.png?key=${encodeURIComponent(customKey)}`] : []),
+            ...(customKey ? [`https://api.maptiler.com/maps/outdoor-v2/256/${z}/${x}/${y}.png?key=${encodeURIComponent(customKey)}`] : []),
           ]
         : [
             `https://mt${subGoogle}.google.com/vt/lyrs=m&x=${x}&y=${y}&z=${z}`,
             `https://${subCarto}.basemaps.cartocdn.com/rastertiles/voyager/${z}/${x}/${y}.png`,
             `https://${subOsm}.tile.openstreetmap.org/${z}/${x}/${y}.png`,
-            ...(customKey && customKey !== DEFAULT_MAPTILER_API_KEY ? [`https://api.maptiler.com/maps/streets-v2/256/${z}/${x}/${y}.png?key=${encodeURIComponent(customKey)}`] : []),
+            ...(customKey ? [`https://api.maptiler.com/maps/streets-v2/256/${z}/${x}/${y}.png?key=${encodeURIComponent(customKey)}`] : []),
           ];
 
     for (const url of candidateUrls) {
@@ -516,14 +567,14 @@ export function createApp() {
   // 1. AUTHENTICATION & ACCOUNT REGISTRATION (AUTH-01 to AUTH-08, Revision #2)
   // ============================================================================
 
-  // Privacy-first registration: requires ONLY nickname, department_id, group_username, password
+  // Privacy-first Zero-PID registration: requires ONLY nickname, department_id, group_username, password (NO email, phone, or full name)
   app.post('/api/auth/register', (req: Request, res: Response) => {
     if (!checkPublicAuthRateLimit(req, 'register', 25)) {
       res.status(429).json({ error: 'Too many registration attempts from this IP. Please wait a few minutes.' });
       return;
     }
     const db = getDb();
-    const { nickname, department_id, group_username, password, requested_role, driver_kind, contact_number, vendor_note } = req.body ?? {};
+    const { nickname, department_id, group_username, password, requested_role, driver_kind, vendor_note } = req.body ?? {};
 
     if (!nickname || typeof nickname !== 'string' || !nickname.trim()) {
       res.status(400).json({ error: 'Nickname is required' });
@@ -535,11 +586,6 @@ export function createApp() {
     }
     if (!password || typeof password !== 'string' || password.length < 6) {
       res.status(400).json({ error: 'Password must be at least 6 characters' });
-      return;
-    }
-    const cleanContact = contact_number !== undefined && contact_number !== null ? String(contact_number).trim() : '';
-    if (contact_number !== undefined && cleanContact.replace(/\D/g, '').length < 8) {
-      res.status(400).json({ error: 'Valid WhatsApp / mobile phone number (at least 8 digits) is required' });
       return;
     }
 
@@ -574,12 +620,13 @@ export function createApp() {
       return;
     }
 
+    // Zero-PID: contact_number is ALWAYS stored as NULL
     const result = db
       .prepare(
         `INSERT INTO users (nickname, group_username, password_hash, role, driver_kind, shuttle_bus_id, is_department_admin, department_id, approval_status, is_active, contact_number)
-         VALUES (?, ?, ?, ?, ?, NULL, 0, ?, 'PENDING_APPROVAL', 1, ?)`
+         VALUES (?, ?, ?, ?, ?, NULL, 0, ?, 'PENDING_APPROVAL', 1, NULL)`
       )
-      .run(nickname.trim(), group_username.trim(), hashPassword(password), role, resolvedDriverKind, deptId, cleanContact || null);
+      .run(nickname.trim(), group_username.trim(), hashPassword(password), role, resolvedDriverKind, deptId);
 
     const newUserId = Number(result.lastInsertRowid);
 
@@ -590,7 +637,6 @@ export function createApp() {
       role,
       driver_kind: resolvedDriverKind,
       vendor_note: cleanVendorNote || null,
-      contact_number: cleanContact || null,
       approval_status: 'PENDING_APPROVAL',
     });
 
@@ -598,7 +644,7 @@ export function createApp() {
       const notifPayload = {
         triggerType: 'SHUTTLE_BUS_DRIVER_REGISTRATION_PENDING',
         title: 'New Shuttle Bus Driver Registration Pending Approval',
-        body: `${nickname.trim()} (@${group_username.trim()}${cleanContact ? `, WA: ${cleanContact}` : ''}${cleanVendorNote ? `, Bus/Vendor: ${cleanVendorNote}` : ''}) registered as a Shuttle Bus Driver. Approve & assign to a Bus or Flexible Pool in Shuttle Bus -> Buses & Drivers.`,
+        body: `${nickname.trim()} (@${group_username.trim()}${cleanVendorNote ? `, Bus/Vendor: ${cleanVendorNote}` : ''}) registered as a Shuttle Bus Driver. Approve & assign to a Bus or Flexible Pool in Shuttle Bus -> Buses & Drivers.`,
         relatedEntityType: 'USER',
         relatedEntityId: newUserId,
       };
@@ -609,7 +655,7 @@ export function createApp() {
       notifyAdmins(db, {
         triggerType: 'USER_REGISTRATION_PENDING',
         title: 'New Account Registration Pending Approval',
-        body: `${nickname.trim()} (@${group_username.trim()}, ${dept.name}${cleanContact ? `, WA: ${cleanContact}` : ''}) registered and awaits Administrator approval.`,
+        body: `${nickname.trim()} (@${group_username.trim()}, ${dept.name}) registered and awaits Administrator approval.`,
         relatedEntityType: 'USER',
         relatedEntityId: newUserId,
       });
@@ -623,7 +669,6 @@ export function createApp() {
       role,
       driver_kind: resolvedDriverKind,
       vendor_note: cleanVendorNote || null,
-      contact_number: cleanContact || null,
       approval_status: 'PENDING_APPROVAL',
       message: isShuttleBusDriverReq
         ? 'Shuttle Bus Driver registration submitted. A Fleet Manager or Administrator must approve your account and assign your bus / Flexible Pool before you can sign in.'
@@ -631,57 +676,43 @@ export function createApp() {
     });
   });
 
-  // Public Forgot Password Request (Admin-assisted direct reset + free WhatsApp Admin contact link)
+  // Zero-PID Public Forgot Password Request (uses username + optional nickname; zero personal phone/email required or leaked)
   app.post('/api/auth/forgot-password', (req: Request, res: Response) => {
     if (!checkPublicAuthRateLimit(req, 'forgot-password', 20)) {
       res.status(429).json({ error: 'Too many password reset requests from this IP. Please wait a few minutes.' });
       return;
     }
     const db = getDb();
-    const { group_username, username, contact_number, notes } = req.body ?? {};
+    const { group_username, username, nickname, notes } = req.body ?? {};
     const rawUser = String(group_username || username || '').trim();
-    const rawPhone = String(contact_number || '').trim();
+    const rawNick = nickname ? String(nickname).trim() : '';
     const cleanNotes = notes ? String(notes).trim().slice(0, 300) : '';
 
     if (!rawUser) {
       res.status(400).json({ error: 'Username is required' });
       return;
     }
-    const inputDigits = rawPhone.replace(/\D/g, '');
-    if (inputDigits.length < 8) {
-      res.status(400).json({ error: 'Valid WhatsApp / phone number (at least 8 digits) is required' });
-      return;
-    }
 
     const userRow = db
       .prepare(
         `SELECT u.id, u.nickname, u.group_username, u.role, u.is_active,
-                COALESCE(NULLIF(TRIM(u.contact_number), ''), dp.contact_number, '') as stored_phone,
                 d.name as department_name
          FROM users u
          LEFT JOIN departments d ON d.id = u.department_id
-         LEFT JOIN driver_profiles dp ON dp.user_id = u.id
          WHERE LOWER(u.group_username) = LOWER(?)`
       )
       .get(rawUser) as any;
 
     if (!userRow) {
-      res.status(404).json({ error: 'Username not found. Please check your username or contact the Fleet Admin.' });
+      res.status(404).json({ error: 'Username not found. Please check your username or contact the System Admin.' });
       return;
     }
     if (userRow.is_active === 0) {
       res.status(403).json({ error: 'This account is deactivated. Please contact the Administrator.' });
       return;
     }
-
-    const normPhone = (p: string) => {
-      const d = p.replace(/\D/g, '');
-      return d.startsWith('0') ? `62${d.slice(1)}` : d;
-    };
-    const storedNorm = normPhone(String(userRow.stored_phone || ''));
-    const inputNorm = normPhone(rawPhone);
-    if (storedNorm.length >= 8 && storedNorm !== inputNorm && storedNorm.slice(-8) !== inputNorm.slice(-8)) {
-      res.status(400).json({ error: 'WhatsApp number does not match the phone number saved in your profile. Please check or contact the Fleet Admin.' });
+    if (rawNick && String(userRow.nickname || '').trim().toLowerCase() !== rawNick.toLowerCase()) {
+      res.status(400).json({ error: 'Nickname does not match this username. Please check and try again.' });
       return;
     }
 
@@ -691,8 +722,7 @@ export function createApp() {
 
     let requestId: number;
     if (existingPending) {
-      db.prepare("UPDATE password_reset_requests SET contact_number = ?, notes = ?, created_at = datetime('now') WHERE id = ?").run(
-        rawPhone,
+      db.prepare("UPDATE password_reset_requests SET contact_number = '', notes = ?, created_at = datetime('now') WHERE id = ?").run(
         cleanNotes || null,
         existingPending.id
       );
@@ -701,33 +731,28 @@ export function createApp() {
       const ins = db
         .prepare(
           `INSERT INTO password_reset_requests (user_id, group_username, contact_number, notes, status)
-           VALUES (?, ?, ?, ?, 'PENDING')`
+           VALUES (?, ?, '', ?, 'PENDING')`
         )
-        .run(userRow.id, userRow.group_username, rawPhone, cleanNotes || null);
+        .run(userRow.id, userRow.group_username, cleanNotes || null);
       requestId = Number(ins.lastInsertRowid);
     }
 
     notifyAdmins(db, {
       triggerType: 'PASSWORD_RESET_REQUESTED',
       title: `Password Reset Request: ${userRow.nickname}`,
-      body: `${userRow.nickname} (@${userRow.group_username}, ${userRow.department_name || 'Group'}) requested a password reset. WhatsApp: ${rawPhone}.${cleanNotes ? ` Note: "${cleanNotes}"` : ''} Open Admin Console to set a new temporary password.`,
+      body: `${userRow.nickname} (@${userRow.group_username}, ${userRow.department_name || 'Group'}) requested a password reset.${cleanNotes ? ` Note: "${cleanNotes}"` : ''} Open Admin Console to set a new temporary password.`,
       relatedEntityType: 'USER',
       relatedEntityId: Number(userRow.id),
     });
 
     recordAudit(db, { id: userRow.id, group_username: userRow.group_username, role: userRow.role }, 'PASSWORD_RESET_REQUESTED', 'USER', userRow.id, null, {
       request_id: requestId,
-      contact_number: rawPhone,
     });
 
-    const waText = encodeURIComponent(
-      `Halo Admin GalaxyFleet, saya ${userRow.nickname} (@${userRow.group_username}) mengajukan reset password melalui aplikasi. Nomor WhatsApp saya: ${rawPhone}. Mohon bantuannya untuk reset password akun saya. Terima kasih.`
-    );
     res.status(201).json({
       ok: true,
       requestId,
-      message: 'Password reset request sent to the Administrator. You can also message the Admin on WhatsApp below for faster assistance.',
-      admin_whatsapp_url: `https://wa.me/6281381016286?text=${waText}`,
+      message: 'Password reset request sent to the System Administrator. Please check with your Admin for your temporary password.',
     });
   });
 
@@ -759,7 +784,7 @@ export function createApp() {
                 COALESCE(u.driver_kind, 'COMPANY_CAR') as driver_kind,
                 COALESCE(u.shuttle_bus_id, sb.id) as shuttle_bus_id,
                 sb.bus_code as shuttle_bus_code,
-                COALESCE(u.contact_number, dp.contact_number, '') as contact_number,
+                NULL as contact_number,
                 COALESCE(u.photo_url, dp.photo_url) as photo_url
          FROM users u
          LEFT JOIN departments d ON d.id = u.department_id
@@ -783,7 +808,6 @@ export function createApp() {
           driver_kind?: 'COMPANY_CAR' | 'SHUTTLE_BUS';
           shuttle_bus_id?: number | null;
           shuttle_bus_code?: string | null;
-          contact_number?: string;
           photo_url?: string | null;
         }
       | undefined;
@@ -830,12 +854,13 @@ export function createApp() {
     }
 
     const sessionId = crypto.randomBytes(24).toString('hex');
+    const hashedSessionId = hashSessionKey(sessionId);
     const isDriverRole = user.role === 'DRV';
     const sessionTtlMs = isDriverRole ? 10 * 365 * 24 * 3600 * 1000 : 24 * 3600 * 1000;
     const cookieMaxAgeMs = isDriverRole ? 365 * 24 * 3600 * 1000 : 24 * 3600 * 1000;
     const expiresAt = now + sessionTtlMs;
     db.prepare('INSERT INTO sessions (token, user_id, created_at, last_active_at, expires_at, revoked) VALUES (?, ?, ?, ?, ?, 0)').run(
-      sessionId,
+      hashedSessionId,
       user.id,
       now,
       now,
@@ -843,7 +868,7 @@ export function createApp() {
     );
 
     const signedToken = createSessionToken(user.id, sessionId);
-    recordAudit(db, user, 'USER_SIGN_IN', 'SESSION', sessionId);
+    recordAudit(db, user, 'USER_SIGN_IN', 'SESSION', hashedSessionId);
 
     const { publicKey } = ensureVapidKeys(db);
     res.cookie?.('fms_session', signedToken, {
@@ -852,6 +877,24 @@ export function createApp() {
       secure: process.env.NODE_ENV === 'production',
       maxAge: cookieMaxAgeMs,
     });
+
+    // Attach authenticated user context so Zero-PID middleware masks department_name for non-ADM/FM/HWS roles on login too
+    req.user = {
+      id: user.id,
+      nickname: user.nickname,
+      group_username: user.group_username,
+      role: user.role,
+      is_department_admin: user.is_department_admin,
+      department_id: user.department_id,
+      department_name: user.department_name,
+      approval_status: user.approval_status,
+      is_active: user.is_active,
+      driver_profile_id: user.driver_profile_id,
+      driver_kind: user.driver_kind || 'COMPANY_CAR',
+      shuttle_bus_id: user.shuttle_bus_id || null,
+      shuttle_bus_code: user.shuttle_bus_code || null,
+      photo_url: user.photo_url || null,
+    };
 
     res.json({
       token: signedToken,
@@ -869,7 +912,6 @@ export function createApp() {
         department_name: user.department_name,
         approval_status: user.approval_status,
         driver_profile_id: user.driver_profile_id,
-        contact_number: user.contact_number || '',
         photo_url: user.photo_url || null,
       },
     });
@@ -1013,22 +1055,15 @@ export function createApp() {
     res.json({ user });
   });
 
-  // User Profile: Update current account details (nickname, contact_number, photo_url; ADM can also adjust department_id)
+  // User Profile: Update current account details (Zero-PID: nickname, photo_url; ADM can also adjust department_id)
   app.patch('/api/user/profile', requireAuth, (req: Request, res: Response) => {
     const db = getDb();
     const userId = req.user!.id;
-    const { nickname, contact_number, photo_url, department_id } = req.body ?? {};
+    const { nickname, photo_url, department_id } = req.body ?? {};
 
     if (nickname !== undefined) {
       if (typeof nickname !== 'string' || nickname.trim().length < 2) {
         res.status(400).json({ error: 'Nickname must be at least 2 characters long' });
-        return;
-      }
-    }
-    if (contact_number !== undefined) {
-      const digits = String(contact_number || '').replace(/\D/g, '');
-      if (digits.length < 8) {
-        res.status(400).json({ error: 'Valid WhatsApp / mobile phone number (at least 8 digits) is required for account recovery' });
         return;
       }
     }
@@ -1047,39 +1082,36 @@ export function createApp() {
     }
 
     const trimmedNickname = nickname !== undefined ? String(nickname).trim() : undefined;
-    const trimmedContact = contact_number !== undefined ? String(contact_number).trim() : undefined;
     const cleanPhoto = photo_url !== undefined ? (photo_url ? String(photo_url) : null) : undefined;
 
-    // Update users table
-    if (trimmedNickname !== undefined || trimmedContact !== undefined || cleanPhoto !== undefined || validDeptId !== undefined) {
+    // Update users table (Zero-PID: never store personal contact_number)
+    if (trimmedNickname !== undefined || cleanPhoto !== undefined || validDeptId !== undefined) {
       db.prepare(`
         UPDATE users
         SET nickname = COALESCE(?, nickname),
-            contact_number = COALESCE(?, contact_number),
+            contact_number = NULL,
             photo_url = COALESCE(?, photo_url),
             department_id = COALESCE(?, department_id)
         WHERE id = ?
       `).run(
         trimmedNickname ?? null,
-        trimmedContact ?? null,
         cleanPhoto ?? null,
         validDeptId ?? null,
         userId
       );
     }
 
-    // If driver, sync with driver_profiles
+    // If driver, sync operational nickname & avatar with driver_profiles (Zero-PID: contact_number stays empty)
     if (req.user!.driver_profile_id) {
       db.prepare(`
         UPDATE driver_profiles
         SET full_name = COALESCE(?, full_name),
-            contact_number = COALESCE(?, contact_number),
+            contact_number = '',
             photo_url = COALESCE(?, photo_url),
             updated_at = datetime('now')
         WHERE id = ?
       `).run(
         trimmedNickname ?? null,
-        trimmedContact ?? null,
         cleanPhoto ?? null,
         req.user!.driver_profile_id
       );
@@ -1087,7 +1119,6 @@ export function createApp() {
 
     recordAudit(db, req.user, 'PROFILE_UPDATED', 'USER', userId, null, {
       nickname: trimmedNickname,
-      hasContact: Boolean(trimmedContact),
       hasPhoto: Boolean(cleanPhoto),
       ...(validDeptId !== undefined ? { department_id: validDeptId } : {}),
     });
@@ -1095,7 +1126,7 @@ export function createApp() {
     const updatedUser = db.prepare(`
       SELECT u.id, u.nickname, u.group_username, u.role, u.is_department_admin,
              u.department_id, d.name as department_name, u.approval_status, u.is_active,
-             COALESCE(u.contact_number, dp.contact_number, '') as contact_number,
+             NULL as contact_number,
              COALESCE(u.photo_url, dp.photo_url) as photo_url,
              dp.id as driver_profile_id
       FROM users u
@@ -1107,7 +1138,7 @@ export function createApp() {
     res.json({ success: true, message: 'Profile updated successfully', user: updatedUser });
   });
 
-  // User Profile: Change account password
+  // User Profile: Change account password (revokes all other active sessions on change)
   app.post('/api/user/change-password', requireAuth, (req: Request, res: Response) => {
     const db = getDb();
     const userId = req.user!.id;
@@ -1135,9 +1166,19 @@ export function createApp() {
     }
 
     const newHash = hashPassword(new_password);
-    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(newHash, userId);
+    runInTransaction(db, () => {
+      db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(newHash, userId);
+      if (req.sessionToken) {
+        db.prepare('UPDATE sessions SET revoked = 1 WHERE user_id = ? AND token != ?').run(userId, req.sessionToken);
+      } else {
+        db.prepare('UPDATE sessions SET revoked = 1 WHERE user_id = ?').run(userId);
+      }
+    });
 
-    recordAudit(db, req.user, 'PASSWORD_CHANGED', 'USER', userId, null, { timestamp: new Date().toISOString() });
+    recordAudit(db, req.user, 'PASSWORD_CHANGED', 'USER', userId, null, {
+      timestamp: new Date().toISOString(),
+      other_sessions_revoked: true,
+    });
     res.json({ success: true, message: 'Password updated successfully' });
   });
 
@@ -1154,7 +1195,8 @@ export function createApp() {
     res.json({ groups });
   });
 
-  const MAPTILER_API_KEY = process.env.MAPTILER_API_KEY || process.env.VITE_MAPTILER_API_KEY || 'KHmsrWcJhgdZjirijNbw';
+  // Zero-leak API key hygiene: MapTiler is optional and only loaded from server environment variables (never hardcoded)
+  const MAPTILER_API_KEY = String(process.env.MAPTILER_API_KEY || process.env.VITE_MAPTILER_API_KEY || '').trim();
 
   interface GeoSearchEntry {
     expiresAt: number;
@@ -1190,8 +1232,12 @@ export function createApp() {
     cache.set(key, value);
   };
 
-  // Comprehensive Nationwide Indonesian Geocoding Proxy (Local POIs + Parallel MapTiler + Nominatim + Photon + ArcGIS)
+  // Cost-Efficient Nationwide Indonesian Geocoding Proxy (Local POIs + Free ArcGIS/Nominatim/Photon; optional MapTiler fallback)
   app.get('/api/geocode/search', requireAuth, async (req: Request, res: Response) => {
+    if (!checkPublicAuthRateLimit(req, 'geocode-search', 120)) {
+      res.status(429).json({ error: 'Too many location search requests. Please wait a moment.' });
+      return;
+    }
     const q = String(req.query.q || '').trim();
     if (!q || q.length < 2) {
       res.json({ results: [] });
@@ -1303,36 +1349,6 @@ export function createApp() {
       return list;
     })();
 
-    const maptilerPromise = (async () => {
-      const proxParam = hasNear ? `&proximity=${encodeURIComponent(`${nearLon},${nearLat}`)}` : '';
-      const maptilerUrl = `https://api.maptiler.com/geocoding/${encodeURIComponent(q)}.json?key=${encodeURIComponent(
-        MAPTILER_API_KEY
-      )}&country=id&bbox=94.5,-11.2,141.5,6.2${proxParam}&limit=12&language=id,en`;
-      const mtResp = await fetch(maptilerUrl, { signal: AbortSignal.timeout(3500) });
-      if (!mtResp.ok) return [] as ScoredGeoResult[];
-      const mtData = (await mtResp.json()) as { features?: Array<any> };
-      const list: ScoredGeoResult[] = [];
-      for (const feat of Array.isArray(mtData.features) ? mtData.features : []) {
-        const center = Array.isArray(feat.center) ? feat.center : feat.geometry?.coordinates || [];
-        const placeName = String(feat.place_name || feat.text || q);
-        const primary = String(feat.text || placeName.split(',')[0] || q).trim();
-        const lat = Number(center[1]);
-        const lon = Number(center[0]);
-        const mtRel = Number(feat.relevance ?? 0.8);
-        if (isInsideIndonesia(lat, lon) && mtRel >= 0.45) {
-          list.push({
-            place_id: feat.id || `mt_${lat.toFixed(4)}_${lon.toFixed(4)}`,
-            name: primary,
-            address: placeName,
-            lat,
-            lon,
-            relevance: computeTextRelevance(primary, placeName, Math.round(mtRel * 45)),
-          });
-        }
-      }
-      return list;
-    })();
-
     const nominatimPromise = (async () => {
       const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&countrycodes=id&limit=15&q=${encodeURIComponent(
         q
@@ -1407,12 +1423,46 @@ export function createApp() {
       return list;
     })();
 
-    const settled = await Promise.allSettled([arcgisPromise, maptilerPromise, nominatimPromise, photonPromise]);
+    const settled = await Promise.allSettled([arcgisPromise, nominatimPromise, photonPromise]);
     for (const outcome of settled) {
       if (outcome.status === 'fulfilled') {
         for (const item of outcome.value) {
           pushUniqueResult(item);
         }
+      }
+    }
+
+    // Cost-saving: only invoke paid MapTiler if an API key is explicitly configured AND free providers returned < 2 matches
+    if (MAPTILER_API_KEY && results.length < 2) {
+      try {
+        const proxParam = hasNear ? `&proximity=${encodeURIComponent(`${nearLon},${nearLat}`)}` : '';
+        const maptilerUrl = `https://api.maptiler.com/geocoding/${encodeURIComponent(q)}.json?key=${encodeURIComponent(
+          MAPTILER_API_KEY
+        )}&country=id&bbox=94.5,-11.2,141.5,6.2${proxParam}&limit=12&language=id,en`;
+        const mtResp = await fetch(maptilerUrl, { signal: AbortSignal.timeout(3000) });
+        if (mtResp.ok) {
+          const mtData = (await mtResp.json()) as { features?: Array<any> };
+          for (const feat of Array.isArray(mtData.features) ? mtData.features : []) {
+            const center = Array.isArray(feat.center) ? feat.center : feat.geometry?.coordinates || [];
+            const placeName = String(feat.place_name || feat.text || q);
+            const primary = String(feat.text || placeName.split(',')[0] || q).trim();
+            const lat = Number(center[1]);
+            const lon = Number(center[0]);
+            const mtRel = Number(feat.relevance ?? 0.8);
+            if (isInsideIndonesia(lat, lon) && mtRel >= 0.45) {
+              pushUniqueResult({
+                place_id: feat.id || `mt_${lat.toFixed(4)}_${lon.toFixed(4)}`,
+                name: primary,
+                address: placeName,
+                lat,
+                lon,
+                relevance: computeTextRelevance(primary, placeName, Math.round(mtRel * 45)),
+              });
+            }
+          }
+        }
+      } catch {
+        // Ignore paid fallback failure
       }
     }
 
@@ -1429,15 +1479,24 @@ export function createApp() {
 
     const finalResults = results.slice(0, 35).map(({ relevance: _rel, ...rest }) => rest);
     if (finalResults.length > 0) {
-      setBoundedCache(geocodeSearchCache, cacheKey, {
-        expiresAt: Date.now() + 10 * 60_000,
-        results: finalResults,
-      });
+      setBoundedCache(
+        geocodeSearchCache,
+        cacheKey,
+        {
+          expiresAt: Date.now() + 24 * 60 * 60_000,
+          results: finalResults,
+        },
+        600
+      );
     }
     res.json({ results: finalResults });
   });
 
   app.get('/api/geocode/reverse', requireAuth, async (req: Request, res: Response) => {
+    if (!checkPublicAuthRateLimit(req, 'geocode-reverse', 120)) {
+      res.status(429).json({ error: 'Too many reverse geocoding requests. Please wait a moment.' });
+      return;
+    }
     const lat = Number(req.query.lat);
     const lon = Number(req.query.lon);
     if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
@@ -1461,16 +1520,21 @@ export function createApp() {
         lon,
         place: { name: localPoi.name, address: localPoi.address, lat, lon },
       };
-      setBoundedCache(reverseGeocodeCache, revKey, {
-        expiresAt: Date.now() + 15 * 60_000,
-        payload,
-      });
+      setBoundedCache(
+        reverseGeocodeCache,
+        revKey,
+        {
+          expiresAt: Date.now() + 24 * 60 * 60_000,
+          payload,
+        },
+        600
+      );
       res.json(payload);
       return;
     }
 
-    // Race ArcGIS Reverse, MapTiler Reverse, and Nominatim Reverse in parallel for fast & accurate pin labels
-    const revProviders: Array<Promise<{ name: string; address: string }>> = [
+    // Race free ArcGIS + Nominatim first; only fall back to paid MapTiler if configured and free providers fail
+    const freeRevProviders: Array<Promise<{ name: string; address: string }>> = [
       (async () => {
         const arcUrl = `https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/reverseGeocode?location=${encodeURIComponent(
           `${lon},${lat}`
@@ -1483,20 +1547,6 @@ export function createApp() {
         const primary = String(addr?.PlaceName || addr?.Address || addr?.ShortLabel || matchAddr.split(',')[0] || '').trim();
         if (!primary || !matchAddr) throw new Error('Empty ArcGIS reverse');
         return { name: primary, address: matchAddr };
-      })(),
-      (async () => {
-        const maptilerUrl = `https://api.maptiler.com/geocoding/${encodeURIComponent(String(lon))},${encodeURIComponent(
-          String(lat)
-        )}.json?key=${encodeURIComponent(MAPTILER_API_KEY)}&limit=1&language=id,en`;
-        const mtResp = await fetch(maptilerUrl, { signal: AbortSignal.timeout(2500) });
-        if (!mtResp.ok) throw new Error('MapTiler reverse failed');
-        const mtData = (await mtResp.json()) as { features?: Array<any> };
-        const feat = mtData.features?.[0];
-        if (!feat) throw new Error('Empty MapTiler reverse');
-        const placeName = String(feat.place_name || feat.text || '').trim();
-        const primary = String(feat.text || placeName.split(',')[0] || '').trim();
-        if (!primary || !placeName) throw new Error('Empty MapTiler reverse label');
-        return { name: primary, address: placeName };
       })(),
       (async () => {
         const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(String(lat))}&lon=${encodeURIComponent(
@@ -1519,7 +1569,24 @@ export function createApp() {
     ];
 
     try {
-      const winner = await Promise.any(revProviders);
+      let winner: { name: string; address: string };
+      try {
+        winner = await Promise.any(freeRevProviders);
+      } catch {
+        if (!MAPTILER_API_KEY) throw new Error('Free reverse geocoders failed');
+        const maptilerUrl = `https://api.maptiler.com/geocoding/${encodeURIComponent(String(lon))},${encodeURIComponent(
+          String(lat)
+        )}.json?key=${encodeURIComponent(MAPTILER_API_KEY)}&limit=1&language=id,en`;
+        const mtResp = await fetch(maptilerUrl, { signal: AbortSignal.timeout(2500) });
+        if (!mtResp.ok) throw new Error('MapTiler reverse failed');
+        const mtData = (await mtResp.json()) as { features?: Array<any> };
+        const feat = mtData.features?.[0];
+        if (!feat) throw new Error('Empty MapTiler reverse');
+        const placeName = String(feat.place_name || feat.text || '').trim();
+        const primary = String(feat.text || placeName.split(',')[0] || '').trim();
+        if (!primary || !placeName) throw new Error('Empty MapTiler reverse label');
+        winner = { name: primary, address: placeName };
+      }
       const payload = {
         name: winner.name,
         address: winner.address,
@@ -1527,10 +1594,15 @@ export function createApp() {
         lon,
         place: { name: winner.name, address: winner.address, lat, lon },
       };
-      setBoundedCache(reverseGeocodeCache, revKey, {
-        expiresAt: Date.now() + 15 * 60_000,
-        payload,
-      });
+      setBoundedCache(
+        reverseGeocodeCache,
+        revKey,
+        {
+          expiresAt: Date.now() + 24 * 60 * 60_000,
+          payload,
+        },
+        600
+      );
       res.json(payload);
     } catch {
       const fallbackName = localPoi?.name || `${lat.toFixed(5)}, ${lon.toFixed(5)}`;
@@ -1547,6 +1619,10 @@ export function createApp() {
 
   // Real road route calculation (Path geometry, Distance km, Ride time min, Arrival ETA)
   app.get('/api/route', requireAuth, async (req: Request, res: Response) => {
+    if (!checkPublicAuthRateLimit(req, 'route-calc', 150)) {
+      res.status(429).json({ error: 'Too many route calculation requests. Please wait a moment.' });
+      return;
+    }
     const originLat = Number(req.query.originLat);
     const originLon = Number(req.query.originLon);
     const destLat = Number(req.query.destLat);
@@ -1621,13 +1697,18 @@ export function createApp() {
       const etaDate = new Date(baseDepartureMs + best.durationMin * 60_000);
       const etaText = etaDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
-      setBoundedCache(routeCalcCache, routeCacheKey, {
-        expiresAt: Date.now() + 15 * 60_000,
-        distanceKm: best.distanceKm,
-        durationMin: best.durationMin,
-        geometry: best.geometry,
-        source: best.source,
-      });
+      setBoundedCache(
+        routeCalcCache,
+        routeCacheKey,
+        {
+          expiresAt: Date.now() + 6 * 60 * 60_000,
+          distanceKm: best.distanceKm,
+          durationMin: best.durationMin,
+          geometry: best.geometry,
+          source: best.source,
+        },
+        400
+      );
 
       res.json({
         distanceKm: best.distanceKm,
@@ -1825,7 +1906,7 @@ export function createApp() {
     if (normalizedRole === 'DRV' && normalizedDriverKind !== 'SHUTTLE_BUS') {
       db.prepare(
         `INSERT OR IGNORE INTO driver_profiles (user_id, full_name, licence_number, licence_class, licence_expiry, contact_number, availability_status)
-         VALUES (?, ?, ?, 'A', '2028-12-31', '+62-800-0000', 'Active')`
+         VALUES (?, ?, ?, 'A', '2028-12-31', '', 'Active')`
       ).run(newId, nickname.trim(), `SIM-A-${100000 + newId}`);
     }
 
@@ -1977,7 +2058,7 @@ export function createApp() {
     if (nextRole === 'DRV' && nextApproval === 'APPROVED' && nextDriverKind !== 'SHUTTLE_BUS') {
       db.prepare(
         `INSERT OR IGNORE INTO driver_profiles (user_id, full_name, licence_number, licence_class, licence_expiry, contact_number, availability_status)
-         VALUES (?, ?, ?, 'A', '2028-12-31', '+62-800-0000', 'Active')`
+         VALUES (?, ?, ?, 'A', '2028-12-31', '', 'Active')`
       ).run(targetId, nickname ?? prev.nickname, `SIM-A-${100000 + targetId}`);
     }
 
@@ -2114,10 +2195,8 @@ export function createApp() {
 
     const target = db
       .prepare(
-        `SELECT u.id, u.nickname, u.group_username, u.role, u.is_active,
-                COALESCE(NULLIF(TRIM(u.contact_number), ''), dp.contact_number, '') as resolved_phone
+        `SELECT u.id, u.nickname, u.group_username, u.role, u.is_active
          FROM users u
-         LEFT JOIN driver_profiles dp ON dp.user_id = u.id
          WHERE u.id = ?`
       )
       .get(targetId) as any;
@@ -2126,16 +2205,15 @@ export function createApp() {
       return;
     }
 
-    const latestPending = db
-      .prepare("SELECT contact_number FROM password_reset_requests WHERE user_id = ? AND status = 'PENDING' ORDER BY id DESC LIMIT 1")
-      .get(targetId) as { contact_number?: string } | undefined;
-
     const newHash = hashPassword(cleanPassword);
     runInTransaction(db, () => {
       db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(newHash, targetId);
-      // Revoke existing sessions for target user (unless admin is resetting their own password)
+      // Revoke existing sessions for target user (if admin resets self, keep only current session)
       if (targetId !== req.user!.id) {
+        db.prepare('UPDATE sessions SET revoked = 1 WHERE user_id = ?').run(targetId);
         db.prepare('DELETE FROM sessions WHERE user_id = ?').run(targetId);
+      } else if (req.sessionToken) {
+        db.prepare('UPDATE sessions SET revoked = 1 WHERE user_id = ? AND token != ?').run(targetId, req.sessionToken);
       }
       db.prepare(
         "UPDATE password_reset_requests SET status = 'COMPLETED', handled_by = ?, handled_at = datetime('now') WHERE user_id = ? AND status = 'PENDING'"
@@ -2143,7 +2221,7 @@ export function createApp() {
       recordAudit(db, req.user, 'ADMIN_PASSWORD_RESET', 'USER', targetId, null, {
         reset_by: req.user!.group_username,
         target_username: target.group_username,
-        sessions_revoked: targetId !== req.user!.id,
+        sessions_revoked: true,
       });
     });
 
@@ -2156,25 +2234,17 @@ export function createApp() {
       relatedEntityId: targetId,
     });
 
-    const phoneSource = String(target.resolved_phone || latestPending?.contact_number || '').trim();
-    const digitsOnly = phoneSource.replace(/\D/g, '');
-    const waDigits = digitsOnly.startsWith('0') ? `62${digitsOnly.slice(1)}` : digitsOnly;
-    const waMessage = encodeURIComponent(
-      `Halo ${target.nickname}, password akun GalaxyFleet Anda (@${target.group_username}) telah direset oleh Admin.\n\nPassword sementara baru: ${cleanPassword}\n\nSilakan login dan segera ganti password Anda di menu Profile -> Change Password.`
-    );
-    const whatsappUrl = waDigits.length >= 8 ? `https://wa.me/${waDigits}?text=${waMessage}` : null;
-
     res.json({
       ok: true,
       user: {
         id: Number(target.id),
         nickname: target.nickname,
         group_username: target.group_username,
-        contact_number: phoneSource,
+        contact_number: null,
       },
       temporary_password: cleanPassword,
-      whatsapp_url: whatsappUrl,
-      message: `Password for ${target.nickname} (@${target.group_username}) has been reset and previous sessions were signed out.`,
+      whatsapp_url: null,
+      message: `Password for ${target.nickname} (@${target.group_username}) has been reset and previous sessions were signed out. Share the temporary password securely via your internal corporate channel.`,
     });
   });
 
@@ -2879,7 +2949,7 @@ export function createApp() {
     const resolvedName = (req.body?.full_name || req.body?.name || '').trim();
     const resolvedLicence = (req.body?.licence_number || req.body?.license_number || `SIM-${Date.now()}`).trim();
     const resolvedExpiry = (req.body?.licence_expiry || req.body?.license_expiry || '2028-12-31').trim();
-    const resolvedContact = (req.body?.contact_number || req.body?.phone_number || req.body?.phone || '+62-812-0000-0000').trim();
+    const resolvedContact = ''; // Zero-PID: never store personal phone numbers
     const resolvedPhoto = req.body?.photo_url || req.body?.photo || null;
     const licenceClass = req.body?.licence_class || 'A';
     const availabilityStatus = req.body?.availability_status || 'Active';
@@ -2996,7 +3066,6 @@ export function createApp() {
       licence_number,
       licence_class,
       licence_expiry,
-      contact_number,
       availability_status,
       department_id,
       photo_url,
@@ -3073,7 +3142,7 @@ export function createApp() {
            licence_expiry = ?,
            sim_type = ?,
            sim_expiry_date = ?,
-           contact_number = ?,
+           contact_number = '',
            availability_status = ?,
            photo_url = COALESCE(?, photo_url),
            home_address = ?,
@@ -3089,7 +3158,6 @@ export function createApp() {
       nextLicenceExpiry,
       nextSimType,
       nextSimExpiry,
-      contact_number ?? prev.contact_number,
       availability_status ?? prev.availability_status,
       photo_url !== undefined ? photo_url : prev.photo_url,
       nextHomeAddress ?? null,
@@ -15218,6 +15286,8 @@ ${REPORT_PAGE_TOOLBAR_SCRIPT}
           res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
           res.setHeader('Pragma', 'no-cache');
           res.setHeader('Expires', '0');
+        } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
         }
       },
     }));
@@ -15244,7 +15314,7 @@ ${REPORT_PAGE_TOOLBAR_SCRIPT}
     alertTimer.unref();
   }
 
-  // Global API JSON error handler: guarantees every /api error returns structured JSON (never Express default HTML 500)
+  // Global API JSON error handler: guarantees every /api error returns structured JSON (never Express default HTML 500 or raw internal error leaks)
   app.use('/api', (err: any, req: Request, res: Response, next: NextFunction) => {
     if (res.headersSent) {
       next(err);
@@ -15276,14 +15346,17 @@ ${REPORT_PAGE_TOOLBAR_SCRIPT}
       return;
     }
 
+    // Security hardening: NEVER expose raw SQL/stack/internal error messages on 5xx responses
     const message =
-      typeof err?.message === 'string' && err.message.trim()
+      status >= 500
+        ? 'Internal server error'
+        : typeof err?.message === 'string' && err.message.trim()
         ? err.message
-        : 'Internal server error';
+        : 'Request error';
 
     res.status(status).json({
       error: message,
-      ...(typeof err?.code === 'string' && err.code ? { code: err.code } : {}),
+      ...(status < 500 && typeof err?.code === 'string' && err.code ? { code: err.code } : {}),
     });
   });
 

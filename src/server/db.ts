@@ -1818,6 +1818,17 @@ export function seedShuttleCatalog(db: AppDatabase) {
 
       db.prepare("INSERT OR REPLACE INTO system_settings (key, value, updated_at) VALUES ('shuttle_stops_geo_v2_synced', '1', datetime('now'))").run();
     }
+
+    // One-time Zero-PID privacy scrub: remove stored personal phone numbers from all accounts (no DPA/MSA risk)
+    const zeroPidFlag = db.prepare("SELECT value FROM system_settings WHERE key = 'zero_pid_v1_scrubbed'").get() as { value: string } | undefined;
+    if (!zeroPidFlag) {
+      try {
+        db.exec("UPDATE users SET contact_number = NULL WHERE contact_number IS NOT NULL;");
+        db.exec("UPDATE password_reset_requests SET contact_number = '' WHERE contact_number IS NOT NULL AND contact_number != '';");
+        db.exec("UPDATE driver_profiles SET contact_number = '' WHERE contact_number != '';");
+      } catch {}
+      db.prepare("INSERT OR REPLACE INTO system_settings (key, value, updated_at) VALUES ('zero_pid_v1_scrubbed', '1', datetime('now'))").run();
+    }
   } catch {}
 }
 

@@ -138,12 +138,11 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
     >
   >({});
 
-  // Separate Bus Driver login form
+  // Separate Bus Driver login form (Zero-PID: nickname + username only)
   const [driverForm, setDriverForm] = useState({
     nickname: '',
     group_username: '',
     password: '',
-    contact_number: '+62812',
     shuttle_bus_id: '',
   });
   const [resetPwdMap, setResetPwdMap] = useState<Record<number, string>>({});
@@ -358,7 +357,10 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
 
   useEffect(() => {
     loadAdminShuttleData(false);
-    const id = window.setInterval(() => loadAdminShuttleData(true), 30_000);
+    const id = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      loadAdminShuttleData(true);
+    }, 30_000);
     const onShuttleEvent = () => {
       if (sseDebounceRef.current !== null) return;
       sseDebounceRef.current = window.setTimeout(() => {
@@ -934,11 +936,10 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
           nickname: driverForm.nickname,
           group_username: driverForm.group_username,
           password: driverForm.password,
-          contact_number: driverForm.contact_number,
           shuttle_bus_id: driverForm.shuttle_bus_id ? Number(driverForm.shuttle_bus_id) : null,
         }),
       });
-      setDriverForm({ nickname: '', group_username: '', password: '', contact_number: '+62812', shuttle_bus_id: '' });
+      setDriverForm({ nickname: '', group_username: '', password: '', shuttle_bus_id: '' });
       notify('success', t('Bus Driver login created cleanly (isolated from Company Car drivers).'));
       await loadAdminShuttleData(true);
     } catch (err: any) {
@@ -2748,7 +2749,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                       <div>
                         <div style={{ fontWeight: 800, fontSize: '13.5px' }}>{pDrv.nickname}</div>
                         <div className="type-caption">
-                          @{pDrv.group_username} • WA: {pDrv.contact_number || '-'}
+                          @{pDrv.group_username}
                           {pDrv.vendor_note ? ` • ${pDrv.vendor_note}` : ''}
                         </div>
                       </div>
@@ -2814,7 +2815,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                 id="shuttle-driver-name-input"
                 type="text"
                 className="gf-input"
-                placeholder={t('Bus Driver Full Name (e.g. Pak Eko - Bus 36 XO)')}
+                placeholder={t('Bus Driver Nickname (e.g. Pak Eko - Bus 36 XO)')}
                 value={driverForm.nickname}
                 onChange={(e) => setDriverForm((p) => ({ ...p, nickname: e.target.value }))}
                 required
@@ -2839,28 +2840,19 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                   required
                 />
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
-                <input
-                  type="text"
-                  className="gf-input"
-                  placeholder={t('Phone Number')}
-                  value={driverForm.contact_number}
-                  onChange={(e) => setDriverForm((p) => ({ ...p, contact_number: e.target.value }))}
-                />
-                <select
-                  id="shuttle-driver-bus-select"
-                  className="gf-select"
-                  value={driverForm.shuttle_bus_id}
-                  onChange={(e) => setDriverForm((p) => ({ ...p, shuttle_bus_id: e.target.value }))}
-                >
-                  <option value="">-- {t('Flexible Pool (Not Fixed to 1 Bus)')} --</option>
-                  {buses.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.bus_code} ({b.default_route_label || b.vendor_name})
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <select
+                id="shuttle-driver-bus-select"
+                className="gf-select"
+                value={driverForm.shuttle_bus_id}
+                onChange={(e) => setDriverForm((p) => ({ ...p, shuttle_bus_id: e.target.value }))}
+              >
+                <option value="">-- {t('Flexible Pool (Not Fixed to 1 Bus)')} --</option>
+                {buses.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.bus_code} ({b.default_route_label || b.vendor_name})
+                  </option>
+                ))}
+              </select>
               <button id="shuttle-create-driver-btn" type="submit" className="gf-btn gf-btn-primary gf-btn-sm pressable" disabled={busy}>
                 <UserPlus size={14} /> {t('Create Bus Driver Login')}
               </button>
@@ -2886,7 +2878,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                       <div>
                         <div style={{ fontWeight: 800, fontSize: '13px' }}>{drv.nickname}</div>
                         <div className="type-caption">
-                          @{drv.group_username} • {drv.contact_number || '-'}
+                          @{drv.group_username}
                         </div>
                       </div>
                       <StatusBadge label={drv.bus_code ? `${drv.bus_code}` : t('Flexible Pool')} tone={drv.bus_code ? 'blue' : 'amber'} />

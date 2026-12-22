@@ -327,15 +327,34 @@ export async function calculateTrafficFlowRoute(params: {
   const headings = computeWaypointHeadings(waypoints, unconstrainedSet);
   const nullHeadings = waypoints.map(() => null);
 
-  // Run heading-guided Valhalla + heading-guided OSRM + continue_straight OSM-DE in parallel
-  const primarySettled = await Promise.allSettled([
-    fetchValhallaRoute({
+  let straightTotalKm = 0;
+  for (let i = 0; i < waypoints.length - 1; i++) {
+    straightTotalKm += routeHaversineKm(waypoints[i][0], waypoints[i][1], waypoints[i + 1][0], waypoints[i + 1][1]);
+  }
+
+  const candidates: TrafficFlowRouteCandidate[] = [];
+
+  // Cost-efficient primary pass: query Valhalla first (1 outbound HTTP call instead of 3).
+  // If Valhalla returns a clean 0-U-turn route with healthy detour ratio (<= 1.65x), return immediately!
+  try {
+    const valhallaFirst = await fetchValhallaRoute({
       waypoints,
       headings,
       mode,
-      timeoutMs,
+      timeoutMs: Math.min(timeoutMs, 3800),
       sourceLabel: mode === 'bus' ? 'valhalla-bus-flow' : 'valhalla-flow',
-    }),
+    });
+    candidates.push(valhallaFirst);
+    const ratio = straightTotalKm > 0.4 ? valhallaFirst.distanceKm / straightTotalKm : 1.0;
+    if (valhallaFirst.uturnCount === 0 && ratio <= 1.65) {
+      return selectBestTrafficFlowCandidate(candidates, waypoints, mode);
+    }
+  } catch {
+    // Valhalla failed or timed out — fall through to OSRM/OSM-DE comparison
+  }
+
+  // Secondary pass only when Valhalla failed or had U-turns / high detour ratio
+  const secondarySettled = await Promise.allSettled([
     fetchOsrmRoute({
       baseUrl: 'https://router.project-osrm.org/route/v1/driving',
       waypoints,
@@ -354,8 +373,7 @@ export async function calculateTrafficFlowRoute(params: {
     }),
   ]);
 
-  const candidates: TrafficFlowRouteCandidate[] = [];
-  for (const outcome of primarySettled) {
+  for (const outcome of secondarySettled) {
     if (outcome.status === 'fulfilled') {
       candidates.push(outcome.value);
     }

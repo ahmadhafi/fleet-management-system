@@ -216,7 +216,10 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
     loadShuttleData(false);
     // Use SSE live pushes for instant bus GPS/status updates + slow 30s safety fallback poll
     const fallbackMs = activeTab === 'TICKET_BOARD' || hasAssignedBooking ? 30_000 : 45_000;
-    const id = window.setInterval(() => loadShuttleData(true), fallbackMs);
+    const id = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      loadShuttleData(true);
+    }, fallbackMs);
     const onShuttleEvent = () => {
       if (sseDebounceRef.current !== null) return;
       sseDebounceRef.current = window.setTimeout(() => {
@@ -260,7 +263,10 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
   useEffect(() => {
     if (activeTab !== 'TICKET_BOARD' || !myCoords) return;
     refreshProximityStatus();
-    const id = window.setInterval(() => refreshProximityStatus(), 10_000);
+    const id = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      refreshProximityStatus();
+    }, 10_000);
     return () => window.clearInterval(id);
   }, [activeTab, myCoords, refreshProximityStatus, liveBuses]);
 

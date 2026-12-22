@@ -600,7 +600,7 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
       expect(budi.photo_url).toBe(samplePhotoBase64);
     });
 
-    it('allows admin to update driver photo and details via PATCH /api/drivers/:id', async () => {
+    it('allows admin to update driver photo and details via PATCH /api/drivers/:id (Zero-PID scrubs phone)', async () => {
       const updatedPhoto = 'data:image/png;base64,UPDATED_ADMIN_AVATAR_SAMPLE';
       const res = await request(app)
         .patch('/api/drivers/1')
@@ -612,7 +612,7 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
 
       expect(res.status).toBe(200);
       expect(res.body.driver.photo_url).toBe(updatedPhoto);
-      expect(res.body.driver.contact_number).toBe('+62 811-9988-7766');
+      expect(res.body.driver.contact_number).toBeNull();
     });
 
     it('preserves vehicle plates, driver names, and driver phones when resetting operations data', async () => {
@@ -861,7 +861,7 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
       expect(profileRes.body.user).toBeDefined();
       expect(profileRes.body.user.role).toBe('EMP');
 
-      // Update profile
+      // Update profile (Zero-PID: contact_number is ignored & scrubbed)
       const patchRes = await request(app)
         .patch('/api/user/profile')
         .set('Authorization', `Bearer ${currentEmpToken}`)
@@ -872,11 +872,11 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         });
       expect(patchRes.status).toBe(200);
       expect(patchRes.body.user.nickname).toBe('Alex Employee Updated');
-      expect(patchRes.body.user.contact_number).toBe('081299887766');
+      expect(patchRes.body.user.contact_number).toBeNull();
       expect(patchRes.body.user.photo_url).toBe('data:image/png;base64,EMP_TEST_PHOTO_SAMPLE');
     });
 
-    it('synchronizes driver_profiles when a driver updates their user profile', async () => {
+    it('synchronizes driver_profiles when a driver updates their user profile (Zero-PID)', async () => {
       const driverRes = await request(app)
         .patch('/api/user/profile')
         .set('Authorization', `Bearer ${currentDriverToken}`)
@@ -887,13 +887,13 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         });
       expect(driverRes.status).toBe(200);
       expect(driverRes.body.user.nickname).toBe('Budi Driver Pro');
-      expect(driverRes.body.user.contact_number).toBe('085511223344');
+      expect(driverRes.body.user.contact_number).toBeNull();
 
-      // Check driver_profiles record in DB
+      // Check driver_profiles record in DB (Zero-PID: contact_number stays empty)
       const db = getDb();
       const drvProfile = db.prepare('SELECT full_name, contact_number, photo_url FROM driver_profiles WHERE full_name = ?').get('Budi Driver Pro') as any;
       expect(drvProfile).toBeDefined();
-      expect(drvProfile.contact_number).toBe('085511223344');
+      expect(drvProfile.contact_number).toBe('');
       expect(drvProfile.photo_url).toBe('data:image/png;base64,DRIVER_PRO_PHOTO');
     });
 
@@ -961,7 +961,7 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
       expect(newLoginRes.status).toBe(200);
       expect(newLoginRes.body.token).toBeDefined();
 
-      // Restore password back to Emp@123 for test hygiene
+      // Restore password back to Emp@123 for test hygiene (and adopt active token since older sessions are revoked on password change)
       const restoreRes = await request(app)
         .post('/api/user/change-password')
         .set('Authorization', `Bearer ${newLoginRes.body.token}`)
@@ -970,6 +970,7 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
           new_password: 'Emp@123',
         });
       expect(restoreRes.status).toBe(200);
+      currentEmpToken = newLoginRes.body.token;
     });
 
     it('dynamically follows the real GPS coordinates of the active assigned driver on the fleet map', async () => {
@@ -1902,7 +1903,8 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
             const errRes = await request(prodApp).get('/api/public/groups');
             expect(errRes.status).toBe(500);
             expect(errRes.headers['content-type']).toContain('application/json');
-            expect(errRes.body.error).toContain('Simulated production SQLite I/O fault');
+            expect(errRes.body.error).toBe('Internal server error');
+            expect(errRes.body.error).not.toContain('SQLite');
           } finally {
             (db as any).prepare = origPrepare;
           }
@@ -3321,11 +3323,11 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         const path = await import('node:path');
         const appTsx = fs.readFileSync(path.resolve(__dirname, '../src/App.tsx'), 'utf-8');
 
-        // Frontend UI wiring checks
+        // Frontend UI wiring checks (Zero-PID: phone inputs removed; forgot-password & admin reset modals intact)
         expect(appTsx).toContain('id="login-forgot-password-btn"');
         expect(appTsx).toContain('id="forgot-password-modal"');
-        expect(appTsx).toContain('id="reg-contact-number"');
-        expect(appTsx).toContain('id="profile-contact-number"');
+        expect(appTsx).not.toContain('id="reg-contact-number"');
+        expect(appTsx).not.toContain('id="profile-contact-number"');
         expect(appTsx).toContain('id="admin-password-reset-requests-card"');
         expect(appTsx).toContain('id="admin-reset-password-modal"');
 
@@ -3339,20 +3341,15 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         const alexTok = alexLogin.body.token;
         const alexId = alexLogin.body.user.id;
 
-        const emptyPhoneRes = await request(testApp)
-          .patch('/api/user/profile')
-          .set('Authorization', `Bearer ${alexTok}`)
-          .send({ nickname: 'Alex (Engineering)', contact_number: '' });
-        expect(emptyPhoneRes.status).toBe(400);
-
-        const validPhoneRes = await request(testApp)
+        // 1. Zero-PID profile update allows empty phone and never stores/returns contact_number
+        const profileUpdateRes = await request(testApp)
           .patch('/api/user/profile')
           .set('Authorization', `Bearer ${alexTok}`)
           .send({ nickname: 'Alex (Engineering)', contact_number: '081299998888' });
-        expect(validPhoneRes.status).toBe(200);
-        expect(validPhoneRes.body.user.contact_number).toBe('081299998888');
+        expect(profileUpdateRes.status).toBe(200);
+        expect(profileUpdateRes.body.user.contact_number).toBeNull();
 
-        // 2. Register new user with WhatsApp contact_number stored
+        // 2. Register new user without any personal phone/email (Zero-PID)
         const regRes = await request(testApp)
           .post('/api/auth/register')
           .send({
@@ -3360,27 +3357,26 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
             department_id: 1,
             group_username: 'nadia_recovery',
             password: 'Password@123',
-            contact_number: '081377776666',
           });
         expect(regRes.status).toBe(201);
 
-        // 3. Forgot Password rejects wrong WhatsApp number, accepts matching number (even with +62 format)
-        const mismatchForgot = await request(testApp)
+        // 3. Forgot Password works via username (+ optional nickname) with zero phone/WhatsApp URL
+        const missingUserForgot = await request(testApp)
           .post('/api/auth/forgot-password')
-          .send({ group_username: 'emp_alex', contact_number: '089911112222' });
-        expect(mismatchForgot.status).toBe(400);
+          .send({ group_username: '' });
+        expect(missingUserForgot.status).toBe(400);
 
         const okForgot = await request(testApp)
           .post('/api/auth/forgot-password')
           .send({
             group_username: 'emp_alex',
-            contact_number: '+62 812-9999-8888',
+            nickname: 'Alex (Engineering)',
             notes: 'Forgot password before client visit',
           });
         expect(okForgot.status).toBe(201);
         expect(okForgot.body.ok).toBe(true);
         expect(okForgot.body.requestId).toBeGreaterThan(0);
-        expect(String(okForgot.body.admin_whatsapp_url)).toContain('https://wa.me/6281381016286?text=');
+        expect(okForgot.body.admin_whatsapp_url).toBeFalsy();
 
         // 4. Non-ADM cannot view queue or reset passwords (403)
         const empQueueRes = await request(testApp)
@@ -3394,7 +3390,7 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
           .send({ new_password: 'Hacked@123' });
         expect(empResetAttempt.status).toBe(403);
 
-        // 5. ADM sees emp_alex's pending request and directly resets password
+        // 5. ADM sees emp_alex's pending request and directly resets password (Zero-PID: no whatsapp_url)
         const admLogin = await request(testApp)
           .post('/api/auth/login')
           .send({ group_username: 'admin', password: 'Admin@123' });
@@ -3415,7 +3411,8 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         expect(resetRes.status).toBe(200);
         expect(resetRes.body.ok).toBe(true);
         expect(resetRes.body.temporary_password).toBe('TempPass@2026');
-        expect(String(resetRes.body.whatsapp_url)).toContain('https://wa.me/6281299998888?text=');
+        expect(resetRes.body.whatsapp_url).toBeNull();
+        expect(resetRes.body.user.contact_number).toBeNull();
 
         // 6. Old session token is revoked (401), old password fails (401), new temporary password works (200)
         const revokedSession = await request(testApp)
@@ -5757,9 +5754,12 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
           .send({ group_username: 'drv_budi', password: 'Driver@123' });
         expect(apkLogin.status).toBe(200);
         const drvApkToken = apkLogin.body.token;
+        const { hashSessionKey } = await import('../src/server/auth.ts');
         const db = getDb();
         const sessionKey = String(drvApkToken).split('.')[0];
-        const sessionRow = db.prepare('SELECT created_at, expires_at FROM sessions WHERE token = ?').get(sessionKey) as { created_at: number; expires_at: number };
+        const sessionRow = db
+          .prepare('SELECT created_at, expires_at FROM sessions WHERE token = ?')
+          .get(hashSessionKey(sessionKey)) as { created_at: number; expires_at: number };
         expect(sessionRow).toBeDefined();
         expect(sessionRow.expires_at - sessionRow.created_at).toBeGreaterThanOrEqual(29 * 24 * 3600 * 1000);
 
@@ -5937,7 +5937,7 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         // 4d. Role-based session rules:
         // - Driver (DRV) stays signed in even after 48h+ idle and only expires when Driver signs out manually
         const stale48h = Date.now() - 48 * 3600 * 1000;
-        db.prepare('UPDATE sessions SET last_active_at = ? WHERE token = ?').run(stale48h, sessionKey);
+        db.prepare('UPDATE sessions SET last_active_at = ? WHERE token = ?').run(stale48h, hashSessionKey(sessionKey));
         const drvStillValid = await request(testApp)
           .get('/api/auth/me')
           .set('Authorization', `Bearer ${drvApkToken}`)
@@ -5966,7 +5966,7 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
           { label: 'ADM', token: admLogin.body.token },
         ];
         for (const nr of nonDriverRoles) {
-          const sk = String(nr.token).split('.')[0];
+          const sk = hashSessionKey(String(nr.token).split('.')[0]);
           const rowBefore = db.prepare('SELECT last_active_at, created_at, expires_at FROM sessions WHERE token = ?').get(sk) as {
             last_active_at: number;
             created_at: number;
@@ -6169,7 +6169,7 @@ describe('New Revisions: Passenger List, Driver Receipt DB Storage & Cyber Secur
         const activePushRow = db.prepare('SELECT delivery_status FROM notifications WHERE id = ?').get(activePushNotifId) as { delivery_status: string };
         expect(activePushRow.delivery_status).toBe('PUSH_AND_IN_APP_SENT');
 
-        const freshEmpSk = String(freshEmp.body.token).split('.')[0];
+        const freshEmpSk = hashSessionKey(String(freshEmp.body.token).split('.')[0]);
         // Still within 9-hour workday (8h30m idle) -> reminder push MUST still be delivered to user
         db.prepare('UPDATE sessions SET last_active_at = ? WHERE token = ?').run(Date.now() - (8 * 60 + 30) * 60_000, freshEmpSk);
         const workdayPushNotifId = sendUserNotification(db, {

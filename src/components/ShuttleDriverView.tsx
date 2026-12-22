@@ -185,7 +185,10 @@ export const ShuttleDriverView: React.FC<ShuttleDriverViewProps> = ({
 
   useEffect(() => {
     loadMyRuns(false);
-    const id = window.setInterval(() => loadMyRuns(true), 30_000);
+    const id = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      loadMyRuns(true);
+    }, 30_000);
     const onShuttleEvent = () => {
       if (sseDebounceRef.current !== null) return;
       sseDebounceRef.current = window.setTimeout(() => {
