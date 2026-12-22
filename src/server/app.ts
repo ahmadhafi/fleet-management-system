@@ -4,7 +4,15 @@ import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { getDb, hashPassword, verifyPassword, runInTransaction, findDriverGroupId, ensureDriverGroup, resolveAppRoot, type AppDatabase } from './db.ts';
 import { ensureSqlEngineLoaded, isSqlEngineReady } from './sqlite-compat.ts';
-import { createSessionToken, canBookCompanyCar, isDepartmentAdminUser, isPrivilegedRole, requireAuth, requireRoles } from './auth.ts';
+import {
+  blockShuttleDriverFromCompanyCar,
+  canBookCompanyCar,
+  createSessionToken,
+  isDepartmentAdminUser,
+  isPrivilegedRole,
+  requireAuth,
+  requireRoles,
+} from './auth.ts';
 import { recordAudit } from './audit.ts';
 import { ensureVapidKeys, notifyAdmins, notifyRole, sendUserNotification } from './push.ts';
 import { checkDriverConflict, checkVehicleConflict } from './conflict.ts';
@@ -3284,7 +3292,7 @@ export function createApp() {
   };
 
   // Driver Home Base Registration / Change Request Endpoint (2-Stage FM -> Head of WS approval for drivers; Admin direct override preserved)
-  app.patch('/api/driver/home-location', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), (req: Request, res: Response) => {
+  app.patch('/api/driver/home-location', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), blockShuttleDriverFromCompanyCar, (req: Request, res: Response) => {
     const db = getDb();
     const user = req.user!;
     const { driver_id, home_address, home_lat, home_lon, home_verified, reason } = req.body ?? {};
@@ -3407,7 +3415,7 @@ export function createApp() {
   });
 
   // List Driver Home Base Registration / Change Requests (DRV sees own; FM, HWS, ADM see all)
-  app.get('/api/driver/home-location-requests', requireAuth, requireRoles(['DRV', 'FM', 'HWS', 'ADM']), (req: Request, res: Response) => {
+  app.get('/api/driver/home-location-requests', requireAuth, requireRoles(['DRV', 'FM', 'HWS', 'ADM']), blockShuttleDriverFromCompanyCar, (req: Request, res: Response) => {
     const db = getDb();
     const user = req.user!;
     const baseQuery = `
@@ -3460,7 +3468,7 @@ export function createApp() {
   });
 
   // Submit a new Driver Home Base Registration or Location Change Request (2-stage FM -> Head of WS approval)
-  app.post('/api/driver/home-location-requests', requireAuth, requireRoles(['DRV', 'FM', 'ADM']), (req: Request, res: Response) => {
+  app.post('/api/driver/home-location-requests', requireAuth, requireRoles(['DRV', 'FM', 'ADM']), blockShuttleDriverFromCompanyCar, (req: Request, res: Response) => {
     const db = getDb();
     const user = req.user!;
     const { driver_id, home_address, home_lat, home_lon, reason } = req.body ?? {};
@@ -3726,7 +3734,7 @@ export function createApp() {
     };
   };
 
-  app.get('/api/driver/standby-requests', requireAuth, requireRoles(['DRV', 'FM', 'HWS', 'ADM']), (req: Request, res: Response) => {
+  app.get('/api/driver/standby-requests', requireAuth, requireRoles(['DRV', 'FM', 'HWS', 'ADM']), blockShuttleDriverFromCompanyCar, (req: Request, res: Response) => {
     const db = getDb();
     const user = req.user!;
     let rows: any[] = [];
@@ -7480,7 +7488,7 @@ export function createApp() {
     return wib.toISOString().slice(0, 10);
   };
 
-  app.get('/api/driver/commute/today', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), (req: Request, res: Response) => {
+  app.get('/api/driver/commute/today', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), blockShuttleDriverFromCompanyCar, (req: Request, res: Response) => {
     const db = getDb();
     const user = req.user!;
     const dp = resolveDriverForCommute(db, user, req.query.driver_id ? Number(req.query.driver_id) : undefined);
@@ -7587,7 +7595,7 @@ export function createApp() {
     });
   });
 
-  app.post('/api/driver/commute/start', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), (req: Request, res: Response) => {
+  app.post('/api/driver/commute/start', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), blockShuttleDriverFromCompanyCar, (req: Request, res: Response) => {
     const db = getDb();
     const user = req.user!;
     const { direction, lat, lon, vehicle_id, driver_id } = req.body ?? {};
@@ -7767,7 +7775,7 @@ export function createApp() {
     });
   });
 
-  app.post('/api/driver/commute/:id/confirm-arrival', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), (req: Request, res: Response) => {
+  app.post('/api/driver/commute/:id/confirm-arrival', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), blockShuttleDriverFromCompanyCar, (req: Request, res: Response) => {
     const db = getDb();
     const user = req.user!;
     const tripId = Number(req.params.id);
@@ -7920,7 +7928,7 @@ export function createApp() {
     });
   });
 
-  app.post('/api/driver/commute/status', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), (req: Request, res: Response) => {
+  app.post('/api/driver/commute/status', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), blockShuttleDriverFromCompanyCar, (req: Request, res: Response) => {
     const db = getDb();
     const user = req.user!;
     const { commute_status, driver_id } = req.body ?? {};
@@ -7939,7 +7947,7 @@ export function createApp() {
   });
 
   // TRP-02: Acknowledge assignment
-  app.post('/api/driver/trips/:id/acknowledge', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), (req: Request, res: Response) => {
+  app.post('/api/driver/trips/:id/acknowledge', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), blockShuttleDriverFromCompanyCar, (req: Request, res: Response) => {
     const db = getDb();
     const tripId = Number(req.params.id);
     const asn = db.prepare('SELECT * FROM assignments WHERE trip_request_id = ? AND is_current = 1').get(tripId) as
@@ -7968,7 +7976,7 @@ export function createApp() {
   });
 
   // TRP-03 & TRP-04: Start trip and record start odometer
-  app.post('/api/driver/trips/:id/start', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), (req: Request, res: Response) => {
+  app.post('/api/driver/trips/:id/start', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), blockShuttleDriverFromCompanyCar, (req: Request, res: Response) => {
     const db = getDb();
     const tripId = Number(req.params.id);
     const { start_odometer, battery_percent, override_reason } = req.body ?? {};
@@ -8067,7 +8075,7 @@ export function createApp() {
   });
 
   // TRP-03, TRP-04, TRP-06: End trip, record end odometer, EV battery %, and parking return spot
-  app.post('/api/driver/trips/:id/complete', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), (req: Request, res: Response) => {
+  app.post('/api/driver/trips/:id/complete', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), blockShuttleDriverFromCompanyCar, (req: Request, res: Response) => {
     const db = getDb();
     const tripId = Number(req.params.id);
     const { end_odometer, end_odometer_photo, photo_base64, battery_percent, parking_return_note } = req.body ?? {};
@@ -8228,7 +8236,7 @@ export function createApp() {
   });
 
   // Driver logs an in-trip quick stop (Indomaret, Warung, ATM, Rest Area, etc.) with GPS + timestamp + optional storefront photo
-  app.post('/api/driver/trips/:id/stops', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), (req: Request, res: Response) => {
+  app.post('/api/driver/trips/:id/stops', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), blockShuttleDriverFromCompanyCar, (req: Request, res: Response) => {
     const db = getDb();
     const user = req.user!;
     const tripId = Number(req.params.id);
@@ -8331,7 +8339,7 @@ export function createApp() {
   });
 
   // Driver resumes journey from active stop, records duration, and optionally logs linked Parkir Liar / Parking expense
-  app.post('/api/driver/trips/:id/stops/:stopId/resume', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), (req: Request, res: Response) => {
+  app.post('/api/driver/trips/:id/stops/:stopId/resume', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), blockShuttleDriverFromCompanyCar, (req: Request, res: Response) => {
     const db = getDb();
     const user = req.user!;
     const tripId = Number(req.params.id);
@@ -8542,7 +8550,7 @@ export function createApp() {
   });
 
   // TRP-08 & TRP-09: Vehicle inspection & damage report
-  app.post('/api/driver/trips/:id/inspection', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), (req: Request, res: Response) => {
+  app.post('/api/driver/trips/:id/inspection', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), blockShuttleDriverFromCompanyCar, (req: Request, res: Response) => {
     const db = getDb();
     const tripId = Number(req.params.id);
     const { tires_ok, brakes_ok, lights_ok, cleanliness_ok, notes } = req.body ?? {};
@@ -8559,7 +8567,7 @@ export function createApp() {
     res.status(201).json({ eventId: Number(result.lastInsertRowid), inspection: payload });
   });
 
-  app.post('/api/driver/trips/:id/damage', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), (req: Request, res: Response) => {
+  app.post('/api/driver/trips/:id/damage', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), blockShuttleDriverFromCompanyCar, (req: Request, res: Response) => {
     const db = getDb();
     const tripId = Number(req.params.id);
     const { description, severity, photo_base64, file_name } = req.body ?? {};
@@ -8606,7 +8614,7 @@ export function createApp() {
     res.json({ fuelRecords: records });
   });
 
-  app.post('/api/fuel', requireAuth, requireRoles(['ADM', 'FM', 'DRV']), (req: Request, res: Response) => {
+  app.post('/api/fuel', requireAuth, requireRoles(['ADM', 'FM', 'DRV']), blockShuttleDriverFromCompanyCar, (req: Request, res: Response) => {
     const db = getDb();
     const { vehicle_id, trip_request_id, date_time, litres, cost, odometer_km, station, receipt_document_id, override_reason } = req.body ?? {};
 
@@ -8717,7 +8725,7 @@ export function createApp() {
     res.json({ evRecords: records });
   });
 
-  app.post('/api/ev-charging', requireAuth, requireRoles(['ADM', 'FM', 'DRV']), (req: Request, res: Response) => {
+  app.post('/api/ev-charging', requireAuth, requireRoles(['ADM', 'FM', 'DRV']), blockShuttleDriverFromCompanyCar, (req: Request, res: Response) => {
     const db = getDb();
     const { vehicle_id, trip_request_id, date_time, kwh_added, cost, battery_start_pct, battery_end_pct, odometer_km, station, receipt_document_id } = req.body ?? {};
 
@@ -8989,7 +8997,7 @@ export function createApp() {
     });
   });
 
-  app.post('/api/expenses', requireAuth, requireRoles(['ADM', 'FM', 'DRV', 'EMP'], true), (req: Request, res: Response) => {
+  app.post('/api/expenses', requireAuth, requireRoles(['ADM', 'FM', 'DRV', 'EMP'], true), blockShuttleDriverFromCompanyCar, (req: Request, res: Response) => {
     const db = getDb();
     const user = req.user!;
     const {
@@ -9854,7 +9862,7 @@ export function createApp() {
     res.json({ transactions: rows });
   });
 
-  app.get('/api/operational-funds/topup-requests', requireAuth, (req: Request, res: Response) => {
+  app.get('/api/operational-funds/topup-requests', requireAuth, blockShuttleDriverFromCompanyCar, (req: Request, res: Response) => {
     const db = getDb();
     const user = req.user!;
     const baseQuery = `
@@ -9885,7 +9893,7 @@ export function createApp() {
   });
 
   // Mechanism 1: Driver Proposes Operational Funds Top-Up -> Requires FM Approval (and Head of WS if > Rp 2.5M/week)
-  app.post('/api/operational-funds/topup-requests', requireAuth, requireRoles(['DRV', 'FM', 'ADM']), (req: Request, res: Response) => {
+  app.post('/api/operational-funds/topup-requests', requireAuth, requireRoles(['DRV', 'FM', 'ADM']), blockShuttleDriverFromCompanyCar, (req: Request, res: Response) => {
     const db = getDb();
     const user = req.user!;
     const requestedAmount = Number(req.body?.requested_amount ?? req.body?.amount);
@@ -11699,7 +11707,7 @@ export function createApp() {
     });
   });
 
-  app.get('/api/driver/pretrip-check/today', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), (req: Request, res: Response) => {
+  app.get('/api/driver/pretrip-check/today', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), blockShuttleDriverFromCompanyCar, (req: Request, res: Response) => {
     const db = getDb();
     const wib = new Date(Date.now() + 7 * 60 * 60 * 1000);
     const todayStr = wib.toISOString().slice(0, 10);
@@ -11716,7 +11724,7 @@ export function createApp() {
     res.json({ check: check || null, check_date: todayStr });
   });
 
-  app.post('/api/driver/pretrip-check', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), (req: Request, res: Response) => {
+  app.post('/api/driver/pretrip-check', requireAuth, requireRoles(['DRV', 'ADM', 'FM']), blockShuttleDriverFromCompanyCar, (req: Request, res: Response) => {
     const db = getDb();
     const {
       vehicle_id,

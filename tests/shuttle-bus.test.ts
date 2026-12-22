@@ -2664,6 +2664,215 @@ describe('Shuttle Bus Hardening (Paket A/B), Fleet Manager Batch Approval, PO, B
     expect(appSrc).toContain('<option value="DEPT_ADMIN">');
     expect(shellSrc).toContain('isRegularEmployee?: boolean');
   });
+
+  it("prevents driver fraud: blocks both Company Car Drivers and Shuttle Bus Drivers from booking cars/shuttles, scanning passenger QRs, or crossing into each other's endpoints", async () => {
+    const fs = await import('fs');
+    const path = await import('path');
+
+    resetDbForTesting(':memory:');
+    const app = createApp();
+    const db = getDb();
+
+    const login = async (group_username: string, password: string) => {
+      const r = await request(app).post('/api/auth/login').send({ group_username, password });
+      expect(r.status).toBe(200);
+      return r.body;
+    };
+
+    const adm = await login('admin', 'Admin@123');
+    const carDriver = await login('drv_budi', 'Driver@123');
+    const deptAdmin = await login('emp_alex', 'Emp@123');
+
+    // Provision a dedicated Shuttle Bus Driver account via System Admin
+    const busRow = db.prepare('SELECT id FROM shuttle_buses ORDER BY id ASC LIMIT 1').get() as { id: number };
+    const createBusDrv = await request(app)
+      .post('/api/users')
+      .set('Authorization', `Bearer ${adm.token}`)
+      .send({
+        nickname: 'Pak Hendra Bus',
+        group_username: 'drv_bus_fraud_test',
+        password: 'Driver@123',
+        role: 'DRV_SHUTTLE',
+        shuttle_bus_id: busRow.id,
+      });
+    expect(createBusDrv.status).toBe(201);
+    const shuttleDriver = await login('drv_bus_fraud_test', 'Driver@123');
+    expect(shuttleDriver.user.role).toBe('DRV');
+    expect(shuttleDriver.user.driver_kind).toBe('SHUTTLE_BUS');
+
+    // Create a valid Company Car trip & Shuttle wave/stops so we test real target IDs
+    const vehRow = db.prepare('SELECT id FROM vehicles ORDER BY id ASC LIMIT 1').get() as { id: number };
+    const startIso = '2027-12-05T08:00:00.000Z';
+    const endIso = '2027-12-05T11:00:00.000Z';
+    const tripRes = await request(app)
+      .post('/api/trips')
+      .set('Authorization', `Bearer ${deptAdmin.token}`)
+      .send({
+        vehicle_id: vehRow.id,
+        purpose: 'Legit Dept Admin Trip',
+        origin: 'SEIN-P',
+        destination: 'Bekasi',
+        start_time: startIso,
+        end_time: endIso,
+        passenger_count: 1,
+      });
+    expect(tripRes.status).toBe(201);
+    const legitTripId = tripRes.body.tripId;
+
+    const hubStop = db.prepare('SELECT id FROM shuttle_stops WHERE is_hub = 1 LIMIT 1').get() as { id: number };
+    const roadStop = db.prepare('SELECT id FROM shuttle_stops WHERE is_hub = 0 AND is_active = 1 LIMIT 1').get() as { id: number };
+    const futureDate = '2027-12-10';
+    const wavesRes = await request(app)
+      .get(`/api/shuttle/waves?service_date=${futureDate}`)
+      .set('Authorization', `Bearer ${deptAdmin.token}`);
+    expect(wavesRes.status).toBe(200);
+    const outboundWave = wavesRes.body.waves.find((w: any) => w.direction === 'OUTBOUND');
+    expect(outboundWave).toBeTruthy();
+
+    // 1. BOTH Company Car Driver and Shuttle Bus Driver are STRICTLY blocked (403) from booking Company Cars, hitchhiking, ordering Shuttle seats, late requests, and passenger QR scans
+    for (const drv of [carDriver, shuttleDriver]) {
+      const carTrip = await request(app)
+        .post('/api/trips')
+        .set('Authorization', `Bearer ${drv.token}`)
+        .send({
+          vehicle_id: vehRow.id,
+          purpose: 'Fraud Driver Car Order',
+          origin: 'SEIN-P',
+          destination: 'Jakarta',
+          start_time: startIso,
+          end_time: endIso,
+          passenger_count: 1,
+        });
+      expect(carTrip.status).toBe(403);
+
+      const carBooking = await request(app)
+        .post('/api/bookings')
+        .set('Authorization', `Bearer ${drv.token}`)
+        .send({ vehicle_id: vehRow.id, purpose: 'Fraud Slot', start_time: startIso, end_time: endIso });
+      expect(carBooking.status).toBe(403);
+
+      const hitchhike = await request(app)
+        .post(`/api/trips/${legitTripId}/negotiate`)
+        .set('Authorization', `Bearer ${drv.token}`)
+        .send({ action_type: 'HITCHHIKE', passenger_nickname: drv.user.nickname, message: 'Fraud join' });
+      expect(hitchhike.status).toBe(403);
+
+      const shuttleOrder = await request(app)
+        .post('/api/shuttle/orders')
+        .set('Authorization', `Bearer ${drv.token}`)
+        .send({
+          wave_id: outboundWave.id,
+          pickup_stop_id: hubStop.id,
+          dropoff_stop_id: roadStop.id,
+        });
+      expect(shuttleOrder.status).toBe(403);
+
+      const shuttleRecurring = await request(app)
+        .post('/api/shuttle/orders/recurring')
+        .set('Authorization', `Bearer ${drv.token}`)
+        .send({
+          service_dates: [futureDate],
+          departure_time: outboundWave.departure_time,
+          direction: 'OUTBOUND',
+          pickup_stop_id: hubStop.id,
+          dropoff_stop_id: roadStop.id,
+        });
+      expect(shuttleRecurring.status).toBe(403);
+
+      const shuttleLate = await request(app)
+        .post('/api/shuttle/late-requests')
+        .set('Authorization', `Bearer ${drv.token}`)
+        .send({
+          wave_id: outboundWave.id,
+          pickup_stop_id: hubStop.id,
+          dropoff_stop_id: roadStop.id,
+          reason: 'Fake production emergency by driver',
+        });
+      expect(shuttleLate.status).toBe(403);
+
+      const shuttleQrScan = await request(app)
+        .post('/api/shuttle/passenger/scan-route-qr')
+        .set('Authorization', `Bearer ${drv.token}`)
+        .send({ route_qr_code: 'GF-ROUTE-CKR', service_date: futureDate });
+      expect(shuttleQrScan.status).toBe(403);
+    }
+
+    // 2. Defense-in-depth: even if a DRV row somehow has a stale is_department_admin = 1 in DB, POST /api/trips still returns 403
+    db.prepare('UPDATE users SET is_department_admin = 1 WHERE id = ?').run(carDriver.user.id);
+    const staleFlagTrip = await request(app)
+      .post('/api/trips')
+      .set('Authorization', `Bearer ${carDriver.token}`)
+      .send({
+        vehicle_id: vehRow.id,
+        purpose: 'Stale Dept Admin Flag Escalation Attempt',
+        origin: 'SEIN-P',
+        destination: 'Karawang',
+        start_time: startIso,
+        end_time: endIso,
+        passenger_count: 1,
+      });
+    expect(staleFlagTrip.status).toBe(403);
+
+    // 3. Shuttle Bus Driver CANNOT breach into Company Car Driver endpoints (fuel, EV, expenses, topup funds, commute, pre-trip check)
+    const busFuel = await request(app)
+      .post('/api/fuel')
+      .set('Authorization', `Bearer ${shuttleDriver.token}`)
+      .send({ vehicle_id: vehRow.id, fuel_type: 'Pertamax', liters: 20, total_cost_idr: 250000, odometer_km: 50000 });
+    expect(busFuel.status).toBe(403);
+
+    const busEv = await request(app)
+      .post('/api/ev-charging')
+      .set('Authorization', `Bearer ${shuttleDriver.token}`)
+      .send({ vehicle_id: vehRow.id, kwh_added: 15, total_cost_idr: 50000, battery_before_pct: 40, battery_after_pct: 80 });
+    expect(busEv.status).toBe(403);
+
+    const busExpense = await request(app)
+      .post('/api/expenses')
+      .set('Authorization', `Bearer ${shuttleDriver.token}`)
+      .send({ vehicle_id: vehRow.id, category: 'TOLL', amount_idr: 30000, description: 'Fraud toll claim' });
+    expect(busExpense.status).toBe(403);
+
+    const busTopup = await request(app)
+      .post('/api/operational-funds/topup-requests')
+      .set('Authorization', `Bearer ${shuttleDriver.token}`)
+      .send({ amount_idr: 500000, reason: 'Fraud op fund request' });
+    expect(busTopup.status).toBe(403);
+
+    const busCommute = await request(app)
+      .post('/api/driver/commute/start')
+      .set('Authorization', `Bearer ${shuttleDriver.token}`)
+      .send({ commute_type: 'TO_FACTORY' });
+    expect(busCommute.status).toBe(403);
+
+    const busPretrip = await request(app)
+      .post('/api/driver/pretrip-check')
+      .set('Authorization', `Bearer ${shuttleDriver.token}`)
+      .send({ vehicle_id: vehRow.id, checklist: { brakes: true } });
+    expect(busPretrip.status).toBe(403);
+
+    // 4. Company Car Driver CANNOT breach into Shuttle Bus Driver endpoints
+    const carMyRuns = await request(app)
+      .get('/api/shuttle/driver/my-runs')
+      .set('Authorization', `Bearer ${carDriver.token}`);
+    expect(carMyRuns.status).toBe(403);
+
+    const carSwitchBus = await request(app)
+      .post('/api/shuttle/driver/switch-bus')
+      .set('Authorization', `Bearer ${carDriver.token}`)
+      .send({ shuttle_bus_id: busRow.id });
+    expect(carSwitchBus.status).toBe(403);
+
+    const carBusStatus = await request(app)
+      .post('/api/shuttle/driver/status')
+      .set('Authorization', `Bearer ${carDriver.token}`)
+      .send({ status: 'ON_ROUTE', latitude: -6.29, longitude: 107.15 });
+    expect(carBusStatus.status).toBe(403);
+
+    // 5. Verify frontend strictly locks both driver types to their own menu only
+    const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
+    expect(appSrc).toContain('if (isShuttleBusDriver) {');
+    expect(appSrc).toContain('if (!isDriverOnly || isShuttleBusDriver) return;');
+  });
 });
 
 

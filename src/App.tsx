@@ -1517,6 +1517,17 @@ export function App() {
     }
   }, [isRegularEmployee, customerHomeMode, bookingStep, navSection]);
 
+  // Company Car Drivers are strictly locked to their Driver Console, Trip Log, Inbox, and Profile (never Company Car or Shuttle booking)
+  useEffect(() => {
+    if (!isDriverOnly || isShuttleBusDriver) return;
+    if (navSection === 'HOME' || navSection === 'ADMIN') {
+      setNavSection('DRIVER');
+    }
+    if (bookingStep !== 'HOME') {
+      setBookingStep('HOME');
+    }
+  }, [isDriverOnly, isShuttleBusDriver, navSection, bookingStep]);
+
   // Separate Bus Driver accounts share DRV persistent session & auto-enable live GPS sharing
   useEffect(() => {
     if (isShuttleBusDriver) {
@@ -1657,7 +1668,10 @@ export function App() {
         }
       }
 
-      if (['DRV', 'ADM', 'FM', 'HWS'].includes(currentUser.role)) {
+      const isCompanyCarDriverOrAdmin =
+        ['ADM', 'FM', 'HWS'].includes(currentUser.role) || (currentUser.role === 'DRV' && currentUser.driver_kind !== 'SHUTTLE_BUS');
+
+      if (isCompanyCarDriverOrAdmin) {
         apiRequest('/api/driver/home-location-requests')
           .then((res) => setHomeLocationRequests(res?.requests || []))
           .catch(() => {});
@@ -1667,6 +1681,9 @@ export function App() {
         apiRequest('/api/operational-funds/topup-requests')
           .then((res) => setOperationalTopupRequests(res?.requests || []))
           .catch(() => {});
+      }
+
+      if (['DRV', 'ADM', 'FM', 'HWS'].includes(currentUser.role)) {
         apiRequest('/api/sos-incidents')
           .then((res) => setSosIncidents(res?.incidents || []))
           .catch(() => {});
@@ -1693,7 +1710,7 @@ export function App() {
           .catch(() => {});
       }
 
-      if (['DRV', 'ADM', 'FM'].includes(currentUser.role)) {
+      if (['ADM', 'FM'].includes(currentUser.role) || (currentUser.role === 'DRV' && currentUser.driver_kind !== 'SHUTTLE_BUS')) {
         const [dspRes, commuteRes] = await Promise.all([
           apiRequest('/api/driver/dispatches'),
           currentUser.role === 'DRV' && currentUser.driver_kind !== 'SHUTTLE_BUS'

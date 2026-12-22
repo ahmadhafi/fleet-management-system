@@ -206,6 +206,10 @@ export function canBookCompanyCar(user: AuthenticatedUser): boolean {
   return isPrivilegedRole(user) || isDepartmentAdminUser(user);
 }
 
+export function isShuttleBusDriverUser(user: AuthenticatedUser): boolean {
+  return user.role === 'DRV' && user.driver_kind === 'SHUTTLE_BUS';
+}
+
 export function requireRoles(allowedRoles: Array<'ADM' | 'FM' | 'HWS' | 'DRV' | 'EMP'>, allowDepartmentAdmin = false) {
   return (req: Request, res: Response, next: NextFunction): void => {
     const db = getDb();
@@ -215,7 +219,8 @@ export function requireRoles(allowedRoles: Array<'ADM' | 'FM' | 'HWS' | 'DRV' | 
       return;
     }
 
-    const roleAllowed = allowedRoles.includes(user.role) || (allowDepartmentAdmin && Number(user.is_department_admin) === 1);
+    const roleAllowed =
+      allowedRoles.includes(user.role) || (allowDepartmentAdmin && user.role === 'EMP' && Number(user.is_department_admin) === 1);
     if (!roleAllowed) {
       recordAudit(
         db,
@@ -225,10 +230,12 @@ export function requireRoles(allowedRoles: Array<'ADM' | 'FM' | 'HWS' | 'DRV' | 
         `${req.method} ${req.originalUrl}`,
         null,
         null,
-        { requiredRoles: allowedRoles, allowDepartmentAdmin, userRole: user.role, isDepartmentAdmin: user.is_department_admin }
+        { requiredRoles: allowedRoles, allowDepartmentAdmin, userRole: user.role, driverKind: user.driver_kind, isDepartmentAdmin: user.is_department_admin }
       );
       const msg =
-        allowDepartmentAdmin && user.role === 'EMP' && Number(user.is_department_admin) !== 1
+        user.role === 'DRV'
+          ? 'Driver accounts are restricted to their own driver menu and cannot book or order Company Cars or Shuttle Bus seats.'
+          : allowDepartmentAdmin && user.role === 'EMP' && Number(user.is_department_admin) !== 1
           ? 'Company Operational Car booking is restricted to Department Admins, Fleet Managers, Head of WS, and System Admins. Please contact your Department Admin or use Shuttle Bus.'
           : 'Forbidden: insufficient permissions (AUTH-05)';
       res.status(403).json({ error: msg });
@@ -237,4 +244,25 @@ export function requireRoles(allowedRoles: Array<'ADM' | 'FM' | 'HWS' | 'DRV' | 
 
     next();
   };
+}
+
+export function blockShuttleDriverFromCompanyCar(req: Request, res: Response, next: NextFunction): void {
+  const user = req.user;
+  if (user && isShuttleBusDriverUser(user)) {
+    recordAudit(
+      getDb(),
+      user,
+      'PERMISSION_DENIED',
+      'ENDPOINT',
+      `${req.method} ${req.originalUrl}`,
+      null,
+      null,
+      { reason: 'Shuttle Bus Driver blocked from Company Car Driver endpoint' }
+    );
+    res.status(403).json({
+      error: 'Shuttle Bus Driver accounts are restricted to the Shuttle Bus Driver console and cannot access Company Car driver dispatch, fuel, or operational funds.',
+    });
+    return;
+  }
+  next();
 }

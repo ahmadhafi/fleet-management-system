@@ -2055,8 +2055,8 @@ export function registerShuttleRoutes(app: Express): void {
     res.json({ clonedWaves });
   });
 
-  // 8. Employee Order Seat (Strictly Main-Road Approved Stops Only, Strictly 1 Seat Per Account)
-  app.post('/api/shuttle/orders', requireAuth, (req: Request, res: Response) => {
+  // 8. Employee Order Seat (Strictly Main-Road Approved Stops Only, Strictly 1 Seat Per Account; Drivers Blocked to Prevent Fraud)
+  app.post('/api/shuttle/orders', requireAuth, requireRoles(['EMP', 'ADM', 'FM', 'HWS']), (req: Request, res: Response) => {
     const db = getDb();
     const user = req.user!;
     const { wave_id, service_date, departure_time, direction, pickup_stop_id, dropoff_stop_id, passenger_count, notes, replace_existing } =
@@ -2263,7 +2263,7 @@ export function registerShuttleRoutes(app: Express): void {
   });
 
   // B1: Recurring Employee Seat Booking (e.g., Mon-Fri Workweek, strictly 1 seat/account/wave)
-  app.post('/api/shuttle/orders/recurring', requireAuth, (req: Request, res: Response) => {
+  app.post('/api/shuttle/orders/recurring', requireAuth, requireRoles(['EMP', 'ADM', 'FM', 'HWS']), (req: Request, res: Response) => {
     const db = getDb();
     const user = req.user!;
     const { service_dates, departure_time, direction, pickup_stop_id, dropoff_stop_id, notes } = req.body ?? {};
@@ -2348,7 +2348,7 @@ export function registerShuttleRoutes(app: Express): void {
     res.status(201).json({ booked, skipped });
   });
 
-  app.delete('/api/shuttle/orders/:id', requireAuth, (req: Request, res: Response) => {
+  app.delete('/api/shuttle/orders/:id', requireAuth, requireRoles(['EMP', 'ADM', 'FM', 'HWS']), (req: Request, res: Response) => {
     const db = getDb();
     const orderId = Number(req.params.id);
     const existing = db.prepare('SELECT * FROM shuttle_orders WHERE id = ?').get(orderId) as any;
@@ -2457,7 +2457,7 @@ export function registerShuttleRoutes(app: Express): void {
   });
 
   // 8b. Emergency Production Late-Booking Exception Requests (Requires Admin / Fleet Manager approval)
-  app.post('/api/shuttle/late-requests', requireAuth, (req: Request, res: Response) => {
+  app.post('/api/shuttle/late-requests', requireAuth, requireRoles(['EMP', 'ADM', 'FM', 'HWS']), (req: Request, res: Response) => {
     const db = getDb();
     const user = req.user!;
     const { wave_id, pickup_stop_id, dropoff_stop_id, reason } = req.body ?? {};
@@ -4451,7 +4451,7 @@ export function registerShuttleRoutes(app: Express): void {
     res.json({ routeQrs });
   });
 
-  app.post('/api/shuttle/passenger/scan-route-qr', requireAuth, (req: Request, res: Response) => {
+  app.post('/api/shuttle/passenger/scan-route-qr', requireAuth, requireRoles(['EMP', 'ADM', 'FM', 'HWS']), (req: Request, res: Response) => {
     const db = getDb();
     const user = req.user!;
     const rawQr = String(req.body?.route_qr_code || req.body?.qr_code || '').trim();
