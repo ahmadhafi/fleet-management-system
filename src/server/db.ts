@@ -1947,8 +1947,9 @@ export function seedDemoFixtures(db: AppDatabase, options?: { force?: boolean })
     const drvCitraUserId = Number(insertUser.run('Citra Lestari', 'drv_citra', hashPassword('Driver@123'), 'DRV', 0, driverDeptId).lastInsertRowid);
     const drvDeniUserId = Number(insertUser.run('Deni Pratama', 'drv_deni', hashPassword('Driver@123'), 'DRV', 0, driverDeptId).lastInsertRowid);
     const deptAdminId = Number(insertUser.run('Nadia (Ops Dept Admin)', 'dept_admin', hashPassword('Dept@123'), 'EMP', 1, msupDeptId).lastInsertRowid);
-    const empAlexId = Number(insertUser.run('Alex (Engineering)', 'emp_alex', hashPassword('Emp@123'), 'EMP', 0, uehsDeptId).lastInsertRowid);
-    const empSaraId = Number(insertUser.run('Sara (Sales)', 'emp_sara', hashPassword('Emp@123'), 'EMP', 0, smdpDeptId).lastInsertRowid);
+    const empAlexId = Number(insertUser.run('Alex (Engineering)', 'emp_alex', hashPassword('Emp@123'), 'EMP', 1, uehsDeptId).lastInsertRowid);
+    const empSaraId = Number(insertUser.run('Sara (Sales)', 'emp_sara', hashPassword('Emp@123'), 'EMP', 1, smdpDeptId).lastInsertRowid);
+    insertUser.run('Bintang (Shuttle Staff)', 'emp_regular', hashPassword('Emp@123'), 'EMP', 0, deptByCode('MPROD'));
 
     const makeDriverSvg = (initial: string, bg: string, cap: string, skin: string) =>
       'data:image/svg+xml;utf8,' +

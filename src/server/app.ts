@@ -4,7 +4,7 @@ import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { getDb, hashPassword, verifyPassword, runInTransaction, findDriverGroupId, ensureDriverGroup, resolveAppRoot, type AppDatabase } from './db.ts';
 import { ensureSqlEngineLoaded, isSqlEngineReady } from './sqlite-compat.ts';
-import { createSessionToken, isPrivilegedRole, requireAuth, requireRoles } from './auth.ts';
+import { createSessionToken, canBookCompanyCar, isDepartmentAdminUser, isPrivilegedRole, requireAuth, requireRoles } from './auth.ts';
 import { recordAudit } from './audit.ts';
 import { ensureVapidKeys, notifyAdmins, notifyRole, sendUserNotification } from './push.ts';
 import { checkDriverConflict, checkVehicleConflict } from './conflict.ts';
@@ -1854,22 +1854,40 @@ export function createApp() {
 
   const handleCreateUser = (req: Request, res: Response) => {
     const db = getDb();
-    const { nickname, group_username, password, role, is_department_admin, group_name } = req.body ?? {};
+    const { nickname, group_username, password, role, is_department_admin, driver_kind, group_name } = req.body ?? {};
+    const rawRole = String(role || '').trim().toUpperCase();
+    const isDeptAdminAlias = rawRole === 'DEPT_ADMIN';
+    const isShuttleDrvAlias = rawRole === 'DRV_SHUTTLE';
+    const normalizedRole = isDeptAdminAlias ? 'EMP' : isShuttleDrvAlias ? 'DRV' : rawRole;
+    const normalizedDeptAdmin = isDeptAdminAlias
+      ? 1
+      : is_department_admin !== undefined
+      ? is_department_admin
+        ? 1
+        : 0
+      : 0;
+    const normalizedDriverKind: 'COMPANY_CAR' | 'SHUTTLE_BUS' =
+      normalizedRole === 'DRV'
+        ? isShuttleDrvAlias || String(driver_kind || '').toUpperCase() === 'SHUTTLE_BUS'
+          ? 'SHUTTLE_BUS'
+          : 'COMPANY_CAR'
+        : 'COMPANY_CAR';
+
     let department_id = req.body?.department_id;
     if (!department_id && group_name) {
       const foundDept = db.prepare('SELECT id FROM departments WHERE name LIKE ?').get(`%${group_name}%`) as { id: number } | undefined;
       if (foundDept) department_id = foundDept.id;
     }
-    if (!department_id && role === 'DRV') {
+    if (!department_id && normalizedRole === 'DRV') {
       department_id = findDriverGroupId(db) ?? 1;
     }
     if (!department_id) department_id = 1;
 
-    if (!nickname || !group_username || !password || !role) {
+    if (!nickname || !group_username || !password || !normalizedRole) {
       res.status(400).json({ error: 'nickname, group_username, password, and role are required' });
       return;
     }
-    if (!['ADM', 'FM', 'HWS', 'DRV', 'EMP'].includes(role)) {
+    if (!['ADM', 'FM', 'HWS', 'DRV', 'EMP'].includes(normalizedRole)) {
       res.status(400).json({ error: 'Invalid role' });
       return;
     }
@@ -1881,20 +1899,35 @@ export function createApp() {
 
     const result = db
       .prepare(
-        `INSERT INTO users (nickname, group_username, password_hash, role, is_department_admin, department_id, approval_status, approved_by, approved_at, is_active)
-         VALUES (?, ?, ?, ?, ?, ?, 'APPROVED', ?, datetime('now'), 1)`
+        `INSERT INTO users (nickname, group_username, password_hash, role, driver_kind, is_department_admin, department_id, approval_status, approved_by, approved_at, is_active)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'APPROVED', ?, datetime('now'), 1)`
       )
-      .run(nickname.trim(), group_username.trim(), hashPassword(password), role, is_department_admin ? 1 : 0, Number(department_id), req.user!.id);
+      .run(
+        nickname.trim(),
+        group_username.trim(),
+        hashPassword(password),
+        normalizedRole,
+        normalizedDriverKind,
+        normalizedDeptAdmin,
+        Number(department_id),
+        req.user!.id
+      );
 
     const newId = Number(result.lastInsertRowid);
-    if (role === 'DRV') {
+    if (normalizedRole === 'DRV' && normalizedDriverKind !== 'SHUTTLE_BUS') {
       db.prepare(
         `INSERT OR IGNORE INTO driver_profiles (user_id, full_name, licence_number, licence_class, licence_expiry, contact_number, availability_status)
          VALUES (?, ?, ?, 'A', '2028-12-31', '+62-800-0000', 'Active')`
       ).run(newId, nickname.trim(), `SIM-A-${100000 + newId}`);
     }
 
-    const created = db.prepare('SELECT id, nickname, group_username, role, is_department_admin, department_id, approval_status, is_active FROM users WHERE id = ?').get(newId);
+    const created = db
+      .prepare(
+        `SELECT id, nickname, group_username, role, COALESCE(driver_kind, 'COMPANY_CAR') as driver_kind,
+                is_department_admin, department_id, approval_status, is_active
+         FROM users WHERE id = ?`
+      )
+      .get(newId);
     recordAudit(db, req.user, 'USER_CREATED', 'USER', newId, null, created);
     res.status(201).json({ user: created });
   };
@@ -1933,18 +1966,37 @@ export function createApp() {
     }
 
     const { nickname, role, driver_kind, shuttle_bus_id, is_department_admin, department_id, approval_status, rejection_reason, is_active } = req.body ?? {};
-    const nextRole = role ?? prev.role;
+    const rawRoleInput = role !== undefined ? String(role).trim().toUpperCase() : undefined;
+    const isDeptAdminAlias = rawRoleInput === 'DEPT_ADMIN';
+    const isShuttleDrvAlias = rawRoleInput === 'DRV_SHUTTLE';
+    const nextRole = isDeptAdminAlias ? 'EMP' : isShuttleDrvAlias ? 'DRV' : (rawRoleInput ?? prev.role);
     if (!['ADM', 'FM', 'HWS', 'DRV', 'EMP'].includes(nextRole)) {
       res.status(400).json({ error: 'Invalid role' });
       return;
     }
 
-    const rawKind = driver_kind !== undefined ? String(driver_kind).toUpperCase() : prev.driver_kind || 'COMPANY_CAR';
+    const rawKind = isShuttleDrvAlias
+      ? 'SHUTTLE_BUS'
+      : driver_kind !== undefined
+      ? String(driver_kind).toUpperCase()
+      : rawRoleInput === 'DRV'
+      ? 'COMPANY_CAR'
+      : prev.driver_kind || 'COMPANY_CAR';
     if (!['COMPANY_CAR', 'SHUTTLE_BUS'].includes(rawKind)) {
       res.status(400).json({ error: 'Invalid driver_kind' });
       return;
     }
     const nextDriverKind: 'COMPANY_CAR' | 'SHUTTLE_BUS' = nextRole === 'DRV' ? (rawKind as 'COMPANY_CAR' | 'SHUTTLE_BUS') : 'COMPANY_CAR';
+
+    const nextIsDeptAdmin = isDeptAdminAlias
+      ? 1
+      : is_department_admin !== undefined
+      ? is_department_admin
+        ? 1
+        : 0
+      : rawRoleInput !== undefined
+      ? 0
+      : prev.is_department_admin;
 
     const nextApproval = approval_status ?? prev.approval_status;
     if (!['PENDING_APPROVAL', 'APPROVED', 'REJECTED'].includes(nextApproval)) {
@@ -1989,7 +2041,7 @@ export function createApp() {
       nextRole,
       nextDriverKind,
       nextBusId,
-      is_department_admin !== undefined ? (is_department_admin ? 1 : 0) : prev.is_department_admin,
+      nextIsDeptAdmin,
       department_id !== undefined ? Number(department_id) : prev.department_id,
       nextApproval,
       nextApproval,
@@ -2032,7 +2084,14 @@ export function createApp() {
     recordAudit(db, req.user, 'USER_UPDATED', 'USER', targetId, prev, updated);
 
     if (prev.approval_status !== nextApproval) {
-      const roleLabel = nextRole === 'DRV' && nextDriverKind === 'SHUTTLE_BUS' ? 'Shuttle Bus Driver' : nextRole;
+      const roleLabel =
+        nextRole === 'DRV' && nextDriverKind === 'SHUTTLE_BUS'
+          ? 'Shuttle Bus Driver'
+          : nextRole === 'EMP' && nextIsDeptAdmin === 1
+          ? 'Department Admin'
+          : nextRole === 'EMP'
+          ? 'Regular Employee (Shuttle Bus)'
+          : nextRole;
       sendUserNotification(db, {
         userId: targetId,
         triggerType: `ACCOUNT_${nextApproval}`,
@@ -4201,7 +4260,9 @@ export function createApp() {
     if (isPrivilegedRole(user)) {
       rows = db.prepare(`${baseSelect} ORDER BY tr.id DESC`).all() as Array<Record<string, unknown>>;
     } else if (user.is_department_admin === 1) {
-      rows = db.prepare(`${baseSelect} WHERE tr.department_id = ? ORDER BY tr.id DESC`).all(user.department_id) as Array<Record<string, unknown>>;
+      rows = db
+        .prepare(`${baseSelect} WHERE tr.department_id = ? OR tr.requester_id = ? ORDER BY tr.id DESC`)
+        .all(user.department_id, user.id) as Array<Record<string, unknown>>;
     } else if (user.role === 'DRV') {
       rows = db
         .prepare(`${baseSelect} WHERE a.driver_profile_id = ? OR tr.preferred_driver_id = ? ORDER BY tr.start_time DESC`)
@@ -4374,8 +4435,8 @@ export function createApp() {
     res.json({ trip, decisions, assignments, events });
   });
 
-  // Create Trip Request -> Immediately blocks vehicle (and driver if selected) even before approval (Revision #4)
-  app.post('/api/trips', requireAuth, requireRoles(['EMP', 'ADM', 'FM', 'HWS'], true), (req: Request, res: Response) => {
+  // Create Trip Request -> Restricted to Department Admins, FM, HWS, and System Admins (Regular Employees are Shuttle Bus Only)
+  app.post('/api/trips', requireAuth, requireRoles(['ADM', 'FM', 'HWS'], true), (req: Request, res: Response) => {
     const db = getDb();
     const user = req.user!;
     const {
@@ -5257,8 +5318,9 @@ export function createApp() {
       res.status(404).json({ error: 'Trip request not found' });
       return;
     }
-    if (trip.requester_id !== user.id && !isPrivilegedRole(user)) {
-      res.status(403).json({ error: 'Only the requester or an Admin may resubmit this request' });
+    const isSameDeptAdmin = isDepartmentAdminUser(user) && Number((trip as any).department_id) === Number(user.department_id);
+    if (trip.requester_id !== user.id && !isPrivilegedRole(user) && !isSameDeptAdmin) {
+      res.status(403).json({ error: 'Only the requester, their Department Admin, or an Admin may resubmit this request' });
       return;
     }
     if (trip.status !== 'REJECTED') {
@@ -5367,8 +5429,9 @@ export function createApp() {
       .get(tripId) as { id: number; driver_profile_id: number } | undefined;
 
     const isAssignedDriver = Boolean(user.role === 'DRV' && assigned && assigned.driver_profile_id === user.driver_profile_id);
-    if (trip.requester_id !== user.id && !isPrivilegedRole(user) && !isAssignedDriver) {
-      res.status(403).json({ error: 'Only the passenger who booked the car, the assigned driver, or an Admin can confirm boarding' });
+    const isSameDeptAdminBoarding = isDepartmentAdminUser(user) && Number((trip as any).department_id) === Number(user.department_id);
+    if (trip.requester_id !== user.id && !isPrivilegedRole(user) && !isAssignedDriver && !isSameDeptAdminBoarding) {
+      res.status(403).json({ error: 'Only the passenger who booked the car, their Department Admin, the assigned driver, or an Admin can confirm boarding' });
       return;
     }
 
@@ -5402,7 +5465,7 @@ export function createApp() {
     res.json({ ok: true, passenger_boarded_at: boardedAt, trip: enriched });
   });
 
-  // Cancel a trip request (Employee can cancel both PENDING_APPROVAL and APPROVED bookings; frees vehicle & driver slot immediately)
+  // Cancel a trip request (Requester or same-department Department Admin can cancel PENDING_APPROVAL and APPROVED bookings)
   const handleCancelTripRequest = (req: Request, res: Response) => {
     const db = getDb();
     const user = req.user!;
@@ -5420,6 +5483,7 @@ export function createApp() {
       | {
           id: number;
           requester_id: number;
+          department_id: number;
           vehicle_id: number;
           purpose: string;
           origin: string;
@@ -5434,9 +5498,10 @@ export function createApp() {
       return;
     }
 
-    if (trip.requester_id !== user.id) {
+    const isSameDeptAdminCancel = isDepartmentAdminUser(user) && Number(trip.department_id) === Number(user.department_id);
+    if (trip.requester_id !== user.id && !isSameDeptAdminCancel) {
       recordAudit(db, user, 'UNAUTHORIZED_TRIP_CANCEL_REFUSED', 'TRIP_REQUEST', tripId, { status: trip.status }, { attempted_by: user.id, role: user.role });
-      res.status(403).json({ error: 'Only the requester (pemesan) who created this booking can cancel it.' });
+      res.status(403).json({ error: 'Only the requester (pemesan) or their Department Admin can cancel this booking.' });
       return;
     }
 
@@ -5735,6 +5800,16 @@ export function createApp() {
   const handleNegotiateTripRequest = (req: Request, res: Response, rawTripId?: number) => {
     const db = getDb();
     const user = req.user!;
+    if (!canBookCompanyCar(user)) {
+      recordAudit(db, user, 'PERMISSION_DENIED', 'NEGOTIATION', String(rawTripId ?? 0), null, null, {
+        reason: 'Regular employee restricted to Shuttle Bus Only',
+      });
+      res.status(403).json({
+        error:
+          'Company Operational Car booking and hitchhiking are restricted to Department Admins, Fleet Managers, Head of WS, and System Admins. Please contact your Department Admin or use Shuttle Bus.',
+      });
+      return;
+    }
     let tripId = Number(rawTripId ?? req.params.id ?? req.body?.trip_id ?? 0);
     const { action_type, passenger_nickname, message, origin, destination, purpose } = req.body ?? {};
     const actionNorm = String(action_type || 'HITCHHIKE').toUpperCase();
@@ -6855,8 +6930,9 @@ export function createApp() {
       return;
     }
 
-    if (trip.requester_id !== user.id && !isPrivilegedRole(user)) {
-      res.status(403).json({ error: 'Only the current booking holder or an Admin can accept a hitchhike request' });
+    const isSameDeptAdminHitch = isDepartmentAdminUser(user) && Number(trip.department_id) === Number(user.department_id);
+    if (trip.requester_id !== user.id && !isPrivilegedRole(user) && !isSameDeptAdminHitch) {
+      res.status(403).json({ error: 'Only the current booking holder, their Department Admin, or an Admin can accept a hitchhike request' });
       return;
     }
 
@@ -7005,7 +7081,7 @@ export function createApp() {
     res.json({ bookings, can_view_all_schedules: canViewAllSchedules });
   });
 
-  app.post('/api/bookings', requireAuth, requireRoles(['ADM', 'FM', 'HWS', 'EMP'], true), (req: Request, res: Response) => {
+  app.post('/api/bookings', requireAuth, requireRoles(['ADM', 'FM', 'HWS'], true), (req: Request, res: Response) => {
     const db = getDb();
     const user = req.user!;
     const { vehicle_id, purpose, start_time, end_time, buffer_minutes, trip_request_id } = req.body ?? {};
@@ -7068,7 +7144,18 @@ export function createApp() {
       res.status(404).json({ error: 'Booking not found' });
       return;
     }
-    if (!isPrivilegedRole(user) && prev.booked_by !== user.id) {
+
+    const linkedTrip = prev.trip_request_id
+      ? (db.prepare('SELECT department_id FROM trip_requests WHERE id = ?').get(prev.trip_request_id) as { department_id: number } | undefined)
+      : undefined;
+    const bookerRow = !linkedTrip
+      ? (db.prepare('SELECT department_id FROM users WHERE id = ?').get(prev.booked_by) as { department_id: number } | undefined)
+      : undefined;
+    const bookingDeptId = linkedTrip?.department_id ?? bookerRow?.department_id ?? null;
+    const isSameDeptAdminBooking =
+      isDepartmentAdminUser(user) && bookingDeptId !== null && Number(bookingDeptId) === Number(user.department_id);
+
+    if (!isPrivilegedRole(user) && prev.booked_by !== user.id && !isSameDeptAdminBooking) {
       recordAudit(db, user, 'PERMISSION_DENIED', 'BOOKING', bookingId);
       res.status(403).json({ error: 'Forbidden (AUTH-05)' });
       return;
@@ -7079,9 +7166,9 @@ export function createApp() {
     const nextPurpose = req.body?.purpose || prev.purpose;
     const nextStatus = req.body?.status || prev.status;
 
-    if (nextStatus === 'CANCELLED' && prev.booked_by !== user.id) {
+    if (nextStatus === 'CANCELLED' && prev.booked_by !== user.id && !isSameDeptAdminBooking) {
       recordAudit(db, user, 'UNAUTHORIZED_BOOKING_CANCEL_REFUSED', 'BOOKING', bookingId);
-      res.status(403).json({ error: 'Only the requester (pemesan) who created this booking can cancel it.' });
+      res.status(403).json({ error: 'Only the requester (pemesan) or their Department Admin can cancel this booking.' });
       return;
     }
 

@@ -2509,6 +2509,162 @@ describe('Shuttle Bus Hardening (Paket A/B), Fleet Manager Batch Approval, PO, B
     expect(adminPanelSrc).toContain('id="shuttle-stop-create-map-picker"');
     expect(adminPanelSrc).toContain('id="shuttle-stop-edit-map-picker"');
   });
+
+  it('enforces 5-role separation: System-Admin-only Department Admin assignment, own-department car management, and strict Shuttle-Bus-only for Regular Employees', async () => {
+    const fs = await import('fs');
+    const path = await import('path');
+
+    resetDbForTesting(':memory:');
+    const app = createApp();
+    const db = getDb();
+
+    const login = async (group_username: string, password: string) => {
+      const r = await request(app).post('/api/auth/login').send({ group_username, password });
+      expect(r.status).toBe(200);
+      return r.body;
+    };
+
+    const adm = await login('admin', 'Admin@123');
+    const fm = await login('fleetmgr', 'Fleet@123');
+    const regular = await login('emp_regular', 'Emp@123');
+    const alexDeptAdmin = await login('emp_alex', 'Emp@123'); // UEHS Dept Admin
+
+    expect(regular.user.role).toBe('EMP');
+    expect(Number(regular.user.is_department_admin)).toBe(0);
+    expect(Number(alexDeptAdmin.user.is_department_admin)).toBe(1);
+
+    // 1. Public registration ALWAYS creates Regular Employee (is_department_admin = 0) even if payload tampers
+    const regAttempt = await request(app).post('/api/auth/register').send({
+      nickname: 'Tamper Staff',
+      department_id: alexDeptAdmin.user.department_id,
+      group_username: 'tamper_staff',
+      password: 'Password123!',
+      requested_role: 'DEPT_ADMIN',
+      is_department_admin: 1,
+    });
+    expect(regAttempt.status).toBe(201);
+    const regRow = db.prepare('SELECT role, is_department_admin FROM users WHERE id = ?').get(regAttempt.body.id) as any;
+    expect(regRow.role).toBe('EMP');
+    expect(Number(regRow.is_department_admin)).toBe(0);
+
+    // 2. Only System Admin (ADM) can assign Department Admin — FM is rejected with 403
+    const fmPromoteDenied = await request(app)
+      .patch(`/api/users/${regAttempt.body.id}`)
+      .set('Authorization', `Bearer ${fm.token}`)
+      .send({ approval_status: 'APPROVED', role: 'DEPT_ADMIN' });
+    expect(fmPromoteDenied.status).toBe(403);
+
+    // System Admin promotes tamper_staff -> Department Admin of UEHS (same dept as emp_alex)
+    const admPromote = await request(app)
+      .patch(`/api/users/${regAttempt.body.id}`)
+      .set('Authorization', `Bearer ${adm.token}`)
+      .send({ approval_status: 'APPROVED', role: 'DEPT_ADMIN' });
+    expect(admPromote.status).toBe(200);
+    expect(admPromote.body.user.role).toBe('EMP');
+    expect(Number(admPromote.body.user.is_department_admin)).toBe(1);
+    const secondUehsDeptAdmin = await login('tamper_staff', 'Password123!');
+
+    // 3. Regular Employee (Shuttle Bus Only) is STRICTLY blocked from Company Car trips, bookings, and hitchhike
+    const vehRow = db.prepare('SELECT id FROM vehicles ORDER BY id ASC LIMIT 1').get() as { id: number };
+    const startIso = '2027-12-01T08:00:00.000Z';
+    const endIso = '2027-12-01T11:00:00.000Z';
+
+    const regTripBlocked = await request(app)
+      .post('/api/trips')
+      .set('Authorization', `Bearer ${regular.token}`)
+      .send({
+        vehicle_id: vehRow.id,
+        purpose: 'Unauthorized Car Booking',
+        origin: 'SEIN-P',
+        destination: 'Jakarta',
+        start_time: startIso,
+        end_time: endIso,
+        passenger_count: 1,
+      });
+    expect(regTripBlocked.status).toBe(403);
+
+    const regBookingBlocked = await request(app)
+      .post('/api/bookings')
+      .set('Authorization', `Bearer ${regular.token}`)
+      .send({
+        vehicle_id: vehRow.id,
+        purpose: 'Unauthorized Slot',
+        start_time: startIso,
+        end_time: endIso,
+      });
+    expect(regBookingBlocked.status).toBe(403);
+
+    // Department Admin #1 (emp_alex, UEHS) books a Company Operational Car successfully
+    const deptAdminTrip = await request(app)
+      .post('/api/trips')
+      .set('Authorization', `Bearer ${alexDeptAdmin.token}`)
+      .send({
+        vehicle_id: vehRow.id,
+        purpose: 'UEHS Supplier Visit',
+        origin: 'SEIN-P',
+        destination: 'Karawang',
+        start_time: startIso,
+        end_time: endIso,
+        passenger_count: 2,
+      });
+    expect(deptAdminTrip.status).toBe(201);
+    const tripId = deptAdminTrip.body.tripId;
+
+    // Regular Employee is ALSO blocked from Hitchhike / Negotiation on Company Cars
+    const regHitchBlocked = await request(app)
+      .post(`/api/trips/${tripId}/negotiate`)
+      .set('Authorization', `Bearer ${regular.token}`)
+      .send({ action_type: 'HITCHHIKE', passenger_nickname: 'Bintang', message: 'May I join?' });
+    expect(regHitchBlocked.status).toBe(403);
+
+    // Regular Employee CAN still access Shuttle Bus catalog seamlessly
+    const shuttleCat = await request(app).get('/api/shuttle/catalog').set('Authorization', `Bearer ${regular.token}`);
+    expect(shuttleCat.status).toBe(200);
+    expect(Array.isArray(shuttleCat.body.stops)).toBe(true);
+
+    // 4. Second Department Admin in the SAME department (UEHS) CAN see & cancel UEHS's trip;
+    //    Department Admin in a DIFFERENT department (emp_sara, SMDP) CANNOT access or cancel UEHS's trip!
+    const saraOtherDeptAdmin = await login('emp_sara', 'Emp@123');
+    const saraReadDenied = await request(app)
+      .get(`/api/trips/${tripId}`)
+      .set('Authorization', `Bearer ${saraOtherDeptAdmin.token}`);
+    expect(saraReadDenied.status).toBe(403);
+
+    const saraCancelDenied = await request(app)
+      .post(`/api/trips/${tripId}/cancel`)
+      .set('Authorization', `Bearer ${saraOtherDeptAdmin.token}`)
+      .send({ reason: 'Cross-dept cancel attempt' });
+    expect(saraCancelDenied.status).toBe(403);
+
+    const uehsTripsList = await request(app)
+      .get('/api/trips')
+      .set('Authorization', `Bearer ${secondUehsDeptAdmin.token}`);
+    expect(uehsTripsList.status).toBe(200);
+    expect(uehsTripsList.body.trips.some((t: any) => Number(t.id) === Number(tripId))).toBe(true);
+
+    const sameDeptCancel = await request(app)
+      .post(`/api/trips/${tripId}/cancel`)
+      .set('Authorization', `Bearer ${secondUehsDeptAdmin.token}`)
+      .send({ reason: 'Cancelled by backup UEHS Department Admin' });
+    expect(sameDeptCancel.status).toBe(200);
+    expect(sameDeptCancel.body.status).toBe('CANCELLED');
+
+    // System Admin can demote Department Admin back to Regular Employee (Shuttle Bus Only)
+    const demoteRes = await request(app)
+      .patch(`/api/users/${regAttempt.body.id}`)
+      .set('Authorization', `Bearer ${adm.token}`)
+      .send({ role: 'EMP' });
+    expect(demoteRes.status).toBe(200);
+    expect(Number(demoteRes.body.user.is_department_admin)).toBe(0);
+
+    // 5. Verify UI guards for Regular Employee (direct Shuttle Bus Only) & System Admin DEPT_ADMIN selector
+    const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
+    const shellSrc = fs.readFileSync(path.resolve('src/components/AppShell.tsx'), 'utf8');
+    expect(appSrc).toContain('const isRegularEmployee =');
+    expect(appSrc).toContain('<option value="DEPT_ADMIN">');
+    expect(shellSrc).toContain('isRegularEmployee?: boolean');
+  });
 });
+
 
 

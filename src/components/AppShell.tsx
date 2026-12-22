@@ -40,6 +40,7 @@ export interface EmbeddedTopNavProps {
   isDriverOrPrivileged?: boolean;
   isPrivileged?: boolean;
   isDriverOnly?: boolean;
+  isRegularEmployee?: boolean;
   onSignOut: () => void;
   userNickname?: string;
   departmentName?: string;
@@ -57,6 +58,7 @@ export const EmbeddedTopNav: React.FC<EmbeddedTopNavProps> = ({
   isDriverOrPrivileged,
   isPrivileged,
   isDriverOnly = false,
+  isRegularEmployee = false,
   onSignOut,
   userNickname,
   departmentName,
@@ -71,6 +73,12 @@ export const EmbeddedTopNav: React.FC<EmbeddedTopNavProps> = ({
         { id: 'ACTIVITY' as const, label: 'Trip Log', icon: <Clock size={17} /> },
         { id: 'INBOX' as const, label: 'Messages', icon: <Inbox size={17} />, badge: unreadInboxCount },
         { id: 'PROFILE' as const, label: 'Account', icon: <User size={17} /> },
+      ]
+    : isRegularEmployee
+    ? [
+        { id: 'HOME' as const, label: 'Shuttle Bus', icon: <Bus size={17} /> },
+        { id: 'INBOX' as const, label: 'Inbox', icon: <Inbox size={17} />, badge: unreadInboxCount },
+        { id: 'PROFILE' as const, label: 'Profile', icon: <User size={17} /> },
       ]
     : [
         { id: 'HOME' as const, label: 'Home', icon: <Home size={17} /> },
@@ -187,6 +195,7 @@ interface AppShellProps {
   isDriverOrPrivileged: boolean;
   isPrivileged: boolean;
   isDriverOnly?: boolean;
+  isRegularEmployee?: boolean;
   unreadInboxCount: number;
   pendingDispatchCount: number;
   pendingAdminCount: number;
@@ -208,6 +217,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   isDriverOrPrivileged,
   isPrivileged,
   isDriverOnly = false,
+  isRegularEmployee = false,
   unreadInboxCount,
   pendingDispatchCount,
   mapStage,
@@ -228,6 +238,12 @@ export const AppShell: React.FC<AppShellProps> = ({
         { id: 'INBOX', label: 'Messages', icon: <Inbox size={20} />, badge: unreadInboxCount },
         { id: 'PROFILE', label: 'Account', icon: <User size={20} /> },
       ]
+    : isRegularEmployee
+    ? [
+        { id: 'HOME', label: 'Shuttle Bus', icon: <Bus size={20} /> },
+        { id: 'INBOX', label: 'Inbox', icon: <Inbox size={20} />, badge: unreadInboxCount },
+        { id: 'PROFILE', label: 'Profile', icon: <User size={20} /> },
+      ]
     : [
         { id: 'HOME', label: 'Home', icon: <Home size={20} /> },
         { id: 'ACTIVITY', label: 'Activity', icon: <Clock size={20} /> },
@@ -246,6 +262,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         isDriverOrPrivileged={isDriverOrPrivileged}
         isPrivileged={isPrivileged}
         isDriverOnly={isDriverOnly}
+        isRegularEmployee={isRegularEmployee}
         onSignOut={onSignOut}
         userNickname={userNickname}
         departmentName={departmentName}
@@ -296,6 +313,7 @@ export interface DesktopHeaderNavProps {
   isDriverOrPrivileged?: boolean;
   isPrivileged?: boolean;
   isDriverOnly?: boolean;
+  isRegularEmployee?: boolean;
   onSignOut?: () => void;
   userNickname?: string;
   departmentName?: string;
@@ -310,6 +328,7 @@ export const DesktopHeaderNav: React.FC<DesktopHeaderNavProps> = ({
   isDriverOrPrivileged,
   isPrivileged,
   isDriverOnly = false,
+  isRegularEmployee = false,
   onSignOut,
   userNickname,
   departmentName,
@@ -324,6 +343,12 @@ export const DesktopHeaderNav: React.FC<DesktopHeaderNavProps> = ({
         { id: 'ACTIVITY', label: 'Trip Log', icon: <Clock size={18} /> },
         { id: 'INBOX', label: 'Messages', icon: <Inbox size={18} />, badge: unreadInboxCount },
         { id: 'PROFILE', label: 'Account', icon: <User size={18} /> },
+      ]
+    : isRegularEmployee
+    ? [
+        { id: 'HOME', label: 'Shuttle Bus', icon: <Bus size={18} /> },
+        { id: 'INBOX', label: 'Inbox', icon: <Inbox size={18} />, badge: unreadInboxCount },
+        { id: 'PROFILE', label: 'Profile', icon: <User size={18} /> },
       ]
     : [
         { id: 'HOME', label: 'Home', icon: <Home size={18} /> },

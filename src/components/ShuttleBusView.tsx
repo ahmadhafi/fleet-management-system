@@ -32,7 +32,7 @@ interface ShuttleBusViewProps {
   myCoords?: { lat: number; lon: number; accuracy?: number } | null;
   locatingUser?: boolean;
   onLocateMe?: () => void;
-  onBack: () => void;
+  onBack?: () => void;
   onOpenAdminShuttle?: () => void;
 }
 
@@ -789,15 +789,17 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
       {/* Top Bar */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
-          <button
-            type="button"
-            id="shuttle-back-home-btn"
-            className="gf-btn gf-btn-secondary gf-btn-sm pressable"
-            style={{ minHeight: '36px', padding: '0 10px' }}
-            onClick={onBack}
-          >
-            <ArrowLeft size={16} />
-          </button>
+          {onBack && (
+            <button
+              type="button"
+              id="shuttle-back-home-btn"
+              className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+              style={{ minHeight: '36px', padding: '0 10px' }}
+              onClick={onBack}
+            >
+              <ArrowLeft size={16} />
+            </button>
+          )}
           <div style={{ minWidth: 0 }}>
             <h1 className="type-title" style={{ fontSize: '18px', margin: 0, display: 'flex', alignItems: 'center', gap: '6px' }}>
               <Bus size={18} color="#0072de" />

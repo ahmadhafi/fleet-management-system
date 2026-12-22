@@ -1478,9 +1478,44 @@ export function App() {
   const [docForm, setDocForm] = useState({ entity_type: 'VEHICLE', entity_id: 0, doc_type: 'Insurance', file_name: 'policy.pdf', expiry_date: '2027-12-31' });
   const [usagePeriod, setUsagePeriod] = useState<'day' | 'week' | 'month' | 'overall'>('month');
 
-  const isPrivileged = user && ['ADM', 'FM', 'HWS'].includes(user.role);
+  const isPrivileged = Boolean(user && ['ADM', 'FM', 'HWS'].includes(user.role));
+  const isDeptAdmin = Boolean(user && user.role === 'EMP' && Number(user.is_department_admin) === 1);
+  const canUseCompanyCar = Boolean(user && (isPrivileged || isDeptAdmin));
+  const isRegularEmployee = Boolean(user && user.role === 'EMP' && Number(user.is_department_admin) !== 1);
   const isShuttleBusDriver = Boolean(user && user.role === 'DRV' && user.driver_kind === 'SHUTTLE_BUS');
   const isDriverOnly = Boolean(user && user.role === 'DRV' && !isPrivileged);
+
+  const getUserRoleSelectValue = (u: any): string => {
+    if (!u) return 'EMP';
+    if (u.role === 'DRV' && u.driver_kind === 'SHUTTLE_BUS') return 'DRV_SHUTTLE';
+    if (u.role === 'EMP' && Number(u.is_department_admin) === 1) return 'DEPT_ADMIN';
+    return u.role || 'EMP';
+  };
+
+  const getUserRoleDisplayLabel = (u: any): string => {
+    if (!u) return '';
+    if (u.role === 'ADM') return 'System Admin';
+    if (u.role === 'HWS') return 'HWS';
+    if (u.role === 'FM') return 'FM';
+    if (u.role === 'DRV' && u.driver_kind === 'SHUTTLE_BUS') return 'Shuttle Bus Driver';
+    if (u.role === 'DRV') return 'Company Car Driver';
+    if (u.role === 'EMP' && Number(u.is_department_admin) === 1) return 'Department Admin';
+    return 'Regular Employee';
+  };
+
+  // Regular Employees (non-Department Admin) land directly on Shuttle Bus and never enter Company Car booking views
+  useEffect(() => {
+    if (!isRegularEmployee) return;
+    if (customerHomeMode !== 'SHUTTLE_BUS') {
+      setCustomerHomeMode('SHUTTLE_BUS');
+    }
+    if (bookingStep !== 'HOME') {
+      setBookingStep('HOME');
+    }
+    if (navSection === 'ACTIVITY' || navSection === 'DRIVER' || navSection === 'ADMIN') {
+      setNavSection('HOME');
+    }
+  }, [isRegularEmployee, customerHomeMode, bookingStep, navSection]);
 
   // Separate Bus Driver accounts share DRV persistent session & auto-enable live GPS sharing
   useEffect(() => {
@@ -4607,18 +4642,26 @@ export function App() {
   const handleApproveUser = async (targetUserId: number, approve: boolean, selectedRole: string, selectedDepartmentId?: number) => {
     try {
       const isShuttleBusDrv = selectedRole === 'DRV_SHUTTLE';
-      const normalizedRole = isShuttleBusDrv ? 'DRV' : selectedRole;
+      const isDeptAdminRole = selectedRole === 'DEPT_ADMIN';
+      const normalizedRole = isShuttleBusDrv ? 'DRV' : isDeptAdminRole ? 'EMP' : selectedRole;
       await apiRequest(`/api/users/${targetUserId}`, {
         method: 'PATCH',
         body: JSON.stringify({
           approval_status: approve ? 'APPROVED' : 'REJECTED',
           role: normalizedRole,
+          is_department_admin: isDeptAdminRole ? 1 : 0,
           ...(normalizedRole === 'DRV' ? { driver_kind: isShuttleBusDrv ? 'SHUTTLE_BUS' : 'COMPANY_CAR' } : {}),
           ...(selectedDepartmentId ? { department_id: Number(selectedDepartmentId) } : {}),
           rejection_reason: approve ? null : 'Declined by Administrator',
         }),
       });
-      const roleDisplay = isShuttleBusDrv ? 'DRV (Shuttle Bus Driver)' : normalizedRole;
+      const roleDisplay = isShuttleBusDrv
+        ? 'Shuttle Bus Driver'
+        : isDeptAdminRole
+        ? 'Department Admin'
+        : normalizedRole === 'EMP'
+        ? 'Regular Employee (Shuttle Bus)'
+        : normalizedRole;
       setStatusBanner({
         type: 'success',
         text: approve ? `User account #${targetUserId} approved as ${roleDisplay}.` : `User account #${targetUserId} rejected.`,
@@ -4669,15 +4712,22 @@ export function App() {
 
   const handleUpdateUserRoleOrGroup = async (
     targetUserId: number,
-    updates: { role?: string; driver_kind?: 'COMPANY_CAR' | 'SHUTTLE_BUS'; department_id?: number }
+    updates: { role?: string; driver_kind?: 'COMPANY_CAR' | 'SHUTTLE_BUS'; is_department_admin?: number; department_id?: number }
   ) => {
     try {
       const payload: Record<string, any> = { ...updates };
       if (payload.role === 'DRV_SHUTTLE') {
         payload.role = 'DRV';
         payload.driver_kind = 'SHUTTLE_BUS';
+        payload.is_department_admin = 0;
       } else if (payload.role === 'DRV' && !payload.driver_kind) {
         payload.driver_kind = 'COMPANY_CAR';
+        payload.is_department_admin = 0;
+      } else if (payload.role === 'DEPT_ADMIN') {
+        payload.role = 'EMP';
+        payload.is_department_admin = 1;
+      } else if (payload.role === 'EMP' && payload.is_department_admin === undefined) {
+        payload.is_department_admin = 0;
       }
       await apiRequest(`/api/users/${targetUserId}`, {
         method: 'PATCH',
@@ -15807,7 +15857,7 @@ export function App() {
                           </thead>
                           <tbody>
                             {pendingUsers.map((u) => {
-                              const defaultRoleVal = u.role === 'DRV' && u.driver_kind === 'SHUTTLE_BUS' ? 'DRV_SHUTTLE' : u.role || 'EMP';
+                              const defaultRoleVal = getUserRoleSelectValue(u);
                               const roleVal = pendingRoleSelections[u.id] || defaultRoleVal;
                               const groupVal = pendingGroupSelections[u.id] ?? u.department_id;
                               return (
@@ -15864,12 +15914,13 @@ export function App() {
                                         }
                                       }}
                                     >
-                                      <option value="EMP">EMP (Employee)</option>
+                                      <option value="EMP">Users (Regular Employee — Shuttle Bus Only)</option>
+                                      <option value="DEPT_ADMIN">Department Admin (Company Car + Shuttle)</option>
+                                      <option value="FM">FM (Fleet Manager)</option>
+                                      <option value="HWS">HWS (Head Of WS Part)</option>
+                                      <option value="ADM">System Admin</option>
                                       <option value="DRV">DRV (Company Car Driver)</option>
                                       <option value="DRV_SHUTTLE">DRV (Shuttle Bus Driver)</option>
-                                      <option value="FM">FM (Fleet Operation PIC)</option>
-                                      <option value="HWS">HWS (Head Of WS Part)</option>
-                                      <option value="ADM">ADM (Admin)</option>
                                     </select>
                                   </td>
                                   <td>
@@ -15892,7 +15943,7 @@ export function App() {
 
                     <div className="gf-mobile-only-cards">
                       {pendingUsers.map((u) => {
-                        const defaultRoleVal = u.role === 'DRV' && u.driver_kind === 'SHUTTLE_BUS' ? 'DRV_SHUTTLE' : u.role || 'EMP';
+                        const defaultRoleVal = getUserRoleSelectValue(u);
                         const roleVal = pendingRoleSelections[u.id] || defaultRoleVal;
                         const groupVal = pendingGroupSelections[u.id] ?? u.department_id;
                         return (
@@ -15950,12 +16001,13 @@ export function App() {
                                   }
                                 }}
                               >
-                                <option value="EMP">EMP</option>
-                                <option value="DRV">DRV (Car)</option>
-                                <option value="DRV_SHUTTLE">DRV (Shuttle Bus)</option>
+                                <option value="EMP">Users (Shuttle Only)</option>
+                                <option value="DEPT_ADMIN">Dept Admin</option>
                                 <option value="FM">FM</option>
                                 <option value="HWS">HWS</option>
-                                <option value="ADM">ADM</option>
+                                <option value="ADM">System Admin</option>
+                                <option value="DRV">DRV (Car)</option>
+                                <option value="DRV_SHUTTLE">DRV (Shuttle Bus)</option>
                               </select>
                             </div>
                             <div style={{ display: 'flex', gap: '8px' }}>
@@ -16224,19 +16276,21 @@ export function App() {
                       const nextRole = e.target.value;
                       const defaultEmpGroup = activeGroups[0]?.id || groupsList[0]?.id || 1;
                       let nextDeptId = newUserForm.department_id;
-                      if (nextRole === 'DRV' && driverGroupId) {
+                      if ((nextRole === 'DRV' || nextRole === 'DRV_SHUTTLE') && driverGroupId) {
                         nextDeptId = driverGroupId;
-                      } else if (nextRole !== 'DRV' && newUserForm.department_id === driverGroupId && defaultEmpGroup !== driverGroupId) {
+                      } else if (nextRole !== 'DRV' && nextRole !== 'DRV_SHUTTLE' && newUserForm.department_id === driverGroupId && defaultEmpGroup !== driverGroupId) {
                         nextDeptId = defaultEmpGroup;
                       }
                       setNewUserForm({ ...newUserForm, role: nextRole, department_id: nextDeptId });
                     }}
                   >
-                    <option value="EMP">EMP (Employee)</option>
-                    <option value="DRV">DRV (Driver Account)</option>
-                    <option value="FM">FM (Fleet Operation PIC)</option>
+                    <option value="EMP">Users (Regular Employee — Shuttle Bus Only)</option>
+                    <option value="DEPT_ADMIN">Department Admin (Company Car + Shuttle)</option>
+                    <option value="FM">FM (Fleet Manager)</option>
                     <option value="HWS">HWS (Head Of WS Part)</option>
-                    <option value="ADM">ADM (Admin)</option>
+                    <option value="ADM">System Admin</option>
+                    <option value="DRV">DRV (Company Car Driver)</option>
+                    <option value="DRV_SHUTTLE">DRV (Shuttle Bus Driver)</option>
                   </select>
                   <button type="submit" className="gf-btn gf-btn-primary">
                     <Plus size={16} /> {t('Create User')}
@@ -16304,7 +16358,15 @@ export function App() {
                                 return (
                                   <tr key={u.id} style={{ opacity: u.is_active === 0 ? 0.65 : 1 }}>
                                     <td>
-                                      <div style={{ fontWeight: 700 }}>{u.nickname}</div>
+                                      <div style={{ fontWeight: 700, display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                        <span>{u.nickname}</span>
+                                        {u.role === 'EMP' && Number(u.is_department_admin) === 1 && (
+                                          <StatusBadge label="Dept Admin" tone="blue" />
+                                        )}
+                                        {u.role === 'EMP' && Number(u.is_department_admin) !== 1 && (
+                                          <StatusBadge label="Shuttle Only" tone="neutral" />
+                                        )}
+                                      </div>
                                       <div className="mono type-caption">@{u.group_username}</div>
                                     </td>
                                     <td>
@@ -16328,15 +16390,16 @@ export function App() {
                                         className="gf-select"
                                         style={{ minHeight: '36px', padding: '0 8px' }}
                                         aria-label={`Role for ${u.nickname}`}
-                                        value={u.role === 'DRV' && u.driver_kind === 'SHUTTLE_BUS' ? 'DRV_SHUTTLE' : u.role}
+                                        value={getUserRoleSelectValue(u)}
                                         onChange={(e) => handleUpdateUserRoleOrGroup(u.id, { role: e.target.value })}
                                       >
-                                        <option value="EMP">EMP (Employee)</option>
+                                        <option value="EMP">Users (Regular Employee — Shuttle Bus Only)</option>
+                                        <option value="DEPT_ADMIN">Department Admin (Company Car + Shuttle)</option>
+                                        <option value="FM">FM (Fleet Manager)</option>
+                                        <option value="HWS">HWS (Head Of WS Part)</option>
+                                        <option value="ADM">System Admin</option>
                                         <option value="DRV">DRV (Company Car Driver)</option>
                                         <option value="DRV_SHUTTLE">DRV (Shuttle Bus Driver)</option>
-                                        <option value="FM">FM (Fleet Operation PIC)</option>
-                                        <option value="HWS">HWS (Head Of WS Part)</option>
-                                        <option value="ADM">ADM (Admin)</option>
                                       </select>
                                     </td>
                                     <td>
@@ -16356,7 +16419,7 @@ export function App() {
                                               handleApproveUser(
                                                 u.id,
                                                 true,
-                                                u.role === 'DRV' && u.driver_kind === 'SHUTTLE_BUS' ? 'DRV_SHUTTLE' : u.role,
+                                                getUserRoleSelectValue(u),
                                                 u.department_id
                                               )
                                             }
@@ -16420,7 +16483,15 @@ export function App() {
                             <div key={u.id} className="gf-proto-card" style={{ opacity: u.is_active === 0 ? 0.65 : 1, display: 'flex', flexDirection: 'column', gap: '10px' }}>
                               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px' }}>
                                 <div>
-                                  <div style={{ fontWeight: 800, fontSize: '14.5px' }}>{u.nickname}</div>
+                                  <div style={{ fontWeight: 800, fontSize: '14.5px', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                    <span>{u.nickname}</span>
+                                    {u.role === 'EMP' && Number(u.is_department_admin) === 1 && (
+                                      <StatusBadge label="Dept Admin" tone="blue" />
+                                    )}
+                                    {u.role === 'EMP' && Number(u.is_department_admin) !== 1 && (
+                                      <StatusBadge label="Shuttle Only" tone="neutral" />
+                                    )}
+                                  </div>
                                   <div className="mono type-caption">@{u.group_username}</div>
                                   {u.contact_number && (
                                     <div className="type-caption" style={{ color: 'var(--color-text-secondary)', marginTop: '2px' }}>
@@ -16453,15 +16524,16 @@ export function App() {
                                   className="gf-select"
                                   style={{ minHeight: '36px', padding: '0 8px', fontSize: '12.5px' }}
                                   aria-label={`Mobile role for ${u.nickname}`}
-                                  value={u.role === 'DRV' && u.driver_kind === 'SHUTTLE_BUS' ? 'DRV_SHUTTLE' : u.role}
+                                  value={getUserRoleSelectValue(u)}
                                   onChange={(e) => handleUpdateUserRoleOrGroup(u.id, { role: e.target.value })}
                                 >
-                                  <option value="EMP">EMP</option>
-                                  <option value="DRV">DRV (Car)</option>
-                                  <option value="DRV_SHUTTLE">DRV (Shuttle Bus)</option>
+                                  <option value="EMP">Users (Shuttle Only)</option>
+                                  <option value="DEPT_ADMIN">Dept Admin</option>
                                   <option value="FM">FM</option>
                                   <option value="HWS">HWS</option>
-                                  <option value="ADM">ADM</option>
+                                  <option value="ADM">System Admin</option>
+                                  <option value="DRV">DRV (Car)</option>
+                                  <option value="DRV_SHUTTLE">DRV (Shuttle Bus)</option>
                                 </select>
                               </div>
 
@@ -16474,7 +16546,7 @@ export function App() {
                                       handleApproveUser(
                                         u.id,
                                         true,
-                                        u.role === 'DRV' && u.driver_kind === 'SHUTTLE_BUS' ? 'DRV_SHUTTLE' : u.role,
+                                        getUserRoleSelectValue(u),
                                         u.department_id
                                       )
                                     }
@@ -22456,9 +22528,10 @@ export function App() {
                     {user.contact_number}
                   </div>
                 )}
-                <div style={{ marginTop: '4px', display: 'flex', gap: '6px' }}>
-                  <StatusBadge label={`Role: ${user.role}`} tone="green" />
-                  {user.is_department_admin === 1 && <StatusBadge label="Group Admin" tone="blue" />}
+                <div style={{ marginTop: '4px', display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                  <StatusBadge label={`Role: ${getUserRoleDisplayLabel(user)}`} tone="blue" />
+                  {isDeptAdmin && <StatusBadge label={t('Company Car + Shuttle')} tone="blue" />}
+                  {isRegularEmployee && <StatusBadge label={t('Shuttle Bus Only')} tone="neutral" />}
                 </div>
               </div>
             </div>
@@ -22965,6 +23038,23 @@ export function App() {
         </div>
       ) : null;
 
+      // Regular Employees (non-Department Admin) open directly on Shuttle Bus with Company Car completely hidden
+      if (isRegularEmployee) {
+        return (
+          <Suspense fallback={<div style={{ padding: '24px', textAlign: 'center', fontWeight: 700 }}>{t('Loading...')}</div>}>
+            <ShuttleBusView
+              user={user}
+              isPrivileged={false}
+              myCoords={myCoords}
+              locatingUser={locatingUser}
+              onLocateMe={() => detectAndReportUserLocation(false, undefined, true)}
+              onBack={undefined}
+              onOpenAdminShuttle={undefined}
+            />
+          </Suspense>
+        );
+      }
+
       // PROTOTYPE SCREEN 1: GOJEK-STYLE SUPER-APP HOME (Reference: Screenshot_20261118_193720_Gojek.jpg)
       if (customerHomeMode === 'SUPER_APP') {
         return (
@@ -23430,7 +23520,7 @@ export function App() {
               myCoords={myCoords}
               locatingUser={locatingUser}
               onLocateMe={() => detectAndReportUserLocation(false, undefined, true)}
-              onBack={() => setCustomerHomeMode('SUPER_APP')}
+              onBack={canUseCompanyCar ? () => setCustomerHomeMode('SUPER_APP') : undefined}
               onOpenAdminShuttle={
                 isPrivileged
                   ? () => {
@@ -26022,7 +26112,11 @@ export function App() {
       <AppShell
         activeNav={navSection}
         onSelectNav={(n) => {
-          const target = isDriverOnly && n === 'HOME' ? 'DRIVER' : n;
+          const target = isDriverOnly && n === 'HOME'
+            ? 'DRIVER'
+            : isRegularEmployee && (n === 'ACTIVITY' || n === 'DRIVER' || n === 'ADMIN')
+            ? 'HOME'
+            : n;
           setNavSection(target);
           if (target === 'DRIVER') {
             setBookingStep('HOME');
@@ -26031,6 +26125,7 @@ export function App() {
             setSheetSnap('peek');
           } else if (target === 'HOME') {
             setBookingStep('HOME');
+            if (isRegularEmployee) setCustomerHomeMode('SHUTTLE_BUS');
             setSheetSnap('full');
           } else {
             setSheetSnap('full');
@@ -26038,15 +26133,17 @@ export function App() {
         }}
         onSignOut={handleLogout}
         onOpenProfile={handleOpenProfileModal}
-        hideChromeDuringBooking={(inActiveBookingFlow || (navSection === 'HOME' && customerHomeMode === 'GOCAR_LANDING')) && !isDriverOnly}
+        hideChromeDuringBooking={!isRegularEmployee && (inActiveBookingFlow || (navSection === 'HOME' && customerHomeMode === 'GOCAR_LANDING')) && !isDriverOnly}
         isDriverOrPrivileged={user.role === 'DRV'}
         isPrivileged={Boolean(isPrivileged)}
         isDriverOnly={isDriverOnly}
+        isRegularEmployee={isRegularEmployee}
         unreadInboxCount={unreadCount}
         pendingDispatchCount={dispatches.filter((d) => d.trip_status !== 'COMPLETED' && d.trip_status !== 'REJECTED').length}
         pendingAdminCount={pendingTrips.length + pendingUsers.length}
         userNickname={user?.nickname}
         departmentName={user?.department_name}
+        userRole={getUserRoleDisplayLabel(user)}
         onSwitchToDriverDispatch={
           user.role === 'DRV'
             ? () => {

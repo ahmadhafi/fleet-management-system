@@ -198,6 +198,14 @@ export function isPrivilegedRole(user: AuthenticatedUser): boolean {
   return user.role === 'ADM' || user.role === 'FM' || user.role === 'HWS';
 }
 
+export function isDepartmentAdminUser(user: AuthenticatedUser): boolean {
+  return user.role === 'EMP' && Number(user.is_department_admin) === 1;
+}
+
+export function canBookCompanyCar(user: AuthenticatedUser): boolean {
+  return isPrivilegedRole(user) || isDepartmentAdminUser(user);
+}
+
 export function requireRoles(allowedRoles: Array<'ADM' | 'FM' | 'HWS' | 'DRV' | 'EMP'>, allowDepartmentAdmin = false) {
   return (req: Request, res: Response, next: NextFunction): void => {
     const db = getDb();
@@ -207,7 +215,7 @@ export function requireRoles(allowedRoles: Array<'ADM' | 'FM' | 'HWS' | 'DRV' | 
       return;
     }
 
-    const roleAllowed = allowedRoles.includes(user.role) || (allowDepartmentAdmin && user.is_department_admin === 1);
+    const roleAllowed = allowedRoles.includes(user.role) || (allowDepartmentAdmin && Number(user.is_department_admin) === 1);
     if (!roleAllowed) {
       recordAudit(
         db,
@@ -217,9 +225,13 @@ export function requireRoles(allowedRoles: Array<'ADM' | 'FM' | 'HWS' | 'DRV' | 
         `${req.method} ${req.originalUrl}`,
         null,
         null,
-        { requiredRoles: allowedRoles, userRole: user.role }
+        { requiredRoles: allowedRoles, allowDepartmentAdmin, userRole: user.role, isDepartmentAdmin: user.is_department_admin }
       );
-      res.status(403).json({ error: 'Forbidden: insufficient permissions (AUTH-05)' });
+      const msg =
+        allowDepartmentAdmin && user.role === 'EMP' && Number(user.is_department_admin) !== 1
+          ? 'Company Operational Car booking is restricted to Department Admins, Fleet Managers, Head of WS, and System Admins. Please contact your Department Admin or use Shuttle Bus.'
+          : 'Forbidden: insufficient permissions (AUTH-05)';
+      res.status(403).json({ error: msg });
       return;
     }
 

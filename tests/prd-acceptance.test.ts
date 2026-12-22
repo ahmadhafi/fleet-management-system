@@ -654,12 +654,14 @@ describe('Internal Company Fleet Management System — Full PRD & Revision Accep
     });
     expect(regUser.status).toBe(201);
 
-    // Admin approves Rina
+    // Admin approves Rina as Department Admin for Innovation G (authorized to book Company Operational Cars)
     const approveUser = await request(app)
       .patch(`/api/users/${regUser.body.id}`)
       .set('Authorization', `Bearer ${adminToken}`)
-      .send({ approval_status: 'APPROVED', role: 'EMP' });
+      .send({ approval_status: 'APPROVED', role: 'DEPT_ADMIN' });
     expect(approveUser.status).toBe(200);
+    expect(approveUser.body.user.role).toBe('EMP');
+    expect(approveUser.body.user.is_department_admin).toBe(1);
 
     // Rina logs in and books the vehicle
     const rinaToken = await loginAs('rina_innov', 'Password123');
