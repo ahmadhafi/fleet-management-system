@@ -1549,12 +1549,37 @@ function initializeSchema(db: AppDatabase) {
     'ALTER TABLE shuttle_orders ADD COLUMN boarded_at TEXT;',
     'ALTER TABLE shuttle_orders ADD COLUMN arriving_notified_at TEXT;',
     'ALTER TABLE shuttle_orders ADD COLUMN waitlist_position INTEGER;',
+    'ALTER TABLE shuttle_orders ADD COLUMN boarding_method TEXT;',
+    'ALTER TABLE shuttle_orders ADD COLUMN boarding_distance_m REAL;',
+    'ALTER TABLE shuttle_orders ADD COLUMN boarding_lat REAL;',
+    'ALTER TABLE shuttle_orders ADD COLUMN boarding_lon REAL;',
   ];
   for (const ddl of shuttleColumnMigrations) {
     try {
       db.exec(ddl);
     } catch {}
   }
+
+  // Persistent System-Generated Route/Bus Boarding QR table (Admin & FM can Create, Regenerate/Rotate, and Delete)
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS shuttle_route_qrs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      route_code TEXT NOT NULL UNIQUE,
+      route_name TEXT NOT NULL,
+      corridor_code TEXT NOT NULL,
+      default_bus_code TEXT,
+      bus_id INTEGER REFERENCES shuttle_buses(id) ON DELETE SET NULL,
+      qr_version INTEGER NOT NULL DEFAULT 1,
+      qr_token TEXT NOT NULL,
+      route_qr_code TEXT NOT NULL UNIQUE,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      regenerated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      regenerated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_shuttle_route_qrs_active ON shuttle_route_qrs (is_active, route_code);
+  `);
 
   // Upgrade existing upcoming waves created under the old 14:00 default to the new 14:30 WIB default
   try {

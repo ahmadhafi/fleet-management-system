@@ -164,6 +164,12 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
   });
 
   const [routeQrs, setRouteQrs] = useState<any[]>([]);
+  const [qrBusyId, setQrBusyId] = useState<number | 'create' | null>(null);
+  const [qrCreateForm, setQrCreateForm] = useState({
+    route_name: '',
+    corridor_code: 'CIKARANG_TAMBUN',
+    bus_id: '',
+  });
 
   // New Main-Road Stop form
   const [stopForm, setStopForm] = useState({
@@ -3272,61 +3278,216 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
             <div>
               <h3 className="type-title" style={{ margin: 0, fontSize: '15px' }}>{t('Fixed Route Boarding QR Posters (For Bus Drivers)')}</h3>
               <p className="type-caption" style={{ margin: '2px 0 0' }}>
-                {t('Each route has a permanent QR code. Print and display on the bus so passengers scan it when boarding.')}
+                {t('Each route has a system-generated QR code. Regenerating immediately invalidates the old printed QR to prevent fake manifests.')}
               </p>
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: '10px', alignItems: 'stretch' }}>
-              {routeQrs.map((c: any) => {
-                  const qrVal = String(c.route_qr_code);
-                  const printPoster = () => {
-                    openPrintableHtmlDocument(
-                      buildPrintableRouteQrHtml({
-                        routeQrCode: qrVal,
-                        routeCode: c.route_code,
-                        routeName: c.route_name,
-                        corridorName: c.corridor_name,
-                        busCode: c.default_bus_code || null,
-                        stopNames: c.stop_names || [],
+
+            {isFmOrAdmin && (
+              <form
+                id="shuttle-admin-create-qr-form"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!qrCreateForm.route_name.trim()) return;
+                  setQrBusyId('create');
+                  try {
+                    const res = await apiRequest('/api/shuttle/route-qrs', {
+                      method: 'POST',
+                      body: JSON.stringify({
+                        route_name: qrCreateForm.route_name.trim(),
+                        corridor_code: qrCreateForm.corridor_code,
+                        bus_id: qrCreateForm.bus_id ? Number(qrCreateForm.bus_id) : null,
                       }),
-                      { title: `Route QR - ${c.route_name}` }
+                    });
+                    if (Array.isArray(res?.routeQrs)) setRouteQrs(res.routeQrs);
+                    setQrCreateForm((prev) => ({ ...prev, route_name: '', bus_id: '' }));
+                    notify('success', `${t('Created fresh Route QR')}: ${res?.routeQr?.route_qr_code || ''}`);
+                  } catch (err: any) {
+                    notify('danger', err?.message || 'Failed to create Route QR.');
+                  } finally {
+                    setQrBusyId(null);
+                  }
+                }}
+                style={{
+                  display: 'flex',
+                  gap: '6px',
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                  padding: '9px',
+                  borderRadius: '10px',
+                  background: 'var(--color-bg-subtle)',
+                  border: '1px solid var(--color-border)',
+                }}
+              >
+                <input
+                  id="shuttle-qr-create-name"
+                  type="text"
+                  className="gf-input"
+                  style={{ flex: '1 1 160px', height: '34px', fontSize: '12px' }}
+                  placeholder={t('New Route / Bus QR Name (e.g. CAKUNG EXPRESS)')}
+                  value={qrCreateForm.route_name}
+                  onChange={(e) => setQrCreateForm((p) => ({ ...p, route_name: e.target.value }))}
+                  required
+                />
+                <select
+                  id="shuttle-qr-create-corridor"
+                  className="gf-input"
+                  style={{ flex: '1 1 150px', height: '34px', fontSize: '12px' }}
+                  value={qrCreateForm.corridor_code}
+                  onChange={(e) => setQrCreateForm((p) => ({ ...p, corridor_code: e.target.value }))}
+                >
+                  {corridors
+                    .filter((c: any) => String(c.code || '').toUpperCase() !== 'HUB')
+                    .map((c: any) => (
+                      <option key={c.code} value={c.code}>
+                        {c.name}
+                      </option>
+                    ))}
+                </select>
+                <select
+                  id="shuttle-qr-create-bus"
+                  className="gf-input"
+                  style={{ flex: '0 1 160px', height: '34px', fontSize: '12px' }}
+                  value={qrCreateForm.bus_id}
+                  onChange={(e) => setQrCreateForm((p) => ({ ...p, bus_id: e.target.value }))}
+                >
+                  <option value="">{t('Link Bus (Optional)')}</option>
+                  {buses.map((b: any) => (
+                    <option key={b.id} value={b.id}>
+                      {b.bus_code} ({b.default_route_label || b.default_corridor_code})
+                    </option>
+                  ))}
+                </select>
+                <button
+                  id="shuttle-qr-create-submit"
+                  type="submit"
+                  className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                  disabled={qrBusyId === 'create'}
+                >
+                  <Plus size={13} /> {qrBusyId === 'create' ? t('Creating...') : t('Add Route QR')}
+                </button>
+              </form>
+            )}
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '10px', alignItems: 'stretch' }}>
+              {routeQrs.map((c: any) => {
+                const qrVal = String(c.route_qr_code);
+                const qrId = Number(c.id);
+                const isQrBusy = qrBusyId === qrId;
+                const printPoster = () => {
+                  openPrintableHtmlDocument(
+                    buildPrintableRouteQrHtml({
+                      routeQrCode: qrVal,
+                      routeCode: c.route_code,
+                      routeName: c.route_name,
+                      corridorName: c.corridor_name,
+                      busCode: c.default_bus_code || null,
+                      stopNames: c.stop_names || [],
+                    }),
+                    { title: `Route QR - ${c.route_name}` }
+                  );
+                };
+                const handleRegenerateQr = async () => {
+                  if (
+                    !window.confirm(
+                      t(
+                        `Regenerate QR for ${c.route_name}? The old printed QR (${qrVal}) will stop working immediately.`
+                      )
+                    )
+                  ) {
+                    return;
+                  }
+                  setQrBusyId(qrId);
+                  try {
+                    const res = await apiRequest(`/api/shuttle/route-qrs/${qrId}/regenerate`, { method: 'POST', body: JSON.stringify({}) });
+                    if (Array.isArray(res?.routeQrs)) setRouteQrs(res.routeQrs);
+                    notify(
+                      'success',
+                      `${t('Regenerated')} ${c.route_name} -> ${res?.routeQr?.route_qr_code || ''} (${t('old QR invalidated')})`
                     );
-                  };
-                  return (
-                    <div
-                      key={c.route_code}
-                      style={{
-                        padding: '10px',
-                        borderRadius: '10px',
-                        border: '1px solid var(--color-border)',
-                        background: 'var(--color-bg-card)',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '10px',
-                        height: '100%',
-                      }}
-                    >
-                      <QrCodeSvg
-                        value={qrVal}
-                        size={72}
-                        label={`Route QR ${c.route_name}`}
-                        modalTitle={c.route_name}
-                        modalSubtitle={t('Fixed Route Boarding QR')}
-                        onPrint={printPoster}
-                      />
-                      <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                        <div style={{ fontWeight: 900, fontSize: '13px', color: 'var(--color-text-primary)' }}>{c.route_name}</div>
-                        <div style={{ fontFamily: 'monospace', fontSize: '11px', fontWeight: 800, color: '#0072de', wordBreak: 'break-all' }}>
-                          {qrVal}
-                        </div>
-                        <div style={{ display: 'flex', gap: '6px', marginTop: '2px' }}>
-                          <button type="button" className="gf-btn gf-btn-secondary gf-btn-sm pressable" onClick={printPoster}>
-                            <Printer size={12} /> {t('Print Route QR')}
-                          </button>
-                        </div>
+                  } catch (err: any) {
+                    notify('danger', err?.message || 'Failed to regenerate Route QR.');
+                  } finally {
+                    setQrBusyId(null);
+                  }
+                };
+                const handleDeleteQr = async () => {
+                  if (!window.confirm(t(`Delete Route QR for ${c.route_name}? Passengers will no longer be able to scan it.`))) {
+                    return;
+                  }
+                  setQrBusyId(qrId);
+                  try {
+                    const res = await apiRequest(`/api/shuttle/route-qrs/${qrId}`, { method: 'DELETE' });
+                    if (Array.isArray(res?.routeQrs)) setRouteQrs(res.routeQrs);
+                    notify('info', `${t('Deleted Route QR')}: ${c.route_name}`);
+                  } catch (err: any) {
+                    notify('danger', err?.message || 'Failed to delete Route QR.');
+                  } finally {
+                    setQrBusyId(null);
+                  }
+                };
+                return (
+                  <div
+                    key={c.id || c.route_code}
+                    style={{
+                      padding: '10px',
+                      borderRadius: '10px',
+                      border: '1px solid var(--color-border)',
+                      background: 'var(--color-bg-card)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '10px',
+                      height: '100%',
+                    }}
+                  >
+                    <QrCodeSvg
+                      value={qrVal}
+                      size={72}
+                      label={`Route QR ${c.route_name}`}
+                      modalTitle={c.route_name}
+                      modalSubtitle={`${t('Fixed Route Boarding QR')} • v${c.qr_version || 1}`}
+                      onPrint={printPoster}
+                    />
+                    <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
+                        <span style={{ fontWeight: 900, fontSize: '13px', color: 'var(--color-text-primary)' }}>{c.route_name}</span>
+                        <StatusBadge label={`v${c.qr_version || 1}`} tone="blue" />
+                        {c.default_bus_code && <StatusBadge label={c.default_bus_code} tone="neutral" />}
+                      </div>
+                      <div style={{ fontFamily: 'monospace', fontSize: '11px', fontWeight: 800, color: '#0072de', wordBreak: 'break-all' }}>
+                        {qrVal}
+                      </div>
+                      <div style={{ display: 'flex', gap: '5px', marginTop: '2px', flexWrap: 'wrap' }}>
+                        <button type="button" className="gf-btn gf-btn-secondary gf-btn-sm pressable" onClick={printPoster}>
+                          <Printer size={12} /> {t('Print Route QR')}
+                        </button>
+                        {isFmOrAdmin && Number.isInteger(qrId) && qrId > 0 && (
+                          <>
+                            <button
+                              type="button"
+                              className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                              disabled={isQrBusy}
+                              onClick={handleRegenerateQr}
+                              title={t('Regenerate QR and invalidate old printed poster')}
+                            >
+                              <RefreshCw size={12} /> {isQrBusy ? '...' : t('Regenerate')}
+                            </button>
+                            <button
+                              type="button"
+                              className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                              style={{ color: '#dc2626', borderColor: 'rgba(220,38,38,0.28)' }}
+                              disabled={isQrBusy}
+                              onClick={handleDeleteQr}
+                              title={t('Delete Route QR')}
+                            >
+                              <Trash2 size={12} /> {t('Delete')}
+                            </button>
+                          </>
+                        )}
                       </div>
                     </div>
-                  );
-                })}
+                  </div>
+                );
+              })}
             </div>
           </div>
 

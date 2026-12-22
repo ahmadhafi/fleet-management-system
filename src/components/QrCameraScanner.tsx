@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import jsQR from 'jsqr';
-import { Camera, CheckCircle2, QrCode, RefreshCw, Settings, X } from 'lucide-react';
+import { Camera, CheckCircle2, Lock, QrCode, RefreshCw, Settings, Upload, X } from 'lucide-react';
 import { useAppLanguage } from '../utils/i18n';
 
 const TRANSPARENT_POSTER =
@@ -60,6 +60,9 @@ interface QrCameraScannerProps {
   externalError?: string;
   inputId?: string;
   submitId?: string;
+  allowGalleryUpload?: boolean;
+  galleryUploadLockedReason?: string;
+  onGalleryUploadDetected?: (code: string) => Promise<void> | void;
 }
 
 export const QrCameraScanner: React.FC<QrCameraScannerProps> = ({
@@ -75,10 +78,14 @@ export const QrCameraScanner: React.FC<QrCameraScannerProps> = ({
   externalError = '',
   inputId,
   submitId,
+  allowGalleryUpload = false,
+  galleryUploadLockedReason = '',
+  onGalleryUploadDetected,
 }) => {
   const { t } = useAppLanguage();
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const galleryInputRef = useRef<HTMLInputElement | null>(null);
   const onDetectedRef = useRef(onDetected);
   onDetectedRef.current = onDetected;
   const onManualChangeRef = useRef(onManualChange);
@@ -245,6 +252,39 @@ export const QrCameraScanner: React.FC<QrCameraScannerProps> = ({
     [onManualChange, t]
   );
 
+  const handleGalleryUpload = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file || !onGalleryUploadDetected) return;
+
+      setDecodingPhoto(true);
+      setCameraError('');
+      const objectUrl = URL.createObjectURL(file);
+      try {
+        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const el = new Image();
+          el.onload = () => resolve(el);
+          el.onerror = () => reject(new Error('Image load error'));
+          el.src = objectUrl;
+        });
+        const decoded = await decodeQrFromImageSource(img);
+        if (!decoded) {
+          setCameraError(t('No valid system QR code detected in the uploaded image.'));
+          return;
+        }
+        onManualChange(decoded);
+        await onGalleryUploadDetected(decoded);
+      } catch {
+        setCameraError(t('Could not read uploaded QR image. Please try again.'));
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+        setDecodingPhoto(false);
+      }
+    },
+    [onGalleryUploadDetected, onManualChange, t]
+  );
+
   const shownError = externalError || cameraError;
 
   return (
@@ -318,7 +358,7 @@ export const QrCameraScanner: React.FC<QrCameraScannerProps> = ({
         <div style={{ fontSize: '11.5px', color: '#fcd34d', fontWeight: 700, lineHeight: 1.4 }}>{shownError}</div>
       )}
 
-      {/* Reliable Camera Photo QR Fallback + Retry / App Settings */}
+      {/* Reliable Camera Photo QR Fallback + GPS-Gated QR Gallery Upload + Retry / App Settings */}
       <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
         <input
           ref={fileInputRef}
@@ -336,6 +376,44 @@ export const QrCameraScanner: React.FC<QrCameraScannerProps> = ({
         >
           <Camera size={13} /> {decodingPhoto ? t('Reading QR Photo...') : t('Scan via Camera Photo')}
         </button>
+
+        {onGalleryUploadDetected && (
+          <>
+            <input
+              ref={galleryInputRef}
+              type="file"
+              accept="image/*"
+              style={{ display: 'none' }}
+              onChange={handleGalleryUpload}
+            />
+            {allowGalleryUpload ? (
+              <button
+                id="shuttle-scanner-gallery-upload-btn"
+                type="button"
+                className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                disabled={busy || decodingPhoto}
+                onClick={() => galleryInputRef.current?.click()}
+              >
+                <Upload size={13} /> {t('Upload Bus QR Image')}
+              </button>
+            ) : (
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  fontSize: '11px',
+                  color: '#94a3b8',
+                  padding: '4px 8px',
+                  borderRadius: '7px',
+                  border: '1px solid rgba(148,163,184,0.28)',
+                }}
+              >
+                <Lock size={11} /> {galleryUploadLockedReason || t('QR Upload unlocks within 150m of your assigned bus')}
+              </span>
+            )}
+          </>
+        )}
 
         {!streamReady && (
           <button

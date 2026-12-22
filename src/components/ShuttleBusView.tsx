@@ -1,4 +1,4 @@
-import { QrCameraScanner } from './QrCameraScanner';
+import { QrCameraScanner, decodeQrFromImageSource } from './QrCameraScanner';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -15,6 +15,7 @@ import {
   Route,
   Search,
   Ticket,
+  Upload,
   Users,
   XCircle,
 } from 'lucide-react';
@@ -131,12 +132,17 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
   const [focusedBusId, setFocusedBusId] = useState<number | null>(null);
   const [mapExpanded, setMapExpanded] = useState<boolean>(false);
 
-  // Passenger scans Driver's Fixed Route QR to board
+  // Passenger scans Driver's Fixed Route QR or boards via 150m GPS Proximity Express / QR Upload
   const [routeScanOpen, setRouteScanOpen] = useState<boolean>(false);
   const [routeScanOrderId, setRouteScanOrderId] = useState<number | null>(null);
   const [routeScanManualCode, setRouteScanManualCode] = useState<string>('');
   const [routeScanError, setRouteScanError] = useState<string>('');
   const [routeScanBusy, setRouteScanBusy] = useState<boolean>(false);
+  const [proximityByOrderId, setProximityByOrderId] = useState<Record<number, any>>({});
+  const [proximityBusyOrderId, setProximityBusyOrderId] = useState<number | null>(null);
+  const [uploadingQrOrderId, setUploadingQrOrderId] = useState<number | null>(null);
+  const directQrUploadInputRef = useRef<HTMLInputElement | null>(null);
+  const directQrUploadTargetOrderRef = useRef<number | null>(null);
 
   const hubStop = useMemo(() => stops.find((s) => Number(s.is_hub) === 1 || s.code === 'SEIN_P') || null, [stops]);
   const nonHubStops = useMemo(() => stops.filter((s) => Number(s.is_hub) !== 1 && Number(s.is_active) === 1), [stops]);
@@ -229,8 +235,37 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
     };
   }, [loadShuttleData, activeTab, hasAssignedBooking]);
 
+  // Live 150m GPS proximity checker: unlocks 1-Tap Express Board & GPS-Gated QR Upload when passenger is beside/inside their assigned bus
+  const refreshProximityStatus = useCallback(async () => {
+    if (!myCoords || !Number.isFinite(myCoords.lat) || !Number.isFinite(myCoords.lon)) {
+      setProximityByOrderId({});
+      return;
+    }
+    try {
+      const res = await apiRequest(
+        `/api/shuttle/passenger/proximity-status?lat=${encodeURIComponent(String(myCoords.lat))}&lon=${encodeURIComponent(
+          String(myCoords.lon)
+        )}&service_date=${encodeURIComponent(serviceDate)}`
+      );
+      const map: Record<number, any> = {};
+      for (const item of Array.isArray(res?.items) ? res.items : []) {
+        map[Number(item.order_id)] = item;
+      }
+      setProximityByOrderId(map);
+    } catch {
+      // keep previous state silently
+    }
+  }, [myCoords, serviceDate]);
+
+  useEffect(() => {
+    if (activeTab !== 'TICKET_BOARD' || !myCoords) return;
+    refreshProximityStatus();
+    const id = window.setInterval(() => refreshProximityStatus(), 10_000);
+    return () => window.clearInterval(id);
+  }, [activeTab, myCoords, refreshProximityStatus, liveBuses]);
+
   const handlePassengerScanRouteQr = useCallback(
-    async (rawCode: string, orderId: number | null = null) => {
+    async (rawCode: string, orderId: number | null = null, method: 'QR_CAMERA' | 'QR_UPLOAD' = 'QR_CAMERA') => {
       if (!rawCode.trim()) return;
       setRouteScanBusy(true);
       setRouteScanError('');
@@ -240,7 +275,11 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
           body: JSON.stringify({
             route_qr_code: rawCode.trim(),
             service_date: serviceDate,
+            boarding_method: method,
             ...(orderId ? { order_id: orderId } : {}),
+            ...(myCoords && Number.isFinite(myCoords.lat) && Number.isFinite(myCoords.lon)
+              ? { passenger_lat: myCoords.lat, passenger_lon: myCoords.lon }
+              : {}),
           }),
         });
         setRouteScanOpen(false);
@@ -250,9 +289,10 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
           type: 'success',
           text: res.alreadyBoarded
             ? `${t('Already Boarded')} • ${res.route?.name || res.corridor?.name || ''}`
-            : `${t('Boarding Confirmed')} • ${res.route?.name || res.corridor?.name || ''}${res.order?.assigned_bus_code ? ` (${res.order.assigned_bus_code})` : ''}`,
+            : `${t('Boarding Confirmed')} (${method === 'QR_UPLOAD' ? t('QR Upload') : t('QR Scan')}) • ${res.route?.name || res.corridor?.name || ''}${res.order?.assigned_bus_code ? ` (${res.order.assigned_bus_code})` : ''}`,
         });
         await loadShuttleData(true);
+        await refreshProximityStatus();
       } catch (err: any) {
         const msg = err?.message || t('Unable to verify Route QR code.');
         setRouteScanError(msg);
@@ -261,7 +301,75 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
         setRouteScanBusy(false);
       }
     },
-    [serviceDate, loadShuttleData, t]
+    [serviceDate, myCoords, loadShuttleData, refreshProximityStatus, t]
+  );
+
+  const handleProximityExpressBoard = useCallback(
+    async (orderId: number) => {
+      if (!myCoords || !Number.isFinite(myCoords.lat) || !Number.isFinite(myCoords.lon)) {
+        setBanner({ type: 'danger', text: t('Enable live GPS first to use 1-Tap Proximity Boarding.') });
+        return;
+      }
+      setProximityBusyOrderId(orderId);
+      setBanner(null);
+      try {
+        const res = await apiRequest('/api/shuttle/passenger/proximity-board', {
+          method: 'POST',
+          body: JSON.stringify({
+            order_id: orderId,
+            service_date: serviceDate,
+            passenger_lat: myCoords.lat,
+            passenger_lon: myCoords.lon,
+          }),
+        });
+        setBanner({
+          type: 'success',
+          text: res.alreadyBoarded
+            ? t('Already Boarded')
+            : `${t('Express Boarding Confirmed')} • ${res.order?.assigned_bus_code || t('Shuttle Bus')}${res.boarding_distance_m != null ? ` (${res.boarding_distance_m}m)` : ''}`,
+        });
+        await loadShuttleData(true);
+        await refreshProximityStatus();
+      } catch (err: any) {
+        setBanner({ type: 'danger', text: err?.message || t('Unable to complete proximity boarding.') });
+      } finally {
+        setProximityBusyOrderId(null);
+      }
+    },
+    [myCoords, serviceDate, loadShuttleData, refreshProximityStatus, t]
+  );
+
+  const handleDirectQrUploadFile = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      const targetOrderId = directQrUploadTargetOrderRef.current;
+      if (!file || !targetOrderId) return;
+
+      setUploadingQrOrderId(targetOrderId);
+      setBanner(null);
+      const objectUrl = URL.createObjectURL(file);
+      try {
+        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const el = new Image();
+          el.onload = () => resolve(el);
+          el.onerror = () => reject(new Error('Image load error'));
+          el.src = objectUrl;
+        });
+        const decoded = await decodeQrFromImageSource(img);
+        if (!decoded) {
+          setBanner({ type: 'danger', text: t('No valid system QR code detected in the uploaded image.') });
+          return;
+        }
+        await handlePassengerScanRouteQr(decoded, targetOrderId, 'QR_UPLOAD');
+      } catch {
+        setBanner({ type: 'danger', text: t('Could not read uploaded QR image. Please try again.') });
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+        setUploadingQrOrderId(null);
+      }
+    },
+    [handlePassengerScanRouteQr, t]
   );
 
   const activeTrackedOrder = useMemo(
@@ -2122,26 +2230,52 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
               </div>
             </div>
 
-            {routeScanOpen && (
-              <QrCameraScanner
-                id="shuttle-passenger-route-qr-scanner"
-                inputId="shuttle-passenger-route-qr-input"
-                submitId="shuttle-passenger-route-qr-submit"
-                title={t('Scan Fixed Route QR displayed on Bus / Driver')}
-                manualPlaceholder={t('Or type Route QR (e.g. GF-ROUTE:CAKUNG)')}
-                submitLabel={t('Confirm Boarding')}
-                manualValue={routeScanManualCode}
-                onManualChange={setRouteScanManualCode}
-                busy={routeScanBusy}
-                externalError={routeScanError}
-                onDetected={(raw) => handlePassengerScanRouteQr(raw, routeScanOrderId)}
-                onClose={() => {
-                  setRouteScanOpen(false);
-                  setRouteScanOrderId(null);
-                  setRouteScanError('');
-                }}
-              />
-            )}
+            <input
+              ref={directQrUploadInputRef}
+              type="file"
+              accept="image/*"
+              style={{ display: 'none' }}
+              onChange={handleDirectQrUploadFile}
+            />
+
+            {routeScanOpen && (() => {
+              const targetProx = routeScanOrderId
+                ? proximityByOrderId[Number(routeScanOrderId)] || null
+                : Object.values(proximityByOrderId).find((p: any) => p?.can_upload_qr) ||
+                  Object.values(proximityByOrderId)[0] ||
+                  null;
+              const uploadUnlocked = Boolean(targetProx?.can_upload_qr);
+              const uploadLockedReason = targetProx?.wrong_bus_conflict
+                ? targetProx.conflict_reason
+                : !myCoords
+                ? t('Enable live GPS to unlock QR Upload within 150m of your bus')
+                : targetProx?.distance_to_assigned_bus_m != null
+                ? `${targetProx.distance_to_assigned_bus_m}m ${t('away — QR Upload unlocks within 150m of your assigned bus')}`
+                : t('QR Upload unlocks within 150m of your assigned bus');
+              return (
+                <QrCameraScanner
+                  id="shuttle-passenger-route-qr-scanner"
+                  inputId="shuttle-passenger-route-qr-input"
+                  submitId="shuttle-passenger-route-qr-submit"
+                  title={t('Scan Fixed Route QR displayed on Bus / Driver')}
+                  manualPlaceholder={t('Or type Route QR (e.g. GF-ROUTE:CAKUNG)')}
+                  submitLabel={t('Confirm Boarding')}
+                  manualValue={routeScanManualCode}
+                  onManualChange={setRouteScanManualCode}
+                  busy={routeScanBusy}
+                  externalError={routeScanError}
+                  allowGalleryUpload={uploadUnlocked}
+                  galleryUploadLockedReason={uploadLockedReason}
+                  onGalleryUploadDetected={(raw) => handlePassengerScanRouteQr(raw, routeScanOrderId, 'QR_UPLOAD')}
+                  onDetected={(raw) => handlePassengerScanRouteQr(raw, routeScanOrderId, 'QR_CAMERA')}
+                  onClose={() => {
+                    setRouteScanOpen(false);
+                    setRouteScanOrderId(null);
+                    setRouteScanError('');
+                  }}
+                />
+              );
+            })()}
 
             {allMyOrders.length === 0 ? (
               <EmptyState message={t('You have no Shuttle Bus seat reservation on this date yet.')} />
@@ -2149,6 +2283,7 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
               <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                 {allMyOrders.map(({ order, wave }) => {
                   const trackedItem = trackedOrders.find((x) => Number(x.order_id) === Number(order.id)) || null;
+                  const prox = proximityByOrderId[Number(order.id)] || null;
                   const assignedBus =
                     liveBuses.find((b) => String(b.bus_code) === String(order.assigned_bus_code)) ||
                     buses.find((b) => String(b.bus_code) === String(order.assigned_bus_code));
@@ -2162,6 +2297,14 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                     (Number(assignedBus?.is_online || 0) === 1 && assignedBus?.last_lat != null);
                   const isTrackingThis = Number(trackedOrderId) === Number(order.id) && focusedBusId !== null && Number(focusedBusId) === Number(targetBusId);
                   const attStatus = String(order.attendance_status || (order.status === 'BOARDED' ? 'BOARDED' : 'PENDING')).toUpperCase();
+                  const boardingMethodLabel =
+                    order.boarding_method === 'GPS_EXPRESS'
+                      ? `${t('GPS Express')}${order.boarding_distance_m != null ? ` (${Math.round(Number(order.boarding_distance_m))}m)` : ''}`
+                      : order.boarding_method === 'QR_UPLOAD'
+                      ? `${t('QR Upload')}${order.boarding_distance_m != null ? ` (${Math.round(Number(order.boarding_distance_m))}m)` : ''}`
+                      : order.boarding_method === 'QR_CAMERA'
+                      ? t('QR Scan')
+                      : null;
                   return (
                     <div
                       key={order.id}
@@ -2184,7 +2327,7 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                             {wave.departure_time} WIB • {wave.direction === 'INBOUND' ? t('To Work') : t('Go Home')}
                           </span>
                         </div>
-                        <div style={{ display: 'flex', gap: '5px', alignItems: 'center' }}>
+                        <div style={{ display: 'flex', gap: '5px', alignItems: 'center', flexWrap: 'wrap' }}>
                           <StatusBadge
                             label={
                               order.status === 'WAITLISTED'
@@ -2196,8 +2339,118 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                           {attStatus !== 'PENDING' && (
                             <StatusBadge label={t(attStatus)} tone={attStatus === 'BOARDED' ? 'blue' : 'red'} />
                           )}
+                          {attStatus === 'BOARDED' && boardingMethodLabel && (
+                            <StatusBadge label={boardingMethodLabel} tone="neutral" />
+                          )}
                         </div>
                       </div>
+
+                      {/* Queue-Free 150m GPS Proximity Boarding Bar (Express 1-Tap + GPS-Gated System QR Upload) */}
+                      {attStatus !== 'BOARDED' && order.status !== 'WAITLISTED' && order.status !== 'CANCELLED' && (
+                        prox?.can_express_board ? (
+                          <div
+                            id={`shuttle-proximity-ready-${order.id}`}
+                            style={{
+                              padding: '9px 10px',
+                              borderRadius: '10px',
+                              background: 'rgba(0, 114, 222, 0.1)',
+                              border: '1.5px solid #0072de',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: '6px',
+                            }}
+                          >
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                              <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#005bb5', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                                <CheckCircle2 size={14} color="#0072de" />
+                                {t('You are within 150m of your bus')} ({prox.distance_to_assigned_bus_m}m • {prox.assigned_bus_code})
+                              </span>
+                              <StatusBadge label={t('Express Boarding Open')} tone="blue" />
+                            </div>
+                            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                              <button
+                                id={`shuttle-proximity-express-btn-${order.id}`}
+                                type="button"
+                                className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                                disabled={proximityBusyOrderId === Number(order.id) || routeScanBusy}
+                                onClick={() => handleProximityExpressBoard(Number(order.id))}
+                              >
+                                <CheckCircle2 size={13} />{' '}
+                                {proximityBusyOrderId === Number(order.id) ? t('Boarding...') : t('Board Bus Now (1-Tap)')}
+                              </button>
+                              <button
+                                id={`shuttle-proximity-upload-qr-btn-${order.id}`}
+                                type="button"
+                                className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                                disabled={uploadingQrOrderId === Number(order.id) || routeScanBusy}
+                                onClick={() => {
+                                  directQrUploadTargetOrderRef.current = Number(order.id);
+                                  directQrUploadInputRef.current?.click();
+                                }}
+                              >
+                                <Upload size={13} />{' '}
+                                {uploadingQrOrderId === Number(order.id) ? t('Verifying QR...') : t('Upload Bus QR')}
+                              </button>
+                            </div>
+                          </div>
+                        ) : prox?.wrong_bus_conflict ? (
+                          <div
+                            style={{
+                              padding: '8px 10px',
+                              borderRadius: '10px',
+                              background: 'rgba(217, 119, 6, 0.1)',
+                              border: '1px solid rgba(217, 119, 6, 0.4)',
+                              fontSize: '11.5px',
+                              fontWeight: 700,
+                              color: '#b45309',
+                              display: 'flex',
+                              alignItems: 'flex-start',
+                              gap: '6px',
+                            }}
+                          >
+                            <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: '1px' }} />
+                            <span>
+                              {prox.conflict_reason} {t('Express Board & QR Upload are locked for the wrong bus.')}
+                            </span>
+                          </div>
+                        ) : (
+                          <div
+                            style={{
+                              padding: '7px 10px',
+                              borderRadius: '9px',
+                              background: 'var(--color-bg-subtle)',
+                              border: '1px solid var(--color-border)',
+                              fontSize: '11px',
+                              color: 'var(--color-text-secondary)',
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              gap: '6px',
+                              flexWrap: 'wrap',
+                            }}
+                          >
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                              <Lock size={12} />
+                              {!myCoords
+                                ? t('Turn on GPS to unlock 150m 1-Tap Board & QR Upload (or scan Camera QR below).')
+                                : prox?.distance_to_assigned_bus_m != null && prox?.bus_gps_fresh
+                                ? `${prox.distance_to_assigned_bus_m}m ${t('from')} ${prox.assigned_bus_code || t('your bus')} — ${t('1-Tap Board & QR Upload unlock within 150m')}.`
+                                : t('Waiting for live Bus GPS within 150m to unlock 1-Tap Board & QR Upload.')}
+                            </span>
+                            {!myCoords && onLocateMe && (
+                              <button
+                                type="button"
+                                className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                                style={{ minHeight: '24px', padding: '0 8px', fontSize: '11px' }}
+                                disabled={locatingUser}
+                                onClick={onLocateMe}
+                              >
+                                <LocateFixed size={11} /> {locatingUser ? t('Locating...') : t('Enable GPS')}
+                              </button>
+                            )}
+                          </div>
+                        )
+                      )}
 
                       {order.ticket_code && (
                         <div
@@ -2226,10 +2479,10 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                               <span>{order.ticket_code}</span>
                             </div>
                             <div style={{ fontSize: '10.5px', color: 'var(--color-text-secondary)' }}>
-                              {t('Tap QR to expand or scan the Bus Route QR displayed by the driver to board.')}
+                              {t('Tap QR to expand, use 1-Tap Proximity Board within 150m, or scan the Bus Route QR displayed by the driver.')}
                             </div>
                             {attStatus !== 'BOARDED' && order.status !== 'WAITLISTED' && order.status !== 'CANCELLED' && (
-                              <div style={{ marginTop: '3px' }}>
+                              <div style={{ marginTop: '3px', display: 'flex', gap: '5px', flexWrap: 'wrap' }}>
                                 <button
                                   type="button"
                                   className="gf-btn gf-btn-primary gf-btn-sm pressable"

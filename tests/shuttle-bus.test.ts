@@ -3105,6 +3105,242 @@ describe('Shuttle Bus Hardening (Paket A/B), Fleet Manager Batch Approval, PO, B
     expect(serverAppSrc).toContain('calculateTrafficFlowRoute');
     expect(shuttleRoutesSrc).toContain('calculateTrafficFlowRoute');
   });
+
+  it('supports Admin/FM Route QR Create, Regenerate (immediate invalidation), Delete, and 150m anti-fraud GPS proximity boarding + QR upload', async () => {
+    resetDbForTesting(':memory:');
+    const app = createApp();
+    const db = getDb();
+
+    const login = async (group_username: string, password: string) => {
+      const r = await request(app).post('/api/auth/login').send({ group_username, password });
+      expect(r.status).toBe(200);
+      return r.body;
+    };
+
+    const adm = await login('admin', 'Admin@123');
+    const fm = await login('fleetmgr', 'Fleet@123');
+    const emp1 = await login('emp_alex', 'Emp@123');
+    const emp2 = await login('emp_sara', 'Emp@123');
+    const drv = await login('drv_budi', 'Driver@123');
+
+    // 1. Fetch active Route QRs; EMP & DRV cannot Create, Regenerate, or Delete
+    const initQrs = await request(app).get('/api/shuttle/route-qrs').set('Authorization', `Bearer ${fm.token}`);
+    expect(initQrs.status).toBe(200);
+    expect(initQrs.body.proximityRadiusM).toBe(150);
+    const cakungQr = initQrs.body.routeQrs.find((q: any) => q.route_code === 'CAKUNG');
+    const blokMQr = initQrs.body.routeQrs.find((q: any) => q.route_code === 'BLOK_M');
+    expect(cakungQr).toBeTruthy();
+    expect(blokMQr).toBeTruthy();
+
+    expect(
+      (await request(app).post('/api/shuttle/route-qrs').set('Authorization', `Bearer ${emp1.token}`).send({ route_name: 'HACK', corridor_code: 'BEKASI_TIMUR' })).status
+    ).toBe(403);
+    expect(
+      (await request(app).post(`/api/shuttle/route-qrs/${cakungQr.id}/regenerate`).set('Authorization', `Bearer ${drv.token}`).send({})).status
+    ).toBe(403);
+    expect(
+      (await request(app).delete(`/api/shuttle/route-qrs/${cakungQr.id}`).set('Authorization', `Bearer ${emp1.token}`)).status
+    ).toBe(403);
+
+    // 2. FM creates a new custom Route QR and deletes it -> scanning deleted QR returns 410 qrDeleted
+    const createQr = await request(app)
+      .post('/api/shuttle/route-qrs')
+      .set('Authorization', `Bearer ${fm.token}`)
+      .send({ route_name: 'CIKARANG EXPRESS', corridor_code: 'CIKARANG_TAMBUN' });
+    expect(createQr.status).toBe(201);
+    const createdQr = createQr.body.routeQr;
+    expect(createdQr.route_qr_code).toMatch(/^GF-ROUTE:CIKARANG_EXPRESS:V1-[A-Z0-9]+$/);
+
+    const delQr = await request(app)
+      .delete(`/api/shuttle/route-qrs/${createdQr.id}`)
+      .set('Authorization', `Bearer ${adm.token}`);
+    expect(delQr.status).toBe(200);
+    expect(delQr.body.routeQrs.some((q: any) => q.id === createdQr.id)).toBe(false);
+
+    const scanDeleted = await request(app)
+      .post('/api/shuttle/passenger/scan-route-qr')
+      .set('Authorization', `Bearer ${emp1.token}`)
+      .send({ route_qr_code: createdQr.route_qr_code });
+    expect(scanDeleted.status).toBe(410);
+    expect(scanDeleted.body.qrDeleted).toBe(true);
+
+    // 3. FM regenerates Cakung Route QR -> v2 token generated, old v1 QR immediately invalidated!
+    const oldCakungCode = cakungQr.route_qr_code;
+    const regenRes = await request(app)
+      .post(`/api/shuttle/route-qrs/${cakungQr.id}/regenerate`)
+      .set('Authorization', `Bearer ${fm.token}`)
+      .send({});
+    expect(regenRes.status).toBe(200);
+    const freshCakungQr = regenRes.body.routeQr;
+    expect(freshCakungQr.qr_version).toBe(2);
+    expect(freshCakungQr.route_qr_code).toMatch(/^GF-ROUTE:CAKUNG:V2-[A-Z0-9]+$/);
+    expect(freshCakungQr.route_qr_code).not.toBe(oldCakungCode);
+
+    // Book 2 passengers (emp1 & emp2) on Cakung route within the 5-day advance booking window and assign them to the Cakung bus run
+    const serviceDate = offsetWibDate(3);
+    const wavesRes = await request(app)
+      .get(`/api/shuttle/waves?service_date=${serviceDate}`)
+      .set('Authorization', `Bearer ${fm.token}`);
+    const wave = wavesRes.body.waves.find((w: any) => w.departure_time === '16:35' && w.direction === 'OUTBOUND');
+    const hub = db.prepare('SELECT id FROM shuttle_stops WHERE is_hub = 1 LIMIT 1').get() as { id: number };
+    const cakungStop = db
+      .prepare("SELECT id FROM shuttle_stops WHERE is_hub = 0 AND (UPPER(sub_route_code) = 'CAKUNG' OR UPPER(name) LIKE '%CAKUNG%') LIMIT 1")
+      .get() as { id: number };
+
+    const b1 = await request(app)
+      .post('/api/shuttle/orders')
+      .set('Authorization', `Bearer ${emp1.token}`)
+      .send({ wave_id: wave.id, pickup_stop_id: hub.id, dropoff_stop_id: cakungStop.id });
+    expect([200, 201]).toContain(b1.status);
+    const b2 = await request(app)
+      .post('/api/shuttle/orders')
+      .set('Authorization', `Bearer ${emp2.token}`)
+      .send({ wave_id: wave.id, pickup_stop_id: hub.id, dropoff_stop_id: cakungStop.id });
+    expect([200, 201]).toContain(b2.status);
+
+    // Draft wave so orders are assigned to Cakung Bus
+    const draftRes = await request(app)
+      .post(`/api/shuttle/waves/${wave.id}/auto-draft`)
+      .set('Authorization', `Bearer ${fm.token}`)
+      .send({});
+    expect(draftRes.status).toBe(200);
+    const assignedRun = draftRes.body.runs[0];
+    expect(assignedRun).toBeTruthy();
+    const cakungBusId = Number(assignedRun.bus_id);
+    const blokMBus = db.prepare('SELECT id FROM shuttle_buses WHERE id != ? AND is_active = 1 LIMIT 1').get(cakungBusId) as { id: number };
+
+    // Position Cakung Bus at SEIN-P Bay A (-6.28880, 107.13590) and Blok M Bus 410m away (-6.29250, 107.13590), both fresh live GPS
+    const nowIso = new Date().toISOString();
+    db.prepare('UPDATE shuttle_buses SET is_online = 1, last_lat = ?, last_lon = ?, last_gps_at = ? WHERE id = ?').run(
+      -6.2888,
+      107.1359,
+      nowIso,
+      cakungBusId
+    );
+    db.prepare('UPDATE shuttle_buses SET is_online = 1, last_lat = ?, last_lon = ?, last_gps_at = ? WHERE id = ?').run(
+      -6.2925,
+      107.1359,
+      nowIso,
+      blokMBus.id
+    );
+
+    // 4. Old (pre-regenerate) Cakung QR is IMMEDIATELY rejected with 409 qrExpired!
+    const scanOldQr = await request(app)
+      .post('/api/shuttle/passenger/scan-route-qr')
+      .set('Authorization', `Bearer ${emp1.token}`)
+      .send({ route_qr_code: oldCakungCode, service_date: serviceDate, order_id: b1.body.order.id });
+    expect(scanOldQr.status).toBe(409);
+    expect(scanOldQr.body.qrExpired).toBe(true);
+
+    // 5. Anti-Fraud: Passenger physically inside Blok M Bus (11m from Blok M, 410m from Cakung) CANNOT Express Board or Upload Cakung QR!
+    const wrongProxStatus = await request(app)
+      .get(`/api/shuttle/passenger/proximity-status?lat=-6.2924&lon=107.1359&service_date=${serviceDate}`)
+      .set('Authorization', `Bearer ${emp1.token}`);
+    expect(wrongProxStatus.status).toBe(200);
+    expect(wrongProxStatus.body.items[0].wrong_bus_conflict).toBe(true);
+    expect(wrongProxStatus.body.items[0].can_express_board).toBe(false);
+    expect(wrongProxStatus.body.items[0].can_upload_qr).toBe(false);
+
+    const wrongBusExpress = await request(app)
+      .post('/api/shuttle/passenger/proximity-board')
+      .set('Authorization', `Bearer ${emp1.token}`)
+      .send({ order_id: b1.body.order.id, service_date: serviceDate, passenger_lat: -6.2924, passenger_lon: 107.1359 });
+    expect(wrongBusExpress.status).toBe(409);
+    expect(wrongBusExpress.body.wrongBusProximity).toBe(true);
+
+    const wrongBusUpload = await request(app)
+      .post('/api/shuttle/passenger/scan-route-qr')
+      .set('Authorization', `Bearer ${emp1.token}`)
+      .send({
+        order_id: b1.body.order.id,
+        service_date: serviceDate,
+        route_qr_code: freshCakungQr.route_qr_code,
+        boarding_method: 'QR_UPLOAD',
+        passenger_lat: -6.2924,
+        passenger_lon: 107.1359,
+      });
+    expect(wrongBusUpload.status).toBe(409);
+    expect(wrongBusUpload.body.wrongBusProximity).toBe(true);
+
+    // 6. Anti-Fraud: Passenger 800m away from all buses CANNOT Express Board or Upload QR
+    const farUpload = await request(app)
+      .post('/api/shuttle/passenger/scan-route-qr')
+      .set('Authorization', `Bearer ${emp1.token}`)
+      .send({
+        order_id: b1.body.order.id,
+        service_date: serviceDate,
+        route_qr_code: freshCakungQr.route_qr_code,
+        boarding_method: 'QR_UPLOAD',
+        passenger_lat: -6.281,
+        passenger_lon: 107.1359,
+      });
+    expect(farUpload.status).toBe(403);
+    expect(farUpload.body.proximityBlocked).toBe(true);
+
+    // 7. Anti-Fraud: Uploading a forged/non-system QR even while 20m from Cakung Bus is REJECTED
+    const forgedUpload = await request(app)
+      .post('/api/shuttle/passenger/scan-route-qr')
+      .set('Authorization', `Bearer ${emp1.token}`)
+      .send({
+        order_id: b1.body.order.id,
+        service_date: serviceDate,
+        route_qr_code: 'GF-ROUTE:CAKUNG:V2-FAKE00',
+        boarding_method: 'QR_UPLOAD',
+        passenger_lat: -6.28865,
+        passenger_lon: 107.13592,
+      });
+    expect(forgedUpload.status).toBe(409);
+    expect(forgedUpload.body.qrExpired).toBe(true);
+
+    // 8. emp1 walks within 150m (~20m) of Cakung Bus -> GPS-Gated QR Upload with fresh v2 system QR SUCCEEDS!
+    const okProxStatus = await request(app)
+      .get(`/api/shuttle/passenger/proximity-status?lat=-6.28865&lon=107.13592&service_date=${serviceDate}`)
+      .set('Authorization', `Bearer ${emp1.token}`);
+    expect(okProxStatus.status).toBe(200);
+    expect(okProxStatus.body.items[0].within_proximity).toBe(true);
+    expect(okProxStatus.body.items[0].wrong_bus_conflict).toBe(false);
+    expect(okProxStatus.body.items[0].can_express_board).toBe(true);
+    expect(okProxStatus.body.items[0].can_upload_qr).toBe(true);
+
+    const okUpload = await request(app)
+      .post('/api/shuttle/passenger/scan-route-qr')
+      .set('Authorization', `Bearer ${emp1.token}`)
+      .send({
+        order_id: b1.body.order.id,
+        service_date: serviceDate,
+        route_qr_code: freshCakungQr.route_qr_code,
+        boarding_method: 'QR_UPLOAD',
+        passenger_lat: -6.28865,
+        passenger_lon: 107.13592,
+      });
+    expect(okUpload.status).toBe(200);
+    expect(okUpload.body.boarding_method).toBe('QR_UPLOAD');
+    expect(okUpload.body.boarding_distance_m).toBeLessThanOrEqual(150);
+    expect(okUpload.body.order.attendance_status).toBe('BOARDED');
+
+    // 9. emp2 walks within 150m (~80m) of Cakung Bus -> 1-Tap GPS Express Boarding SUCCEEDS!
+    const okExpress = await request(app)
+      .post('/api/shuttle/passenger/proximity-board')
+      .set('Authorization', `Bearer ${emp2.token}`)
+      .send({
+        order_id: b2.body.order.id,
+        service_date: serviceDate,
+        passenger_lat: -6.2881,
+        passenger_lon: 107.1359,
+      });
+    expect(okExpress.status).toBe(200);
+    expect(okExpress.body.boarding_method).toBe('GPS_EXPRESS');
+    expect(okExpress.body.boarding_distance_m).toBeLessThanOrEqual(150);
+    expect(okExpress.body.order.attendance_status).toBe('BOARDED');
+
+    // 10. Anti-Fraud: Driver accounts remain strictly blocked (403) from proximity-status & proximity-board
+    expect(
+      (await request(app).get(`/api/shuttle/passenger/proximity-status?lat=-6.2886&lon=107.1359&service_date=${serviceDate}`).set('Authorization', `Bearer ${drv.token}`)).status
+    ).toBe(403);
+    expect(
+      (await request(app).post('/api/shuttle/passenger/proximity-board').set('Authorization', `Bearer ${drv.token}`).send({ passenger_lat: -6.2886, passenger_lon: 107.1359 })).status
+    ).toBe(403);
+  });
 });
 
 
