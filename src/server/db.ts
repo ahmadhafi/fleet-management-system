@@ -1754,6 +1754,46 @@ export function seedShuttleCatalog(db: AppDatabase) {
       );
     }
   } catch {}
+
+  // One-time verified coordinate & catalog sync for existing production DBs:
+  // - Removes obsolete Bundaran Jababeka (CIKARANG_BARU) cleanly (soft-disables if referenced by historical orders)
+  // - Renames Plaza Jababeka -> Living Plaza Jababeka with exact verified coordinates (-6.29912, 107.14988)
+  // - Syncs all default approved stop & corridor anchor coordinates once without overwriting future FM/Admin edits
+  try {
+    const syncFlag = db.prepare("SELECT value FROM system_settings WHERE key = 'shuttle_stops_geo_v2_synced'").get() as { value: string } | undefined;
+    if (!syncFlag) {
+      const bundaranRow = db.prepare("SELECT id FROM shuttle_stops WHERE code = 'CIKARANG_BARU'").get() as { id: number } | undefined;
+      if (bundaranRow) {
+        const orderRef = db
+          .prepare('SELECT COUNT(*) as c FROM shuttle_orders WHERE pickup_stop_id = ? OR dropoff_stop_id = ?')
+          .get(bundaranRow.id, bundaranRow.id) as { c: number };
+        const lateRef = db
+          .prepare('SELECT COUNT(*) as c FROM shuttle_late_booking_requests WHERE pickup_stop_id = ? OR dropoff_stop_id = ?')
+          .get(bundaranRow.id, bundaranRow.id) as { c: number };
+        if ((orderRef?.c || 0) === 0 && (lateRef?.c || 0) === 0) {
+          db.prepare('DELETE FROM shuttle_stops WHERE id = ?').run(bundaranRow.id);
+        } else {
+          db.prepare('UPDATE shuttle_stops SET is_active = 0 WHERE id = ?').run(bundaranRow.id);
+        }
+      }
+
+      const updCorridor = db.prepare('UPDATE shuttle_corridors SET anchor_waypoints_json = ? WHERE code = ?');
+      for (const c of DEFAULT_SHUTTLE_CORRIDORS) {
+        updCorridor.run(JSON.stringify(c.anchorWaypoints), c.code);
+      }
+
+      const updStop = db.prepare(`
+        UPDATE shuttle_stops
+        SET name = ?, short_label = ?, road_name = ?, latitude = ?, longitude = ?, est_minutes_from_hub = ?
+        WHERE code = ?
+      `);
+      for (const s of DEFAULT_SHUTTLE_STOPS) {
+        updStop.run(s.name, s.shortLabel, s.roadName, s.lat, s.lon, s.estMinutesFromHub, s.code);
+      }
+
+      db.prepare("INSERT OR REPLACE INTO system_settings (key, value, updated_at) VALUES ('shuttle_stops_geo_v2_synced', '1', datetime('now'))").run();
+    }
+  } catch {}
 }
 
 export const COMPANY_GROUPS: ReadonlyArray<readonly [string, string]> = [

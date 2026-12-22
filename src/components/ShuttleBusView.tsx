@@ -1720,7 +1720,7 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
                     type="text"
                     className="gf-input"
                     style={{ height: '38px', fontSize: '12.5px' }}
-                    placeholder={t('Search FM/Admin approved point (e.g. BTC, Exit Tol Bekasi Timur, Plaza Jababeka)...')}
+                    placeholder={t('Search FM/Admin approved point (e.g. BTC, Exit Tol Bekasi Timur, Living Plaza Jababeka)...')}
                     value={stopSearch}
                     onChange={(e) => setStopSearch(e.target.value)}
                   />

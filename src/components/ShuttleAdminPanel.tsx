@@ -5,11 +5,14 @@ import {
   Bus,
   CheckCircle2,
   Copy,
+  Crosshair,
   Download,
+  ExternalLink,
   FileDown,
   FileSpreadsheet,
   FileText,
   KeyRound,
+  Loader2,
   Lock,
   MapPin,
   Plus,
@@ -19,6 +22,7 @@ import {
   RotateCcw,
   Route,
   Save,
+  Search,
   Send,
   ShieldCheck,
   Sparkles,
@@ -175,12 +179,132 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
   });
   const [editingStopId, setEditingStopId] = useState<number | null>(null);
   const [editStopForm, setEditStopForm] = useState({
+    corridor_code: 'CIKARANG_TAMBUN',
     name: '',
     road_name: '',
     road_type: 'PRIMARY_ARTERIAL' as 'TOLL_EXIT' | 'PRIMARY_ARTERIAL',
     latitude: '',
     longitude: '',
   });
+  const [stopSearchQuery, setStopSearchQuery] = useState('');
+  const [stopSearchResults, setStopSearchResults] = useState<Array<{ name: string; address: string; lat: number; lon: number }>>([]);
+  const [stopSearchBusy, setStopSearchBusy] = useState(false);
+  const [editStopSearchQuery, setEditStopSearchQuery] = useState('');
+  const [editStopSearchResults, setEditStopSearchResults] = useState<Array<{ name: string; address: string; lat: number; lon: number }>>([]);
+  const [editStopSearchBusy, setEditStopSearchBusy] = useState(false);
+  const [stopPinPickerMode, setStopPinPickerMode] = useState<'CREATE' | 'EDIT' | null>(null);
+  const [stopPinFocusTrigger, setStopPinFocusTrigger] = useState(0);
+  const [stopPinReverseInfo, setStopPinReverseInfo] = useState<{ name: string; address: string; lat: number; lon: number } | null>(null);
+
+  const parseCoordsFromText = (raw: string): { lat: number; lon: number } | null => {
+    const text = String(raw || '').trim();
+    if (!text) return null;
+    // Matches Google Maps @lat,lon, ?q=lat,lon, !3dlat!4dlon, or plain "lat, lon"
+    const patterns = [
+      /@(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/,
+      /!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/,
+      /[?&](?:q|ll|query)=(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/,
+      /^\s*(-?\d+\.\d+)\s*[,\s]\s*(-?\d+\.\d+)\s*$/,
+    ];
+    for (const rx of patterns) {
+      const m = text.match(rx);
+      if (m) {
+        const lat = Number(m[1]);
+        const lon = Number(m[2]);
+        if (Number.isFinite(lat) && Number.isFinite(lon) && lat >= -11 && lat <= 6 && lon >= 95 && lon <= 141) {
+          return { lat, lon };
+        }
+      }
+    }
+    return null;
+  };
+
+  const applySelectedStopLocation = (
+    mode: 'CREATE' | 'EDIT',
+    loc: { name: string; address: string; lat: number; lon: number },
+    openMapPicker = true
+  ) => {
+    const latStr = loc.lat.toFixed(6);
+    const lonStr = loc.lon.toFixed(6);
+    const cleanName = (loc.name || '').trim();
+    const cleanRoad = (loc.address || loc.name || '').trim();
+    if (mode === 'CREATE') {
+      setStopForm((p) => ({
+        ...p,
+        name: cleanName || p.name,
+        road_name: cleanRoad || p.road_name,
+        latitude: latStr,
+        longitude: lonStr,
+      }));
+      setStopSearchResults([]);
+      setStopSearchQuery(cleanName ? `${cleanName} (${latStr}, ${lonStr})` : `${latStr}, ${lonStr}`);
+    } else {
+      setEditStopForm((p) => ({
+        ...p,
+        name: p.name.trim() ? p.name : cleanName,
+        road_name: cleanRoad || p.road_name,
+        latitude: latStr,
+        longitude: lonStr,
+      }));
+      setEditStopSearchResults([]);
+      setEditStopSearchQuery(cleanName ? `${cleanName} (${latStr}, ${lonStr})` : `${latStr}, ${lonStr}`);
+    }
+    setStopPinReverseInfo({ name: cleanName || `${latStr}, ${lonStr}`, address: cleanRoad, lat: loc.lat, lon: loc.lon });
+    if (openMapPicker) {
+      setStopPinPickerMode(mode);
+      setStopPinFocusTrigger((n) => n + 1);
+    }
+  };
+
+  const runStopLocationLookup = async (mode: 'CREATE' | 'EDIT', rawInput: string) => {
+    const q = String(rawInput || '').trim();
+    if (!q) return;
+    const setBusyFlag = mode === 'CREATE' ? setStopSearchBusy : setEditStopSearchBusy;
+    const setResults = mode === 'CREATE' ? setStopSearchResults : setEditStopSearchResults;
+    setBusyFlag(true);
+    try {
+      // 1. Check if user pasted raw coordinates or a Google Maps URL
+      const parsed = parseCoordsFromText(q);
+      if (parsed) {
+        let revName = `${parsed.lat.toFixed(6)}, ${parsed.lon.toFixed(6)}`;
+        let revAddr = revName;
+        try {
+          const rev = await apiRequest(`/api/geocode/reverse?lat=${parsed.lat}&lon=${parsed.lon}`);
+          if (rev?.name) revName = String(rev.name);
+          if (rev?.address) revAddr = String(rev.address);
+        } catch {
+          // keep exact coordinates even if reverse lookup fails
+        }
+        applySelectedStopLocation(mode, { name: revName, address: revAddr, lat: parsed.lat, lon: parsed.lon }, true);
+        notify('success', `${t('Exact coordinates applied')}: ${parsed.lat.toFixed(6)}, ${parsed.lon.toFixed(6)}`);
+        return;
+      }
+
+      // 2. Otherwise search geocoder biased around SEIN-P Jababeka / Jabodetabek
+      const res = await apiRequest(
+        `/api/geocode/search?q=${encodeURIComponent(q)}&nearLat=-6.287549&nearLon=107.1356063`
+      );
+      const list = Array.isArray(res?.results)
+        ? res.results
+            .filter((r: any) => Number.isFinite(Number(r.lat)) && Number.isFinite(Number(r.lon)))
+            .slice(0, 6)
+            .map((r: any) => ({
+              name: String(r.name || q),
+              address: String(r.address || r.name || ''),
+              lat: Number(r.lat),
+              lon: Number(r.lon),
+            }))
+        : [];
+      setResults(list);
+      if (list.length === 0) {
+        notify('info', t('No matching place found. Try a broader road/landmark name or use Pin Exact Point on Map.'));
+      }
+    } catch (err: any) {
+      notify('danger', err?.message || t('Location search failed. You can still pin the exact point on the map.'));
+    } finally {
+      setBusyFlag(false);
+    }
+  };
 
   const notify = (type: 'success' | 'info' | 'danger', text: string) => {
     onStatusBanner?.({ type, text });
@@ -919,6 +1043,10 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
         sequence_order: '35',
         est_minutes_from_hub: '25',
       });
+      setStopSearchQuery('');
+      setStopSearchResults([]);
+      setStopPinReverseInfo(null);
+      if (stopPinPickerMode === 'CREATE') setStopPinPickerMode(null);
       notify('success', t('Approved main-road stop registered.'));
       await loadAdminShuttleData(true);
     } catch (err: any) {
@@ -3199,106 +3327,331 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
           <div className="gf-card-flat" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
             <div>
               <h3 className="type-title" style={{ margin: 0, fontSize: '15px' }}>{t('Approved Main-Road & Toll-Exit Stops')}</h3>
-            <p className="type-caption" style={{ margin: '2px 0 0' }}>
-              {t('Only TOLL_EXIT and PRIMARY_ARTERIAL locations may be added. Narrow residential roads are strictly blocked.')}
-            </p>
-          </div>
+              <p className="type-caption" style={{ margin: '2px 0 0' }}>
+                {t('Search a landmark/road, paste a Google Maps link or lat, lon, or drop the exact pin on the map (Satellite/Streets) to lock accurate coordinates. Narrow residential roads are strictly blocked.')}
+              </p>
+            </div>
 
           <form
+            id="shuttle-admin-create-stop-form"
             onSubmit={handleCreateStop}
             style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))',
-              gap: '8px',
-              padding: '10px',
-              borderRadius: '10px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '10px',
+              padding: '12px',
+              borderRadius: '12px',
               background: 'var(--color-bg-subtle)',
               border: '1px solid var(--color-border)',
             }}
           >
-            <select
-              className="gf-select"
-              value={stopForm.corridor_code}
-              onChange={(e) => setStopForm((p) => ({ ...p, corridor_code: e.target.value }))}
+            {/* Step 1: Search place / paste Google Maps link / open Pin-on-Map picker */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                <div style={{ position: 'relative', flex: '1 1 240px', minWidth: '200px' }}>
+                  <input
+                    id="shuttle-stop-location-search"
+                    type="text"
+                    className="gf-input"
+                    placeholder={t('Search location (e.g. Living Plaza Jababeka, Exit Tol Tambun) or paste Google Maps URL / lat, lon...')}
+                    value={stopSearchQuery}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setStopSearchQuery(val);
+                      if (!val.trim()) setStopSearchResults([]);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void runStopLocationLookup('CREATE', stopSearchQuery);
+                      }
+                    }}
+                  />
+                </div>
+                <button
+                  id="shuttle-stop-search-btn"
+                  type="button"
+                  className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                  disabled={stopSearchBusy || !stopSearchQuery.trim()}
+                  onClick={() => void runStopLocationLookup('CREATE', stopSearchQuery)}
+                >
+                  {stopSearchBusy ? <Loader2 size={14} className="gf-spin" /> : <Search size={14} />}
+                  {t('Find Exact Point')}
+                </button>
+                <button
+                  id="shuttle-stop-pin-map-btn"
+                  type="button"
+                  className={`gf-btn gf-btn-sm pressable ${stopPinPickerMode === 'CREATE' ? 'gf-btn-primary' : 'gf-btn-secondary'}`}
+                  onClick={() => {
+                    if (stopPinPickerMode === 'CREATE') {
+                      setStopPinPickerMode(null);
+                    } else {
+                      setStopPinPickerMode('CREATE');
+                      if (Number.isFinite(Number(stopForm.latitude)) && Number.isFinite(Number(stopForm.longitude)) && stopForm.latitude && stopForm.longitude) {
+                        setStopPinFocusTrigger((n) => n + 1);
+                      }
+                    }
+                  }}
+                >
+                  <Crosshair size={14} />
+                  {stopPinPickerMode === 'CREATE' ? t('Hide Map Picker') : t('Pin Exact Point on Map')}
+                </button>
+              </div>
+
+              {stopSearchResults.length > 0 && (
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '4px',
+                    padding: '6px',
+                    borderRadius: '10px',
+                    background: 'var(--color-bg-surface)',
+                    border: '1px solid var(--color-samsung-blue-ring)',
+                    maxHeight: '220px',
+                    overflowY: 'auto',
+                  }}
+                >
+                  {stopSearchResults.map((hit, idx) => (
+                    <button
+                      key={`${hit.lat}-${hit.lon}-${idx}`}
+                      type="button"
+                      className="pressable"
+                      onClick={() => applySelectedStopLocation('CREATE', hit, true)}
+                      style={{
+                        textAlign: 'left',
+                        padding: '7px 10px',
+                        borderRadius: '8px',
+                        border: '1px solid var(--color-border)',
+                        background: 'var(--color-bg-subtle)',
+                        color: 'var(--color-text-primary)',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: '8px',
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontWeight: 800, fontSize: '12.5px', display: 'flex', alignItems: 'center', gap: '5px' }}>
+                          <MapPin size={13} style={{ color: '#0072de', flexShrink: 0 }} />
+                          <span>{hit.name}</span>
+                        </div>
+                        {hit.address && (
+                          <div className="type-caption" style={{ fontSize: '11px', marginTop: '1px' }}>
+                            {hit.address}
+                          </div>
+                        )}
+                      </div>
+                      <span
+                        style={{
+                          fontFamily: 'monospace',
+                          fontSize: '10.5px',
+                          fontWeight: 700,
+                          color: '#0072de',
+                          whiteSpace: 'nowrap',
+                          flexShrink: 0,
+                        }}
+                      >
+                        {hit.lat.toFixed(5)}, {hit.lon.toFixed(5)}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {stopPinPickerMode === 'CREATE' && (
+                <div
+                  id="shuttle-stop-create-map-picker"
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '6px',
+                    padding: '8px',
+                    borderRadius: '10px',
+                    border: '1.5px solid #0072de',
+                    background: 'var(--color-bg-surface)',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: '12px', fontWeight: 800, color: '#0072de', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                      <Crosshair size={14} /> {t('Drag or tap map (switch to Satellite for exact shelter/gate)')}
+                    </span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                      {stopPinReverseInfo?.address && (
+                        <button
+                          type="button"
+                          className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                          onClick={() =>
+                            setStopForm((p) => ({
+                              ...p,
+                              name: p.name.trim() ? p.name : stopPinReverseInfo.name,
+                              road_name: stopPinReverseInfo.address || stopPinReverseInfo.name,
+                            }))
+                          }
+                        >
+                          {t('Use Pinned Road Name')}
+                        </button>
+                      )}
+                      {stopForm.latitude && stopForm.longitude && (
+                        <a
+                          href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${stopForm.latitude},${stopForm.longitude}`)}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                          style={{ textDecoration: 'none' }}
+                        >
+                          <ExternalLink size={12} /> {t('Verify on Google Maps')}
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                  <div style={{ height: '270px', borderRadius: '10px', overflow: 'hidden', border: '1px solid var(--color-border)', position: 'relative' }}>
+                    <MapView
+                      origin={stopForm.name || 'New Stop'}
+                      destination=""
+                      originCoords={
+                        stopForm.latitude && stopForm.longitude && Number.isFinite(Number(stopForm.latitude)) && Number.isFinite(Number(stopForm.longitude))
+                          ? { lat: Number(stopForm.latitude), lon: Number(stopForm.longitude) }
+                          : { lat: -6.287549, lon: 107.1356063 }
+                      }
+                      showRoute={false}
+                      pinMode
+                      pinFocusTrigger={stopPinFocusTrigger}
+                      onPinMoveAddress={(place) => {
+                        setStopForm((p) => ({
+                          ...p,
+                          latitude: place.lat.toFixed(6),
+                          longitude: place.lon.toFixed(6),
+                          road_name: p.road_name.trim() ? p.road_name : place.address || place.name,
+                        }));
+                        setStopPinReverseInfo({
+                          name: place.name,
+                          address: place.address || place.name,
+                          lat: place.lat,
+                          lon: place.lon,
+                        });
+                      }}
+                    />
+                  </div>
+                  <div className="type-caption" style={{ fontFamily: 'monospace', fontSize: '11.5px' }}>
+                    {t('Pinned Coordinates')}: <strong>{stopForm.latitude || '—'}, {stopForm.longitude || '—'}</strong>
+                    {stopPinReverseInfo?.address ? ` • ${stopPinReverseInfo.address}` : ''}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Step 2: Confirm stop details & exact coordinates */}
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))',
+                gap: '8px',
+              }}
             >
-              {corridors
-                .filter((c) => c.code !== 'HUB')
-                .map((c) => (
-                  <option key={c.code} value={c.code}>
-                    {c.name}
-                  </option>
-                ))}
-            </select>
-            <input
-              type="text"
-              className="gf-input"
-              placeholder={t('Stop Name (e.g. Exit Tol Tambun)')}
-              value={stopForm.name}
-              onChange={(e) => setStopForm((p) => ({ ...p, name: e.target.value }))}
-              required
-            />
-            <input
-              type="text"
-              className="gf-input"
-              placeholder={t('Main Road Name (e.g. Jl. Sultan Hasanudin)')}
-              value={stopForm.road_name}
-              onChange={(e) => setStopForm((p) => ({ ...p, road_name: e.target.value }))}
-              required
-            />
-            <select
-              className="gf-select"
-              value={stopForm.road_type}
-              onChange={(e) => setStopForm((p) => ({ ...p, road_type: e.target.value as 'TOLL_EXIT' | 'PRIMARY_ARTERIAL' }))}
-            >
-              <option value="TOLL_EXIT">TOLL_EXIT</option>
-              <option value="PRIMARY_ARTERIAL">PRIMARY_ARTERIAL</option>
-            </select>
-            <input
-              type="number"
-              step="0.000001"
-              className="gf-input"
-              placeholder="Latitude (-6.256)"
-              value={stopForm.latitude}
-              onChange={(e) => setStopForm((p) => ({ ...p, latitude: e.target.value }))}
-              required
-            />
-            <input
-              type="number"
-              step="0.000001"
-              className="gf-input"
-              placeholder="Longitude (107.064)"
-              value={stopForm.longitude}
-              onChange={(e) => setStopForm((p) => ({ ...p, longitude: e.target.value }))}
-              required
-            />
-            <button type="submit" className="gf-btn gf-btn-primary gf-btn-sm pressable" disabled={busy}>
-              <Plus size={14} /> {t('Add Main-Road Stop')}
-            </button>
+              <select
+                className="gf-select"
+                value={stopForm.corridor_code}
+                onChange={(e) => setStopForm((p) => ({ ...p, corridor_code: e.target.value }))}
+              >
+                {corridors
+                  .filter((c) => c.code !== 'HUB')
+                  .map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.name}
+                    </option>
+                  ))}
+              </select>
+              <input
+                type="text"
+                className="gf-input"
+                placeholder={t('Stop Name (e.g. Living Plaza Jababeka)')}
+                value={stopForm.name}
+                onChange={(e) => setStopForm((p) => ({ ...p, name: e.target.value }))}
+                required
+              />
+              <input
+                type="text"
+                className="gf-input"
+                placeholder={t('Main Road Name (e.g. Jl. Niaga Raya)')}
+                value={stopForm.road_name}
+                onChange={(e) => setStopForm((p) => ({ ...p, road_name: e.target.value }))}
+                required
+              />
+              <select
+                className="gf-select"
+                value={stopForm.road_type}
+                onChange={(e) => setStopForm((p) => ({ ...p, road_type: e.target.value as 'TOLL_EXIT' | 'PRIMARY_ARTERIAL' }))}
+              >
+                <option value="TOLL_EXIT">TOLL_EXIT</option>
+                <option value="PRIMARY_ARTERIAL">PRIMARY_ARTERIAL</option>
+              </select>
+              <input
+                type="number"
+                step="0.000001"
+                className="gf-input"
+                placeholder="Latitude (-6.299120)"
+                value={stopForm.latitude}
+                onChange={(e) => setStopForm((p) => ({ ...p, latitude: e.target.value }))}
+                required
+              />
+              <input
+                type="number"
+                step="0.000001"
+                className="gf-input"
+                placeholder="Longitude (107.149880)"
+                value={stopForm.longitude}
+                onChange={(e) => setStopForm((p) => ({ ...p, longitude: e.target.value }))}
+                required
+              />
+              <button type="submit" className="gf-btn gf-btn-primary gf-btn-sm pressable" disabled={busy}>
+                <Plus size={14} /> {t('Add Main-Road Stop')}
+              </button>
+            </div>
           </form>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
             {nonHubStops.map((s) => {
               const isEditing = editingStopId === Number(s.id);
+              const latNum = Number(s.latitude);
+              const lonNum = Number(s.longitude);
+              const hasValidCoord = Number.isFinite(latNum) && Number.isFinite(lonNum);
               return (
                 <div
                   key={s.id}
                   style={{
                     padding: '8px 10px',
                     borderRadius: '10px',
-                    border: '1px solid var(--color-border)',
+                    border: `1px solid ${isEditing ? '#0072de' : 'var(--color-border)'}`,
                     display: 'flex',
                     flexDirection: 'column',
                     gap: '8px',
                   }}
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                    <div>
+                    <div style={{ minWidth: 0 }}>
                       <div style={{ fontWeight: 800, fontSize: '13px' }}>
                         {s.name} <span style={{ color: '#0072de' }}>[{t(s.road_type)}]</span>
                       </div>
                       <div className="type-caption">
                         {s.corridor_name} • {s.road_name} • ~{s.est_minutes_from_hub}m
                       </div>
+                      {hasValidCoord && (
+                        <div className="type-caption" style={{ fontFamily: 'monospace', fontSize: '11px', marginTop: '2px', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                          <span>
+                            {latNum.toFixed(6)}, {lonNum.toFixed(6)}
+                          </span>
+                          <a
+                            href={`https://www.google.com/maps/search/?api=1&query=${latNum},${lonNum}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            style={{ color: '#0072de', fontWeight: 700, textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '3px', fontFamily: 'inherit' }}
+                          >
+                            <ExternalLink size={11} /> {t('Verify on Map')}
+                          </a>
+                        </div>
+                      )}
                     </div>
                     <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                       <button
@@ -3307,19 +3660,26 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                         onClick={() => {
                           if (isEditing) {
                             setEditingStopId(null);
+                            if (stopPinPickerMode === 'EDIT') setStopPinPickerMode(null);
                           } else {
                             setEditingStopId(Number(s.id));
                             setEditStopForm({
+                              corridor_code: String(s.corridor_code || 'CIKARANG_TAMBUN'),
                               name: String(s.name || ''),
                               road_name: String(s.road_name || ''),
-                              road_type: (s.road_type === 'TOLL_EXIT' ? 'TOLL_EXIT' : 'PRIMARY_ARTERIAL'),
-                              latitude: String(s.latitude ?? ''),
-                              longitude: String(s.longitude ?? ''),
+                              road_type: s.road_type === 'TOLL_EXIT' ? 'TOLL_EXIT' : 'PRIMARY_ARTERIAL',
+                              latitude: hasValidCoord ? latNum.toFixed(6) : String(s.latitude ?? ''),
+                              longitude: hasValidCoord ? lonNum.toFixed(6) : String(s.longitude ?? ''),
                             });
+                            setEditStopSearchQuery('');
+                            setEditStopSearchResults([]);
+                            setStopPinReverseInfo(null);
+                            setStopPinPickerMode('EDIT');
+                            setStopPinFocusTrigger((n) => n + 1);
                           }
                         }}
                       >
-                        {isEditing ? t('Cancel') : t('Edit')}
+                        {isEditing ? t('Cancel') : t('Edit / Repin')}
                       </button>
                       <button
                         type="button"
@@ -3334,87 +3694,282 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
                       >
                         {Number(s.is_active) === 1 ? t('Active') : t('Disabled')}
                       </button>
-                    </div>
-                  </div>
-                  {isEditing && (
-                    <div
-                      style={{
-                        display: 'grid',
-                        gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))',
-                        gap: '6px',
-                        paddingTop: '6px',
-                        borderTop: '1px solid var(--color-border)',
-                      }}
-                    >
-                      <input
-                        type="text"
-                        className="gf-input"
-                        placeholder={t('Point Name')}
-                        value={editStopForm.name}
-                        onChange={(e) => setEditStopForm((p) => ({ ...p, name: e.target.value }))}
-                      />
-                      <input
-                        type="text"
-                        className="gf-input"
-                        placeholder={t('Road Name')}
-                        value={editStopForm.road_name}
-                        onChange={(e) => setEditStopForm((p) => ({ ...p, road_name: e.target.value }))}
-                      />
-                      <select
-                        className="gf-select"
-                        value={editStopForm.road_type}
-                        onChange={(e) =>
-                          setEditStopForm((p) => ({ ...p, road_type: e.target.value as 'TOLL_EXIT' | 'PRIMARY_ARTERIAL' }))
-                        }
-                      >
-                        <option value="TOLL_EXIT">TOLL_EXIT</option>
-                        <option value="PRIMARY_ARTERIAL">PRIMARY_ARTERIAL</option>
-                      </select>
-                      <input
-                        type="number"
-                        step="0.000001"
-                        className="gf-input"
-                        placeholder="Latitude"
-                        value={editStopForm.latitude}
-                        onChange={(e) => setEditStopForm((p) => ({ ...p, latitude: e.target.value }))}
-                      />
-                      <input
-                        type="number"
-                        step="0.000001"
-                        className="gf-input"
-                        placeholder="Longitude"
-                        value={editStopForm.longitude}
-                        onChange={(e) => setEditStopForm((p) => ({ ...p, longitude: e.target.value }))}
-                      />
                       <button
                         type="button"
-                        className="gf-btn gf-btn-primary gf-btn-sm pressable"
-                        disabled={busy || !editStopForm.name.trim()}
+                        className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                        title={t('Remove stop')}
                         onClick={async () => {
+                          if (!window.confirm(`${t('Remove approved stop')} "${s.name}"?`)) return;
                           setBusy(true);
                           try {
-                            await apiRequest(`/api/shuttle/stops/${s.id}`, {
-                              method: 'PATCH',
-                              body: JSON.stringify({
-                                name: editStopForm.name.trim(),
-                                road_name: editStopForm.road_name.trim(),
-                                road_type: editStopForm.road_type,
-                                latitude: Number(editStopForm.latitude),
-                                longitude: Number(editStopForm.longitude),
-                              }),
-                            });
-                            setEditingStopId(null);
-                            notify('success', t('Individual pick-up/drop-off point updated.'));
+                            const res = await apiRequest(`/api/shuttle/stops/${s.id}`, { method: 'DELETE' });
+                            if (editingStopId === Number(s.id)) {
+                              setEditingStopId(null);
+                              if (stopPinPickerMode === 'EDIT') setStopPinPickerMode(null);
+                            }
+                            notify('info', res?.archived ? t(res.message || 'Stop disabled (referenced by historical orders).') : t('Approved stop removed.'));
                             await loadAdminShuttleData(true);
                           } catch (err: any) {
-                            notify('danger', t(err?.message || 'Failed to update stop point.'));
+                            notify('danger', t(err?.message || 'Failed to remove stop.'));
                           } finally {
                             setBusy(false);
                           }
                         }}
                       >
-                        {t('Save Point')}
+                        <Trash2 size={13} />
                       </button>
+                    </div>
+                  </div>
+                  {isEditing && (
+                    <div
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '8px',
+                        paddingTop: '8px',
+                        borderTop: '1px solid var(--color-border)',
+                      }}
+                    >
+                      {/* Inline location lookup + Pin-on-Map toggle for this stop */}
+                      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                        <input
+                          type="text"
+                          className="gf-input"
+                          style={{ flex: '1 1 220px' }}
+                          placeholder={t('Search new address/landmark or paste Google Maps URL / lat, lon...')}
+                          value={editStopSearchQuery}
+                          onChange={(e) => {
+                            setEditStopSearchQuery(e.target.value);
+                            if (!e.target.value.trim()) setEditStopSearchResults([]);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              void runStopLocationLookup('EDIT', editStopSearchQuery);
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                          disabled={editStopSearchBusy || !editStopSearchQuery.trim()}
+                          onClick={() => void runStopLocationLookup('EDIT', editStopSearchQuery)}
+                        >
+                          {editStopSearchBusy ? <Loader2 size={13} className="gf-spin" /> : <Search size={13} />}
+                          {t('Find Point')}
+                        </button>
+                        <button
+                          type="button"
+                          className={`gf-btn gf-btn-sm pressable ${stopPinPickerMode === 'EDIT' ? 'gf-btn-primary' : 'gf-btn-secondary'}`}
+                          onClick={() => {
+                            if (stopPinPickerMode === 'EDIT') {
+                              setStopPinPickerMode(null);
+                            } else {
+                              setStopPinPickerMode('EDIT');
+                              setStopPinFocusTrigger((n) => n + 1);
+                            }
+                          }}
+                        >
+                          <Crosshair size={13} />
+                          {stopPinPickerMode === 'EDIT' ? t('Hide Map') : t('Pin on Map')}
+                        </button>
+                      </div>
+
+                      {editStopSearchResults.length > 0 && (
+                        <div
+                          style={{
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '4px',
+                            padding: '6px',
+                            borderRadius: '8px',
+                            background: 'var(--color-bg-surface)',
+                            border: '1px solid var(--color-samsung-blue-ring)',
+                            maxHeight: '190px',
+                            overflowY: 'auto',
+                          }}
+                        >
+                          {editStopSearchResults.map((hit, idx) => (
+                            <button
+                              key={`edit-${hit.lat}-${hit.lon}-${idx}`}
+                              type="button"
+                              className="pressable"
+                              onClick={() => applySelectedStopLocation('EDIT', hit, true)}
+                              style={{
+                                textAlign: 'left',
+                                padding: '6px 9px',
+                                borderRadius: '8px',
+                                border: '1px solid var(--color-border)',
+                                background: 'var(--color-bg-subtle)',
+                                color: 'var(--color-text-primary)',
+                                cursor: 'pointer',
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                gap: '8px',
+                              }}
+                            >
+                              <div style={{ minWidth: 0 }}>
+                                <div style={{ fontWeight: 800, fontSize: '12px' }}>{hit.name}</div>
+                                {hit.address && <div className="type-caption" style={{ fontSize: '10.5px' }}>{hit.address}</div>}
+                              </div>
+                              <span style={{ fontFamily: 'monospace', fontSize: '10.5px', fontWeight: 700, color: '#0072de', whiteSpace: 'nowrap' }}>
+                                {hit.lat.toFixed(5)}, {hit.lon.toFixed(5)}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      {stopPinPickerMode === 'EDIT' && (
+                        <div
+                          id="shuttle-stop-edit-map-picker"
+                          style={{
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '6px',
+                            padding: '8px',
+                            borderRadius: '10px',
+                            border: '1.5px solid #0072de',
+                            background: 'var(--color-bg-surface)',
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                            <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#0072de' }}>
+                              {t('Drag or tap map to adjust exact point')} ({editStopForm.latitude}, {editStopForm.longitude})
+                            </span>
+                            {stopPinReverseInfo?.address && (
+                              <button
+                                type="button"
+                                className="gf-btn gf-btn-secondary gf-btn-sm pressable"
+                                onClick={() => setEditStopForm((p) => ({ ...p, road_name: stopPinReverseInfo.address || stopPinReverseInfo.name }))}
+                              >
+                                {t('Use Pinned Road Name')}
+                              </button>
+                            )}
+                          </div>
+                          <div style={{ height: '250px', borderRadius: '10px', overflow: 'hidden', border: '1px solid var(--color-border)', position: 'relative' }}>
+                            <MapView
+                              origin={editStopForm.name || s.name}
+                              destination=""
+                              originCoords={
+                                editStopForm.latitude && editStopForm.longitude && Number.isFinite(Number(editStopForm.latitude)) && Number.isFinite(Number(editStopForm.longitude))
+                                  ? { lat: Number(editStopForm.latitude), lon: Number(editStopForm.longitude) }
+                                  : { lat: -6.287549, lon: 107.1356063 }
+                              }
+                              showRoute={false}
+                              pinMode
+                              pinFocusTrigger={stopPinFocusTrigger}
+                              onPinMoveAddress={(place) => {
+                                setEditStopForm((p) => ({
+                                  ...p,
+                                  latitude: place.lat.toFixed(6),
+                                  longitude: place.lon.toFixed(6),
+                                }));
+                                setStopPinReverseInfo({
+                                  name: place.name,
+                                  address: place.address || place.name,
+                                  lat: place.lat,
+                                  lon: place.lon,
+                                });
+                              }}
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      <div
+                        style={{
+                          display: 'grid',
+                          gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))',
+                          gap: '6px',
+                        }}
+                      >
+                        <select
+                          className="gf-select"
+                          value={editStopForm.corridor_code}
+                          onChange={(e) => setEditStopForm((p) => ({ ...p, corridor_code: e.target.value }))}
+                        >
+                          {corridors
+                            .filter((c) => c.code !== 'HUB')
+                            .map((c) => (
+                              <option key={c.code} value={c.code}>
+                                {c.name}
+                              </option>
+                            ))}
+                        </select>
+                        <input
+                          type="text"
+                          className="gf-input"
+                          placeholder={t('Point Name')}
+                          value={editStopForm.name}
+                          onChange={(e) => setEditStopForm((p) => ({ ...p, name: e.target.value }))}
+                        />
+                        <input
+                          type="text"
+                          className="gf-input"
+                          placeholder={t('Road Name')}
+                          value={editStopForm.road_name}
+                          onChange={(e) => setEditStopForm((p) => ({ ...p, road_name: e.target.value }))}
+                        />
+                        <select
+                          className="gf-select"
+                          value={editStopForm.road_type}
+                          onChange={(e) =>
+                            setEditStopForm((p) => ({ ...p, road_type: e.target.value as 'TOLL_EXIT' | 'PRIMARY_ARTERIAL' }))
+                          }
+                        >
+                          <option value="TOLL_EXIT">TOLL_EXIT</option>
+                          <option value="PRIMARY_ARTERIAL">PRIMARY_ARTERIAL</option>
+                        </select>
+                        <input
+                          type="number"
+                          step="0.000001"
+                          className="gf-input"
+                          placeholder="Latitude"
+                          value={editStopForm.latitude}
+                          onChange={(e) => setEditStopForm((p) => ({ ...p, latitude: e.target.value }))}
+                        />
+                        <input
+                          type="number"
+                          step="0.000001"
+                          className="gf-input"
+                          placeholder="Longitude"
+                          value={editStopForm.longitude}
+                          onChange={(e) => setEditStopForm((p) => ({ ...p, longitude: e.target.value }))}
+                        />
+                        <button
+                          type="button"
+                          className="gf-btn gf-btn-primary gf-btn-sm pressable"
+                          disabled={busy || !editStopForm.name.trim()}
+                          onClick={async () => {
+                            setBusy(true);
+                            try {
+                              await apiRequest(`/api/shuttle/stops/${s.id}`, {
+                                method: 'PATCH',
+                                body: JSON.stringify({
+                                  corridor_code: editStopForm.corridor_code,
+                                  name: editStopForm.name.trim(),
+                                  road_name: editStopForm.road_name.trim(),
+                                  road_type: editStopForm.road_type,
+                                  latitude: Number(editStopForm.latitude),
+                                  longitude: Number(editStopForm.longitude),
+                                }),
+                              });
+                              setEditingStopId(null);
+                              if (stopPinPickerMode === 'EDIT') setStopPinPickerMode(null);
+                              notify('success', t('Individual pick-up/drop-off point updated.'));
+                              await loadAdminShuttleData(true);
+                            } catch (err: any) {
+                              notify('danger', t(err?.message || 'Failed to update stop point.'));
+                            } finally {
+                              setBusy(false);
+                            }
+                          }}
+                        >
+                          <Save size={13} /> {t('Save Point')}
+                        </button>
+                      </div>
                     </div>
                   )}
                 </div>

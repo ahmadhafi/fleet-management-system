@@ -73,10 +73,10 @@ export const DEFAULT_SHUTTLE_CORRIDORS: ShuttleCorridorDef[] = [
     superRegion: 'Bekasi Timur / Cikarang Pantura',
     anchorWaypoints: [
       SEIN_P_HUB_COORDS,
-      [-6.2862, 107.1476], // Jl. Jababeka Raya / Cikarang Baru main intersection
-      [-6.2654, 107.1432], // Jl. RE Martadinata / Pantura Cikarang
-      [-6.2602, 107.0992], // Jl. Teuku Umar (Pantura Cibitung)
-      [-6.2564, 107.0642], // Jl. Sultan Hasanudin (Pantura Tambun)
+      [-6.29912, 107.14988], // Living Plaza Jababeka (Jl. Niaga Raya)
+      [-6.25821, 107.14647], // Jl. RE Martadinata / SGC Cikarang
+      [-6.26944, 107.08612], // Jl. Teuku Umar (Pantura Cibitung)
+      [-6.26135, 107.05532], // Jl. Sultan Hasanudin (Pantura Tambun)
     ],
     sortOrder: 1,
   },
@@ -86,10 +86,10 @@ export const DEFAULT_SHUTTLE_CORRIDORS: ShuttleCorridorDef[] = [
     superRegion: 'Cikarang Timur & Karawang',
     anchorWaypoints: [
       SEIN_P_HUB_COORDS,
-      [-6.2825, 107.1525], // Jl. Raya Industri Pasir Gombong
-      [-6.2718, 107.1755], // Jl. Urip Sumoharjo / Pantura Lemah Abang
-      [-6.2625, 107.1592], // Jl. Gatot Subroto Pilar
-      [-6.2988, 107.2835], // Tol Karawang Barat / Pantura Karawang
+      [-6.2784, 107.1526], // Jl. Raya Industri Pasir Gombong
+      [-6.27068, 107.17963], // Jl. Urip Sumoharjo / Pantura Lemah Abang
+      [-6.25889, 107.15583], // Jl. Ki Hajar Dewantara / Pilar
+      [-6.34585, 107.2695], // Tol Karawang Barat / Pantura Karawang
     ],
     sortOrder: 2,
   },
@@ -99,9 +99,9 @@ export const DEFAULT_SHUTTLE_CORRIDORS: ShuttleCorridorDef[] = [
     superRegion: 'Cikarang Selatan & Cibarusah',
     anchorWaypoints: [
       SEIN_P_HUB_COORDS,
-      [-6.3085, 107.1362], // Jl. MH Thamrin Lippo Cikarang main avenue
-      [-6.3365, 107.1292], // Jl. Raya Cikarang - Cibarusah (EJIP/Kandang Roda)
-      [-6.3945, 107.0985], // Jl. Raya Cibarusah Pasar Cibarusah
+      [-6.32821, 107.12757], // Jl. MH Thamrin / Citywalk Lippo Cikarang
+      [-6.34667, 107.13333], // Jl. Raya Cikarang - Cibarusah (Kandang Roda)
+      [-6.4396, 107.0874], // Jl. Raya Cibarusah Pasar Cibarusah
     ],
     sortOrder: 3,
   },
@@ -112,9 +112,9 @@ export const DEFAULT_SHUTTLE_CORRIDORS: ShuttleCorridorDef[] = [
     anchorWaypoints: [
       SEIN_P_HUB_COORDS,
       [-6.3065, 107.1435], // Gerbang Tol Cikarang Barat (Cikampek Toll Entrance)
-      [-6.2614, 107.0185], // Gerbang Tol Bekasi Timur (Exit KM 16)
-      [-6.2568, 107.0195], // Jl. HM Joyomartono (Depsos / Bulak)
-      [-6.2512, 107.0145], // Jl. Cut Mutia / Jl. Siliwangi (Bulak Kapal - Goro)
+      [-6.26157, 107.01687], // Gerbang Tol Bekasi Timur (Exit KM 16)
+      [-6.2568, 107.0195], // Jl. HM Joyomartono (Depsos / BTC)
+      [-6.24941, 107.02439], // Simpang Bulak Kapal / Jl. Cut Mutia
     ],
     sortOrder: 4,
   },
@@ -125,10 +125,10 @@ export const DEFAULT_SHUTTLE_CORRIDORS: ShuttleCorridorDef[] = [
     anchorWaypoints: [
       SEIN_P_HUB_COORDS,
       [-6.3065, 107.1435], // Gerbang Tol Cikarang Barat
-      [-6.2514, 106.9896], // Gerbang Tol Bekasi Barat (Exit KM 12)
-      [-6.2556, 106.9562], // Gerbang Tol Jatibening (Exit KM 8)
-      [-6.2248, 106.9708], // Jl. Jend. Sudirman Kranji / Sultan Agung Alexindo
-      [-6.1912, 106.9518], // Jl. Raya Bekasi Cakung
+      [-6.24973, 106.99035], // Gerbang Tol Bekasi Barat (Exit KM 12)
+      [-6.25698, 106.92971], // Gerbang Tol Jatibening (Exit KM 8)
+      [-6.2245, 106.9798], // Jl. Jend. Sudirman Kranji / Sultan Agung Alexindo
+      [-6.18409, 106.94204], // Jl. Raya Bekasi Cakung
     ],
     sortOrder: 5,
   },
@@ -140,10 +140,10 @@ export const DEFAULT_SHUTTLE_CORRIDORS: ShuttleCorridorDef[] = [
       SEIN_P_HUB_COORDS,
       [-6.3065, 107.1435], // Gerbang Tol Cikarang Barat
       [-6.2512, 106.8732], // Tol Cikampek / Halim PK
-      [-6.2498, 106.8705], // Simpang Cawang UKI
-      [-6.3045, 106.8672], // Pasar Rebo (JORR TB Simatupang)
-      [-6.2156, 106.8701], // Jatinegara (Jl. Jatinegara Timur / By Pass)
-      [-6.2443, 106.7985], // Blok M Terminal / Jl. Sisingamangaraja
+      [-6.24938, 106.872], // Simpang Cawang UKI
+      [-6.30363, 106.86217], // Pasar Rebo (JORR TB Simatupang)
+      [-6.21486, 106.87018], // Jatinegara (Jl. Jatinegara Timur / By Pass)
+      [-6.24357, 106.8018], // Blok M Terminal / Jl. Sisingamangaraja
     ],
     sortOrder: 6,
   },
@@ -169,30 +169,16 @@ export const DEFAULT_SHUTTLE_STOPS: ShuttleStopDef[] = [
 
   // 1. CIKARANG_TAMBUN Corridor — Individual Approved Pick-Up / Drop-Off Points
   {
-    code: 'CIKARANG_BARU',
-    name: 'Bundaran Jababeka (Cikarang Baru)',
-    shortLabel: 'BUNDARAN JABABEKA',
-    corridorCode: 'CIKARANG_TAMBUN',
-    subRouteCode: 'CKR_BARU',
-    subRouteLabel: 'CIKARANG BARU',
-    roadName: 'Jl. Jababeka Raya (Bundaran Cikarang Baru)',
-    roadType: 'PRIMARY_ARTERIAL',
-    lat: -6.2896,
-    lon: 107.1528,
-    sequenceOrder: 10,
-    estMinutesFromHub: 8,
-  },
-  {
     code: 'PLAZA_JABABEKA',
-    name: 'Plaza Jababeka',
-    shortLabel: 'PLAZA JABABEKA',
+    name: 'Living Plaza Jababeka',
+    shortLabel: 'LIVING PLAZA JABABEKA',
     corridorCode: 'CIKARANG_TAMBUN',
     subRouteCode: 'CKR_BARU',
     subRouteLabel: 'CIKARANG BARU',
-    roadName: 'Jl. Niaga Raya (Depan Plaza Jababeka)',
+    roadName: 'Jl. Niaga Raya (Depan Living Plaza Jababeka)',
     roadType: 'PRIMARY_ARTERIAL',
-    lat: -6.2921,
-    lon: 107.1562,
+    lat: -6.29912,
+    lon: 107.14988,
     sequenceOrder: 14,
     estMinutesFromHub: 10,
   },
@@ -205,8 +191,8 @@ export const DEFAULT_SHUTTLE_STOPS: ShuttleStopDef[] = [
     subRouteLabel: 'TERMINAL CIKARANG - CIBITUNG',
     roadName: 'Jl. RE Martadinata (Pantura Cikarang)',
     roadType: 'PRIMARY_ARTERIAL',
-    lat: -6.2591,
-    lon: 107.1472,
+    lat: -6.25821,
+    lon: 107.14647,
     sequenceOrder: 20,
     estMinutesFromHub: 16,
   },
@@ -217,10 +203,10 @@ export const DEFAULT_SHUTTLE_STOPS: ShuttleStopDef[] = [
     corridorCode: 'CIKARANG_TAMBUN',
     subRouteCode: 'TERM_CKR_CBT',
     subRouteLabel: 'TERMINAL CIKARANG - CIBITUNG',
-    roadName: 'Jl. RE Martadinata (Halte Terminal Cikarang)',
+    roadName: 'Jl. Raya Fatahillah (Halte Terminal Cikarang)',
     roadType: 'PRIMARY_ARTERIAL',
-    lat: -6.2572,
-    lon: 107.1362,
+    lat: -6.26226,
+    lon: 107.13808,
     sequenceOrder: 30,
     estMinutesFromHub: 20,
   },
@@ -233,10 +219,10 @@ export const DEFAULT_SHUTTLE_STOPS: ShuttleStopDef[] = [
     subRouteLabel: 'TERMINAL CIKARANG - CIBITUNG',
     roadName: 'Gerbang Tol Cibitung (Jl. Teuku Umar)',
     roadType: 'TOLL_EXIT',
-    lat: -6.2625,
-    lon: 107.0942,
+    lat: -6.28599,
+    lon: 107.08541,
     sequenceOrder: 38,
-    estMinutesFromHub: 26,
+    estMinutesFromHub: 24,
   },
   {
     code: 'RAMAYANA_CIBITUNG',
@@ -247,8 +233,8 @@ export const DEFAULT_SHUTTLE_STOPS: ShuttleStopDef[] = [
     subRouteLabel: 'TERMINAL CIKARANG - CIBITUNG',
     roadName: 'Jl. Teuku Umar (Depan Ramayana Cibitung)',
     roadType: 'PRIMARY_ARTERIAL',
-    lat: -6.2602,
-    lon: 107.0992,
+    lat: -6.26944,
+    lon: 107.08612,
     sequenceOrder: 42,
     estMinutesFromHub: 28,
   },
@@ -261,8 +247,8 @@ export const DEFAULT_SHUTTLE_STOPS: ShuttleStopDef[] = [
     subRouteLabel: 'TAMBUN',
     roadName: 'Jl. Sultan Hasanudin (Pasar Tambun)',
     roadType: 'PRIMARY_ARTERIAL',
-    lat: -6.2564,
-    lon: 107.0642,
+    lat: -6.26135,
+    lon: 107.05532,
     sequenceOrder: 50,
     estMinutesFromHub: 35,
   },
@@ -275,8 +261,8 @@ export const DEFAULT_SHUTTLE_STOPS: ShuttleStopDef[] = [
     subRouteLabel: 'TAMBUN',
     roadName: 'Jl. Sultan Hasanudin (Depan Naga Tambun)',
     roadType: 'PRIMARY_ARTERIAL',
-    lat: -6.2558,
-    lon: 107.0588,
+    lat: -6.258,
+    lon: 107.0504,
     sequenceOrder: 54,
     estMinutesFromHub: 37,
   },
@@ -305,8 +291,8 @@ export const DEFAULT_SHUTTLE_STOPS: ShuttleStopDef[] = [
     subRouteLabel: 'SGC – PILAR - KARAWANG',
     roadName: 'Jl. Ki Hajar Dewantara – Pantura Pilar',
     roadType: 'PRIMARY_ARTERIAL',
-    lat: -6.2584,
-    lon: 107.1636,
+    lat: -6.25889,
+    lon: 107.15583,
     sequenceOrder: 20,
     estMinutesFromHub: 20,
   },
@@ -319,8 +305,8 @@ export const DEFAULT_SHUTTLE_STOPS: ShuttleStopDef[] = [
     subRouteLabel: 'P. GOMBONG – L. ABANG',
     roadName: 'Jl. Urip Sumoharjo (Pantura Lemah Abang)',
     roadType: 'PRIMARY_ARTERIAL',
-    lat: -6.2718,
-    lon: 107.1755,
+    lat: -6.27068,
+    lon: 107.17963,
     sequenceOrder: 30,
     estMinutesFromHub: 25,
   },
@@ -333,8 +319,8 @@ export const DEFAULT_SHUTTLE_STOPS: ShuttleStopDef[] = [
     subRouteLabel: 'SGC – PILAR - KARAWANG',
     roadName: 'Jl. Tarumanegara – Exit Tol Karawang Barat',
     roadType: 'TOLL_EXIT',
-    lat: -6.3025,
-    lon: 107.2835,
+    lat: -6.34585,
+    lon: 107.2695,
     sequenceOrder: 40,
     estMinutesFromHub: 45,
   },
@@ -349,8 +335,8 @@ export const DEFAULT_SHUTTLE_STOPS: ShuttleStopDef[] = [
     subRouteLabel: 'CIBARUSAH',
     roadName: 'Jl. M.H. Thamrin (Main Lippo Avenue)',
     roadType: 'PRIMARY_ARTERIAL',
-    lat: -6.3311,
-    lon: 107.1361,
+    lat: -6.32821,
+    lon: 107.12757,
     sequenceOrder: 10,
     estMinutesFromHub: 15,
   },
@@ -363,8 +349,8 @@ export const DEFAULT_SHUTTLE_STOPS: ShuttleStopDef[] = [
     subRouteLabel: 'CIBARUSAH',
     roadName: 'Jl. Raya Cikarang – Cibarusah',
     roadType: 'PRIMARY_ARTERIAL',
-    lat: -6.3578,
-    lon: 107.1145,
+    lat: -6.34667,
+    lon: 107.13333,
     sequenceOrder: 20,
     estMinutesFromHub: 24,
   },
@@ -377,10 +363,10 @@ export const DEFAULT_SHUTTLE_STOPS: ShuttleStopDef[] = [
     subRouteLabel: 'CIBARUSAH',
     roadName: 'Jl. Raya Cibarusah (Primary Arterial)',
     roadType: 'PRIMARY_ARTERIAL',
-    lat: -6.3958,
-    lon: 107.0942,
+    lat: -6.4396,
+    lon: 107.0874,
     sequenceOrder: 30,
-    estMinutesFromHub: 35,
+    estMinutesFromHub: 38,
   },
 
   // 4. BEKASI_TIMUR Corridor — Individual Approved Pick-Up / Drop-Off Points
@@ -393,8 +379,8 @@ export const DEFAULT_SHUTTLE_STOPS: ShuttleStopDef[] = [
     subRouteLabel: 'TIMUR – BULAK',
     roadName: 'Jl. HM Joyomartono (Exit Tol Bekasi Timur KM 16)',
     roadType: 'TOLL_EXIT',
-    lat: -6.2614,
-    lon: 107.0185,
+    lat: -6.26157,
+    lon: 107.01687,
     sequenceOrder: 10,
     estMinutesFromHub: 24,
   },
@@ -407,8 +393,8 @@ export const DEFAULT_SHUTTLE_STOPS: ShuttleStopDef[] = [
     subRouteLabel: 'TIMUR – BULAK',
     roadName: 'Jl. HM Joyomartono (Depan BTC Mall)',
     roadType: 'PRIMARY_ARTERIAL',
-    lat: -6.2598,
-    lon: 107.0189,
+    lat: -6.25818,
+    lon: 107.02086,
     sequenceOrder: 15,
     estMinutesFromHub: 26,
   },
@@ -435,8 +421,8 @@ export const DEFAULT_SHUTTLE_STOPS: ShuttleStopDef[] = [
     subRouteLabel: 'TIMUR – BULAK',
     roadName: 'Jl. Ir. H. Juanda (Depan Transmart)',
     roadType: 'PRIMARY_ARTERIAL',
-    lat: -6.2546,
-    lon: 107.0178,
+    lat: -6.2492,
+    lon: 107.01693,
     sequenceOrder: 25,
     estMinutesFromHub: 30,
   },
@@ -449,8 +435,8 @@ export const DEFAULT_SHUTTLE_STOPS: ShuttleStopDef[] = [
     subRouteLabel: 'TIMUR – BULAK',
     roadName: 'Jl. Ir. H. Juanda – Jl. Cut Mutia',
     roadType: 'PRIMARY_ARTERIAL',
-    lat: -6.2528,
-    lon: 107.0155,
+    lat: -6.24941,
+    lon: 107.02439,
     sequenceOrder: 30,
     estMinutesFromHub: 32,
   },
@@ -479,8 +465,8 @@ export const DEFAULT_SHUTTLE_STOPS: ShuttleStopDef[] = [
     subRouteLabel: 'JATI BENING – JATI WARINGIN',
     roadName: 'Jl. Kapin (Gerbang Tol Jatibening KM 8)',
     roadType: 'TOLL_EXIT',
-    lat: -6.2556,
-    lon: 106.9562,
+    lat: -6.25698,
+    lon: 106.92971,
     sequenceOrder: 10,
     estMinutesFromHub: 26,
   },
@@ -493,8 +479,8 @@ export const DEFAULT_SHUTTLE_STOPS: ShuttleStopDef[] = [
     subRouteLabel: 'JATI BENING – JATI WARINGIN',
     roadName: 'Jl. Raya Jatiwaringin – Kalimalang',
     roadType: 'PRIMARY_ARTERIAL',
-    lat: -6.2535,
-    lon: 106.9125,
+    lat: -6.2505,
+    lon: 106.91665,
     sequenceOrder: 20,
     estMinutesFromHub: 34,
   },
@@ -507,8 +493,8 @@ export const DEFAULT_SHUTTLE_STOPS: ShuttleStopDef[] = [
     subRouteLabel: 'BARAT - ALEXINDO',
     roadName: 'Jl. Jend. Ahmad Yani (Exit Tol Bekasi Barat)',
     roadType: 'TOLL_EXIT',
-    lat: -6.2514,
-    lon: 106.9896,
+    lat: -6.24973,
+    lon: 106.99035,
     sequenceOrder: 30,
     estMinutesFromHub: 30,
   },
@@ -521,8 +507,8 @@ export const DEFAULT_SHUTTLE_STOPS: ShuttleStopDef[] = [
     subRouteLabel: 'BARAT - ALEXINDO',
     roadName: 'Jl. Jend. Ahmad Yani (Depan Mega Bekasi)',
     roadType: 'PRIMARY_ARTERIAL',
-    lat: -6.2484,
-    lon: 106.9922,
+    lat: -6.24949,
+    lon: 106.99309,
     sequenceOrder: 33,
     estMinutesFromHub: 32,
   },
@@ -549,8 +535,8 @@ export const DEFAULT_SHUTTLE_STOPS: ShuttleStopDef[] = [
     subRouteLabel: 'BARAT - ALEXINDO',
     roadName: 'Jl. Jend. Sudirman (Stasiun Kranji)',
     roadType: 'PRIMARY_ARTERIAL',
-    lat: -6.2248,
-    lon: 106.9708,
+    lat: -6.2245,
+    lon: 106.9798,
     sequenceOrder: 40,
     estMinutesFromHub: 38,
   },
@@ -563,8 +549,8 @@ export const DEFAULT_SHUTTLE_STOPS: ShuttleStopDef[] = [
     subRouteLabel: 'BARAT - ALEXINDO',
     roadName: 'Jl. Raya Sultan Agung KM 28',
     roadType: 'PRIMARY_ARTERIAL',
-    lat: -6.2125,
-    lon: 106.9682,
+    lat: -6.21075,
+    lon: 106.9793,
     sequenceOrder: 50,
     estMinutesFromHub: 43,
   },
@@ -577,8 +563,8 @@ export const DEFAULT_SHUTTLE_STOPS: ShuttleStopDef[] = [
     subRouteLabel: 'CAKUNG',
     roadName: 'Jl. Raya Bekasi KM 25 (Tip Top Cakung)',
     roadType: 'PRIMARY_ARTERIAL',
-    lat: -6.1856,
-    lon: 106.9425,
+    lat: -6.18409,
+    lon: 106.94204,
     sequenceOrder: 60,
     estMinutesFromHub: 48,
   },
@@ -591,8 +577,8 @@ export const DEFAULT_SHUTTLE_STOPS: ShuttleStopDef[] = [
     subRouteLabel: 'CAKUNG',
     roadName: 'Gerbang Tol Cakung Barat (JORR)',
     roadType: 'TOLL_EXIT',
-    lat: -6.1832,
-    lon: 106.9354,
+    lat: -6.1819,
+    lon: 106.9391,
     sequenceOrder: 65,
     estMinutesFromHub: 50,
   },
@@ -607,8 +593,8 @@ export const DEFAULT_SHUTTLE_STOPS: ShuttleStopDef[] = [
     subRouteLabel: 'UKI – PASAR REBO',
     roadName: 'Jl. Mayjen Sutoyo – Simpang Cawang UKI',
     roadType: 'PRIMARY_ARTERIAL',
-    lat: -6.2498,
-    lon: 106.8705,
+    lat: -6.24938,
+    lon: 106.872,
     sequenceOrder: 10,
     estMinutesFromHub: 42,
   },
@@ -621,8 +607,8 @@ export const DEFAULT_SHUTTLE_STOPS: ShuttleStopDef[] = [
     subRouteLabel: 'UKI – PASAR REBO',
     roadName: 'Jl. TB Simatupang – Simpang Pasar Rebo',
     roadType: 'TOLL_EXIT',
-    lat: -6.3045,
-    lon: 106.8672,
+    lat: -6.30363,
+    lon: 106.86217,
     sequenceOrder: 20,
     estMinutesFromHub: 52,
   },
@@ -635,8 +621,8 @@ export const DEFAULT_SHUTTLE_STOPS: ShuttleStopDef[] = [
     subRouteLabel: 'JATINEGARA',
     roadName: 'Jl. Matraman Raya – Jl. Jatinegara Timur',
     roadType: 'PRIMARY_ARTERIAL',
-    lat: -6.2156,
-    lon: 106.8701,
+    lat: -6.21486,
+    lon: 106.87018,
     sequenceOrder: 30,
     estMinutesFromHub: 55,
   },
@@ -649,8 +635,8 @@ export const DEFAULT_SHUTTLE_STOPS: ShuttleStopDef[] = [
     subRouteLabel: 'BLOK M',
     roadName: 'Jl. Panglima Polim – Terminal Bus Blok M',
     roadType: 'PRIMARY_ARTERIAL',
-    lat: -6.24432,
-    lon: 106.79845,
+    lat: -6.24357,
+    lon: 106.8018,
     sequenceOrder: 40,
     estMinutesFromHub: 65,
   },

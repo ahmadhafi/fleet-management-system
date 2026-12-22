@@ -786,7 +786,7 @@ export function registerShuttleRoutes(app: Express): void {
       return;
     }
 
-    const { name, short_label, road_name, road_type, latitude, longitude, sequence_order, est_minutes_from_hub, is_active } = req.body ?? {};
+    const { corridor_id, corridor_code, name, short_label, road_name, road_type, latitude, longitude, sequence_order, est_minutes_from_hub, is_active } = req.body ?? {};
     const nextRoadType = road_type ? String(road_type).trim().toUpperCase() : existing.road_type;
     if (!['TOLL_EXIT', 'PRIMARY_ARTERIAL', 'FACTORY_HUB'].includes(nextRoadType)) {
       res.status(400).json({ error: 'Shuttle stops must be on TOLL_EXIT or PRIMARY_ARTERIAL roads' });
@@ -794,19 +794,37 @@ export function registerShuttleRoutes(app: Express): void {
     }
     const nextLat = latitude !== undefined ? Number(latitude) : existing.latitude;
     const nextLon = longitude !== undefined ? Number(longitude) : existing.longitude;
-    if (!Number.isFinite(nextLat) || !Number.isFinite(nextLon)) {
-      res.status(400).json({ error: 'Invalid stop coordinates' });
+    if (!Number.isFinite(nextLat) || !Number.isFinite(nextLon) || nextLat < -11 || nextLat > 6 || nextLon < 95 || nextLon > 141) {
+      res.status(400).json({ error: 'Valid Indonesian coordinates are required for approved shuttle stop' });
       return;
     }
 
+    let nextCorridorId = existing.corridor_id;
+    if (corridor_id !== undefined) {
+      const cRow = db.prepare('SELECT id FROM shuttle_corridors WHERE id = ?').get(Number(corridor_id)) as { id: number } | undefined;
+      if (cRow) nextCorridorId = cRow.id;
+    } else if (corridor_code !== undefined && String(corridor_code).trim()) {
+      const cRow = db.prepare('SELECT id FROM shuttle_corridors WHERE code = ?').get(String(corridor_code).trim()) as { id: number } | undefined;
+      if (cRow) nextCorridorId = cRow.id;
+    }
+
+    const nextName = name !== undefined ? String(name).trim() : existing.name;
+    const nextShort =
+      short_label !== undefined
+        ? String(short_label).trim().toUpperCase().slice(0, 24)
+        : name !== undefined && nextName !== existing.name
+        ? nextName.toUpperCase().slice(0, 24)
+        : existing.short_label;
+
     db.prepare(
       `UPDATE shuttle_stops
-       SET name = ?, short_label = ?, road_name = ?, road_type = ?,
+       SET corridor_id = ?, name = ?, short_label = ?, road_name = ?, road_type = ?,
            latitude = ?, longitude = ?, sequence_order = ?, est_minutes_from_hub = ?, is_active = ?
        WHERE id = ?`
     ).run(
-      name !== undefined ? String(name).trim() : existing.name,
-      short_label !== undefined ? String(short_label).trim().toUpperCase() : existing.short_label,
+      nextCorridorId,
+      nextName,
+      nextShort,
       road_name !== undefined ? String(road_name).trim() : existing.road_name,
       nextRoadType,
       nextLat,
@@ -824,7 +842,37 @@ export function registerShuttleRoutes(app: Express): void {
          WHERE st.id = ?`
       )
       .get(stopId);
+    recordAudit(db, req.user, 'SHUTTLE_STOP_UPDATED', 'SHUTTLE_STOP', stopId, existing, updated);
     res.json({ stop: updated });
+  });
+
+  app.delete('/api/shuttle/stops/:id', requireAuth, requireRoles(['ADM', 'FM', 'HWS']), (req: Request, res: Response) => {
+    const db = getDb();
+    const stopId = Number(req.params.id);
+    const existing = db.prepare('SELECT * FROM shuttle_stops WHERE id = ?').get(stopId) as ShuttleStopRecord | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Shuttle stop not found' });
+      return;
+    }
+    if (Number(existing.is_hub) === 1) {
+      res.status(400).json({ error: 'Cannot delete the primary SEIN-P factory hub stop' });
+      return;
+    }
+    const orderRef = db
+      .prepare('SELECT COUNT(*) as c FROM shuttle_orders WHERE pickup_stop_id = ? OR dropoff_stop_id = ?')
+      .get(stopId, stopId) as { c: number };
+    const lateRef = db
+      .prepare('SELECT COUNT(*) as c FROM shuttle_late_booking_requests WHERE pickup_stop_id = ? OR dropoff_stop_id = ?')
+      .get(stopId, stopId) as { c: number };
+    if ((orderRef?.c || 0) > 0 || (lateRef?.c || 0) > 0) {
+      db.prepare('UPDATE shuttle_stops SET is_active = 0 WHERE id = ?').run(stopId);
+      recordAudit(db, req.user, 'SHUTTLE_STOP_ARCHIVED', 'SHUTTLE_STOP', stopId, existing, { is_active: 0 });
+      res.json({ deleted: false, archived: true, message: 'Stop has historical bookings and was disabled instead of permanently deleted.' });
+      return;
+    }
+    db.prepare('DELETE FROM shuttle_stops WHERE id = ?').run(stopId);
+    recordAudit(db, req.user, 'SHUTTLE_STOP_DELETED', 'SHUTTLE_STOP', stopId, existing, null);
+    res.json({ deleted: true, archived: false });
   });
 
   // 3. Charter / Vendor Bus Registry Management

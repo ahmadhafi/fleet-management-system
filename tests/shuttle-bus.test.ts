@@ -2415,5 +2415,100 @@ describe('Shuttle Bus Hardening (Paket A/B), Fleet Manager Batch Approval, PO, B
     expect(mapSrc).not.toContain('map.setView(effOrigin, 15, { animate: false })');
     expect(mapSrc).not.toContain('const targetZoom = curZoom >= 15 ? 14 : curZoom');
   });
+
+  it('replaces Plaza Jababeka with Living Plaza Jababeka (-6.29912, 107.14988), removes Bundaran Jababeka, validates all stop coords, and supports FM/Admin exact-point CRUD + map picker', async () => {
+    const fs = await import('fs');
+    const path = await import('path');
+    const { seedShuttleCatalog } = await import('../src/server/db.ts');
+    const { DEFAULT_SHUTTLE_STOPS } = await import('../src/utils/shuttleCatalog.ts');
+
+    resetDbForTesting(':memory:');
+    const app = createApp();
+    const db = getDb();
+
+    // 1. Default catalog has Living Plaza Jababeka with exact coordinates & NO Bundaran Jababeka
+    const livingStop = db.prepare("SELECT * FROM shuttle_stops WHERE code = 'PLAZA_JABABEKA'").get() as any;
+    expect(livingStop).toBeTruthy();
+    expect(livingStop.name).toBe('Living Plaza Jababeka');
+    expect(Number(livingStop.latitude)).toBeCloseTo(-6.29912, 4);
+    expect(Number(livingStop.longitude)).toBeCloseTo(107.14988, 4);
+
+    const bundaran = db.prepare("SELECT * FROM shuttle_stops WHERE code = 'CIKARANG_BARU' OR LOWER(name) LIKE '%bundaran jababeka%'").get();
+    expect(bundaran).toBeUndefined();
+
+    // Every approved stop in catalog must lie within verified Jabodetabek/Karawang bounds
+    for (const s of DEFAULT_SHUTTLE_STOPS) {
+      expect(s.lat).toBeGreaterThan(-6.6);
+      expect(s.lat).toBeLessThan(-6.0);
+      expect(s.lon).toBeGreaterThan(106.6);
+      expect(s.lon).toBeLessThan(107.5);
+    }
+
+    // 2. Legacy DB migration cleans up old CIKARANG_BARU + renames old Plaza Jababeka on upgrade
+    const ckrCorr = db.prepare("SELECT id FROM shuttle_corridors WHERE code = 'CIKARANG_TAMBUN'").get() as { id: number };
+    db.prepare("DELETE FROM system_settings WHERE key = 'shuttle_stops_geo_v2_synced'").run();
+    db.prepare(
+      `INSERT INTO shuttle_stops (code, corridor_id, name, short_label, sub_route_code, sub_route_label, road_name, road_type, latitude, longitude, sequence_order, est_minutes_from_hub, is_hub, is_active)
+       VALUES ('CIKARANG_BARU', ?, 'Bundaran Jababeka (Cikarang Baru)', 'BUNDARAN JABABEKA', 'CKR_BARU', 'CIKARANG BARU', 'Jl. Jababeka Raya', 'PRIMARY_ARTERIAL', -6.2896, 107.1528, 10, 8, 0, 1)`
+    ).run(ckrCorr.id);
+    db.prepare("UPDATE shuttle_stops SET name = 'Plaza Jababeka', latitude = -6.2921, longitude = 107.1562 WHERE code = 'PLAZA_JABABEKA'").run();
+    seedShuttleCatalog(db);
+
+    expect(db.prepare("SELECT * FROM shuttle_stops WHERE code = 'CIKARANG_BARU'").get()).toBeUndefined();
+    const migratedLiving = db.prepare("SELECT * FROM shuttle_stops WHERE code = 'PLAZA_JABABEKA'").get() as any;
+    expect(migratedLiving.name).toBe('Living Plaza Jababeka');
+    expect(Number(migratedLiving.latitude)).toBeCloseTo(-6.29912, 4);
+    expect(Number(migratedLiving.longitude)).toBeCloseTo(107.14988, 4);
+
+    // 3. FM can create, repin/update with bounds validation, and delete a custom exact-coordinate stop
+    const fmRes = await request(app).post('/api/auth/login').send({ group_username: 'fleetmgr', password: 'Fleet@123' });
+    const fmToken = fmRes.body.token;
+    const createRes = await request(app)
+      .post('/api/shuttle/stops')
+      .set('Authorization', `Bearer ${fmToken}`)
+      .send({
+        corridor_code: 'CIKARANG_TAMBUN',
+        name: 'Halte Jababeka Movieland',
+        road_name: 'Jl. Ki Hajar Dewantara Jababeka',
+        road_type: 'PRIMARY_ARTERIAL',
+        latitude: -6.293456,
+        longitude: 107.154321,
+      });
+    expect(createRes.status).toBe(201);
+    const createdId = Number(createRes.body.stop.id);
+
+    const badPatch = await request(app)
+      .patch(`/api/shuttle/stops/${createdId}`)
+      .set('Authorization', `Bearer ${fmToken}`)
+      .send({ latitude: 45.123, longitude: 107.15 });
+    expect(badPatch.status).toBe(400);
+
+    const goodPatch = await request(app)
+      .patch(`/api/shuttle/stops/${createdId}`)
+      .set('Authorization', `Bearer ${fmToken}`)
+      .send({
+        corridor_code: 'BEKASI_TIMUR',
+        name: 'Halte Jababeka Movieland Gate',
+        latitude: -6.293888,
+        longitude: 107.154999,
+      });
+    expect(goodPatch.status).toBe(200);
+    expect(goodPatch.body.stop.corridor_code).toBe('BEKASI_TIMUR');
+    expect(Number(goodPatch.body.stop.latitude)).toBeCloseTo(-6.293888, 6);
+
+    const delRes = await request(app)
+      .delete(`/api/shuttle/stops/${createdId}`)
+      .set('Authorization', `Bearer ${fmToken}`);
+    expect(delRes.status).toBe(200);
+    expect(delRes.body.deleted).toBe(true);
+
+    // 4. Verify ShuttleAdminPanel wires location search, coordinate/URL parser, and interactive Pin-on-Map picker
+    const adminPanelSrc = fs.readFileSync(path.resolve('src/components/ShuttleAdminPanel.tsx'), 'utf8');
+    expect(adminPanelSrc).toContain('runStopLocationLookup');
+    expect(adminPanelSrc).toContain('parseCoordsFromText');
+    expect(adminPanelSrc).toContain('id="shuttle-stop-create-map-picker"');
+    expect(adminPanelSrc).toContain('id="shuttle-stop-edit-map-picker"');
+  });
 });
+
 

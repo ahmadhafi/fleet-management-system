@@ -304,6 +304,7 @@ interface MapViewProps {
   showExpandPill?: boolean;
   focusTrigger?: number;
   locateTrigger?: number;
+  pinFocusTrigger?: number;
   shuttleOverlay?: ShuttleMapOverlay | null;
 }
 
@@ -351,6 +352,7 @@ export const MapView: React.FC<MapViewProps> = ({
   showExpandPill = false,
   focusTrigger = 0,
   locateTrigger = 0,
+  pinFocusTrigger = 0,
   shuttleOverlay = null,
 }) => {
   const { t } = useAppLanguage();
@@ -878,11 +880,13 @@ export const MapView: React.FC<MapViewProps> = ({
     const handleMoveEnd = () => {
       if (!pinMode) return;
       setIsDraggingMap(false);
+      if (Date.now() <= programmaticCooldownUntilRef.current) return;
       resolveCenterAddress();
     };
 
     const handleMapClick = (e: L.LeafletMouseEvent) => {
       if (!pinMode) return;
+      markManualCameraInteraction();
       map.panTo(e.latlng, { animate: true, duration: 0.35 });
     };
 
@@ -895,7 +899,9 @@ export const MapView: React.FC<MapViewProps> = ({
       }, 150);
       t2 = window.setTimeout(() => {
         map.invalidateSize({ pan: false });
-        resolveCenterAddress();
+        if (Date.now() > programmaticCooldownUntilRef.current) {
+          resolveCenterAddress();
+        }
       }, 340);
     }
 
@@ -911,6 +917,17 @@ export const MapView: React.FC<MapViewProps> = ({
       map.off('click', handleMapClick);
     };
   }, [pinMode]);
+
+  // Explicitly jump pin-picker map when FM/Admin selects a search result or opens an existing stop to fine-tune
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    if (!map || !pinMode || !pinFocusTrigger || originLat === null || originLon === null) return;
+    runProgrammaticCamera(() => {
+      map.invalidateSize({ pan: false });
+      map.setView([originLat, originLon], Math.max(map.getZoom(), 17), { animate: true, duration: 0.45 });
+    }, 750);
+    setPinnedLabel(`${originLat.toFixed(6)}, ${originLon.toFixed(6)}`);
+  }, [pinMode, pinFocusTrigger, originLat, originLon]);
 
   // Render All Users' Pinpoint Dots on the Map
   useEffect(() => {
