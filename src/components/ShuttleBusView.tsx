@@ -760,7 +760,7 @@ export const ShuttleBusView: React.FC<ShuttleBusViewProps> = ({
       stops: stopPins,
       buses: busPins,
       routeGeometry: previewGeometry,
-      fitKey: `order-${orderDirection}-${targetStop?.id || 0}-${previewGeometry?.length || 0}`,
+      fitKey: `order-${orderDirection}-${targetStop?.id || 0}|g:${previewGeometry && previewGeometry.length >= 2 ? 1 : 0}`,
     };
   }, [
     activeTab,

@@ -360,13 +360,35 @@ export const MapView: React.FC<MapViewProps> = ({
   const routeLayerRef = useRef<L.LayerGroup | null>(null);
   const shuttleLayerRef = useRef<L.LayerGroup | null>(null);
   const lastShuttleFitKeyRef = useRef<string>('');
+  const lastShuttleBaseKeyRef = useRef<string>('');
   const pinsLayerRef = useRef<L.LayerGroup | null>(null);
   const fleetLayerRef = useRef<L.LayerGroup | null>(null);
   const markerMapRef = useRef<Map<number, L.Marker>>(new Map());
   const prevVehicleCoordsRef = useRef<Map<string, [number, number]>>(new Map());
   const vehicleHeadingRef = useRef<Map<string, number>>(new Map());
   const lastFittedRouteKeyRef = useRef<string>('');
+  const lastRouteIdentityKeyRef = useRef<string>('');
+  const lastCenteredOriginKeyRef = useRef<string>('');
   const lastFollowedCoordsRef = useRef<{ lat: number; lon: number } | null>(null);
+  const programmaticMoveDepthRef = useRef<number>(0);
+  const programmaticCooldownUntilRef = useRef<number>(0);
+  const hasUserManipulatedCameraRef = useRef<boolean>(false);
+  const userInteractedOnRouteRef = useRef<boolean>(false);
+  const userInteractedOnShuttleRef = useRef<boolean>(false);
+  const onToggleExpandRef = useRef(onToggleExpand);
+  onToggleExpandRef.current = onToggleExpand;
+  const shuttleOverlayRef = useRef(shuttleOverlay);
+  shuttleOverlayRef.current = shuttleOverlay;
+  const prevIsExpandedRef = useRef<boolean>(isExpanded);
+  const runProgrammaticCamera = (fn: () => void, cooldownMs = 850) => {
+    programmaticMoveDepthRef.current += 1;
+    programmaticCooldownUntilRef.current = Math.max(programmaticCooldownUntilRef.current, Date.now() + cooldownMs);
+    try {
+      fn();
+    } finally {
+      programmaticMoveDepthRef.current = Math.max(0, programmaticMoveDepthRef.current - 1);
+    }
+  };
   const computeLiveHeading = (
     key: string,
     lat: number,
@@ -427,19 +449,26 @@ export const MapView: React.FC<MapViewProps> = ({
   const reverseTimerRef = useRef<number | null>(null);
   const tileLoadSafetyTimerRef = useRef<number | null>(null);
 
+  const originLat = originCoords && Number.isFinite(originCoords.lat) ? originCoords.lat : null;
+  const originLon = originCoords && Number.isFinite(originCoords.lon) ? originCoords.lon : null;
+  const myLat = myCoords && Number.isFinite(myCoords.lat) ? myCoords.lat : null;
+  const myLon = myCoords && Number.isFinite(myCoords.lon) ? myCoords.lon : null;
+  const destLat = destCoords && Number.isFinite(destCoords.lat) ? destCoords.lat : null;
+  const destLon = destCoords && Number.isFinite(destCoords.lon) ? destCoords.lon : null;
+
   const effOrigin = useMemo<[number, number]>(() => {
-    if (originCoords && Number.isFinite(originCoords.lat) && Number.isFinite(originCoords.lon)) {
-      return [originCoords.lat, originCoords.lon];
+    if (originLat !== null && originLon !== null) {
+      return [originLat, originLon];
     }
-    if (myCoords && Number.isFinite(myCoords.lat) && Number.isFinite(myCoords.lon)) {
-      return [myCoords.lat, myCoords.lon];
+    if (myLat !== null && myLon !== null) {
+      return [myLat, myLon];
     }
     return DEFAULT_CENTER;
-  }, [originCoords, myCoords]);
+  }, [originLat, originLon, myLat, myLon]);
 
   const effDest = useMemo<[number, number] | null>(() => {
-    if (destCoords && Number.isFinite(destCoords.lat) && Number.isFinite(destCoords.lon)) {
-      return [destCoords.lat, destCoords.lon];
+    if (destLat !== null && destLon !== null) {
+      return [destLat, destLon];
     }
     if (Array.isArray(routeGeometry) && routeGeometry.length >= 2) {
       const lastPt = routeGeometry[routeGeometry.length - 1];
@@ -448,7 +477,7 @@ export const MapView: React.FC<MapViewProps> = ({
       }
     }
     return null;
-  }, [destCoords, routeGeometry]);
+  }, [destLat, destLon, routeGeometry]);
 
   const metrics = useMemo(() => {
     if (routeMetrics && routeMetrics.distanceKm > 0 && routeMetrics.durationMin > 0) {
@@ -632,16 +661,53 @@ export const MapView: React.FC<MapViewProps> = ({
 
   const lastManualDragMsRef = useRef<number>(0);
 
-  // Track manual map drags so auto-follow respects the user temporarily inspecting another area
+  const markManualCameraInteraction = () => {
+    programmaticCooldownUntilRef.current = 0;
+    lastManualDragMsRef.current = Date.now();
+    hasUserManipulatedCameraRef.current = true;
+    userInteractedOnRouteRef.current = true;
+    userInteractedOnShuttleRef.current = true;
+  };
+
+  // Track manual map drags AND zooms (pinch, wheel, double-click, zoom buttons) so background updates NEVER reset zoom
   useEffect(() => {
     const map = mapInstanceRef.current;
+    const container = mapContainerRef.current;
     if (!map) return;
     const onDragStart = () => {
-      lastManualDragMsRef.current = Date.now();
+      markManualCameraInteraction();
+    };
+    const onZoomStart = () => {
+      if (programmaticMoveDepthRef.current === 0 && Date.now() > programmaticCooldownUntilRef.current) {
+        markManualCameraInteraction();
+      }
+    };
+    const onWheel = () => {
+      markManualCameraInteraction();
+    };
+    const onDblClick = () => {
+      markManualCameraInteraction();
+    };
+    const onTouchStart = (ev: TouchEvent) => {
+      if (ev.touches && ev.touches.length >= 2) {
+        markManualCameraInteraction();
+      }
     };
     map.on('dragstart', onDragStart);
+    map.on('zoomstart', onZoomStart);
+    if (container) {
+      container.addEventListener('wheel', onWheel, { passive: true });
+      container.addEventListener('dblclick', onDblClick, { passive: true });
+      container.addEventListener('touchstart', onTouchStart, { passive: true });
+    }
     return () => {
       map.off('dragstart', onDragStart);
+      map.off('zoomstart', onZoomStart);
+      if (container) {
+        container.removeEventListener('wheel', onWheel);
+        container.removeEventListener('dblclick', onDblClick);
+        container.removeEventListener('touchstart', onTouchStart);
+      }
     };
   }, []);
 
@@ -649,9 +715,9 @@ export const MapView: React.FC<MapViewProps> = ({
   const pendingLocateMeRef = useRef<boolean>(false);
   const lastLocateTriggerRef = useRef<number>(locateTrigger);
 
-  // Automatically center on first GPS fix (except Fleet Live Map which shows all cars first),
+  // Automatically center on first GPS fix (except Fleet Live Map / Shuttle Bus / user-zoomed views),
   // ALWAYS fly when user taps Locate Me (pendingLocateMeRef or locateTrigger),
-  // and in Driver mode automatically follow & slightly zoom out near viewport edges
+  // and in Driver mode pan smoothly near viewport edges while preserving user's chosen zoom level
   useEffect(() => {
     const map = mapInstanceRef.current;
     if (!map) return;
@@ -673,17 +739,38 @@ export const MapView: React.FC<MapViewProps> = ({
       }
       hasCenteredOnMyCoordsRef.current = true;
       lastManualDragMsRef.current = 0;
+      hasUserManipulatedCameraRef.current = false;
       map.closePopup();
-      map.flyTo([targetLat, targetLon], Math.max(map.getZoom(), 16), { animate: true, duration: 0.65 });
+      runProgrammaticCamera(() => {
+        map.flyTo([targetLat, targetLon], Math.max(map.getZoom(), 16), { animate: true, duration: 0.65 });
+      }, 900);
       return;
     }
 
     if (!myCoords || !Number.isFinite(myCoords.lat) || !Number.isFinite(myCoords.lon)) return;
     const isFleetOverview = Boolean(fleetPositions && fleetPositions.length > 0 && !driverMapMode && !showRoute);
-    if (!hasCenteredOnMyCoordsRef.current && !isFleetOverview && !(driverMapMode && showRoute)) {
+    const activeShuttle = shuttleOverlayRef.current;
+    const hasShuttleView = Boolean(
+      activeShuttle &&
+        ((activeShuttle.stops && activeShuttle.stops.length > 0) ||
+          (activeShuttle.buses && activeShuttle.buses.length > 0) ||
+          activeShuttle.targetPin)
+    );
+    if (
+      !hasCenteredOnMyCoordsRef.current &&
+      !isFleetOverview &&
+      !hasShuttleView &&
+      !(driverMapMode && showRoute) &&
+      !hasUserManipulatedCameraRef.current
+    ) {
       hasCenteredOnMyCoordsRef.current = true;
-      map.setView([myCoords.lat, myCoords.lon], driverMapMode ? 15 : 15, { animate: true });
+      runProgrammaticCamera(() => {
+        map.setView([myCoords.lat, myCoords.lon], 15, { animate: true });
+      }, 650);
       return;
+    }
+    if (hasUserManipulatedCameraRef.current || hasShuttleView) {
+      hasCenteredOnMyCoordsRef.current = true;
     }
 
     const shouldFollow = driverMapMode || followDriver || driverTripInProgress;
@@ -692,8 +779,8 @@ export const MapView: React.FC<MapViewProps> = ({
     // When driver is inspecting an assigned route before starting the trip, keep the fitted route steady instead of pulling back to myCoords
     if (driverMapMode && showRoute && !driverTripInProgress) return;
 
-    // Pause auto-follow briefly if driver manually dragged the map to inspect another area
-    if (Date.now() - lastManualDragMsRef.current < 10_000) return;
+    // Pause auto-follow briefly if user manually dragged or zoomed the map to inspect an area
+    if (Date.now() - lastManualDragMsRef.current < 15_000) return;
 
     // Ignore GPS drift (< 45m) so a parked or slow car NEVER shakes the map camera
     if (lastFollowedCoordsRef.current) {
@@ -716,20 +803,20 @@ export const MapView: React.FC<MapViewProps> = ({
       size.y > 0 &&
       (pt.x < marginX || pt.x > size.x - marginX || pt.y < marginTop || pt.y > size.y - marginBottom);
 
-    // Only re-center when the car actually approaches the edge of the screen (keeps map rock-steady while parked/driving inside view)
+    // Only re-center when the car actually approaches the edge of the screen, preserving user's zoom level
     if (nearOrPastEdge) {
       lastFollowedCoordsRef.current = { lat: myCoords.lat, lon: myCoords.lon };
-      const curZoom = map.getZoom();
-      const targetZoom = curZoom >= 15 ? 14 : curZoom;
-      map.setView([myCoords.lat, myCoords.lon], targetZoom, { animate: true, duration: 0.75 });
+      runProgrammaticCamera(() => {
+        map.panTo([myCoords.lat, myCoords.lon], { animate: true, duration: 0.65 });
+      }, 800);
     }
-  }, [myCoords, locateTrigger, userPins, currentUserId, fleetPositions, showRoute, driverMapMode, followDriver, driverTripInProgress]);
+  }, [myLat, myLon, locateTrigger, userPins, currentUserId, fleetPositions, showRoute, driverMapMode, followDriver, driverTripInProgress]);
 
   // Smoothly follow assigned driver's live GPS for passengers during IN_TRIP (with 45m deadband to avoid jitter)
   useEffect(() => {
     const map = mapInstanceRef.current;
     if (!map || driverMapMode || !driverActive || !driverCoords || !Number.isFinite(driverCoords.lat) || !Number.isFinite(driverCoords.lon)) return;
-    if (Date.now() - lastManualDragMsRef.current < 10_000) return;
+    if (Date.now() - lastManualDragMsRef.current < 15_000) return;
     if (lastFollowedCoordsRef.current) {
       const movedMeters = haversineKm(
         lastFollowedCoordsRef.current.lat,
@@ -740,7 +827,9 @@ export const MapView: React.FC<MapViewProps> = ({
       if (movedMeters < 45) return;
     }
     lastFollowedCoordsRef.current = { lat: driverCoords.lat, lon: driverCoords.lon };
-    map.panTo([driverCoords.lat, driverCoords.lon], { animate: true, duration: 0.65 });
+    runProgrammaticCamera(() => {
+      map.panTo([driverCoords.lat, driverCoords.lon], { animate: true, duration: 0.65 });
+    }, 800);
   }, [driverMapMode, driverActive, driverCoords?.lat, driverCoords?.lon]);
 
   // Handle Pin-on-Map Drag, Tap-to-Pin & Reverse Geocoding
@@ -1145,9 +1234,11 @@ export const MapView: React.FC<MapViewProps> = ({
       </div>
     `, { maxWidth: 240, autoPanPaddingTopLeft: L.point(14, 62), autoPanPaddingBottomRight: L.point(56, 22) });
 
-    if (map && bounds.isValid() && !routeActiveRef.current && !hasFittedFleetRef.current) {
+    if (map && bounds.isValid() && !routeActiveRef.current && !hasFittedFleetRef.current && !hasUserManipulatedCameraRef.current) {
       hasFittedFleetRef.current = true;
-      map.fitBounds(bounds, { padding: [44, 44], maxZoom: 14 });
+      runProgrammaticCamera(() => {
+        map.fitBounds(bounds, { padding: [44, 44], maxZoom: 14 });
+      }, 650);
     }
   }, [fleetPositions]);
 
@@ -1166,7 +1257,9 @@ export const MapView: React.FC<MapViewProps> = ({
     if (map && target) {
       lastFlownFocusKeyRef.current = focusKey;
       const targetZoom = Math.max(map.getZoom(), 14.5);
-      map.flyTo([target.latitude, target.longitude], Math.min(targetZoom, 15.5), { animate: true, duration: 0.75 });
+      runProgrammaticCamera(() => {
+        map.flyTo([target.latitude, target.longitude], Math.min(targetZoom, 15.5), { animate: true, duration: 0.75 });
+      }, 950);
       if (marker) {
         window.setTimeout(() => {
           marker.openPopup();
@@ -1209,8 +1302,13 @@ export const MapView: React.FC<MapViewProps> = ({
       }
     }
     if (bounds.isValid()) {
+      hasUserManipulatedCameraRef.current = false;
+      userInteractedOnRouteRef.current = false;
+      userInteractedOnShuttleRef.current = false;
       map.closePopup();
-      map.fitBounds(bounds, { padding: [42, 42], maxZoom: 15, animate: true, duration: 0.55 });
+      runProgrammaticCamera(() => {
+        map.fitBounds(bounds, { padding: [42, 42], maxZoom: 15, animate: true, duration: 0.55 });
+      }, 850);
     }
   };
 
@@ -1408,30 +1506,42 @@ export const MapView: React.FC<MapViewProps> = ({
         const bounds = L.latLngBounds(boundPoints);
         if (!bounds.isValid()) return;
         const containerW = mapContainerRef.current.clientWidth || window.innerWidth || 390;
-        if (containerW < 768) {
-          // On mobile, frame route cleanly inside the visible map area (leaving room for Driver topbar, right FABs, and bottom route card)
-          m.fitBounds(bounds, {
-            paddingTopLeft: driverMapMode ? [32, 84] : [32, 64],
-            paddingBottomRight: driverMapMode ? [74, 148] : [32, 42],
-            maxZoom: 16,
-            animate,
-            duration: 0.55,
-          });
-        } else {
-          m.fitBounds(bounds, {
-            padding: [72, 72],
-            maxZoom: 16,
-            animate,
-            duration: 0.65,
-          });
-        }
+        runProgrammaticCamera(() => {
+          if (containerW < 768) {
+            // On mobile, frame route cleanly inside the visible map area (leaving room for Driver topbar, right FABs, and bottom route card)
+            m.fitBounds(bounds, {
+              paddingTopLeft: driverMapMode ? [32, 84] : [32, 64],
+              paddingBottomRight: driverMapMode ? [74, 148] : [32, 42],
+              maxZoom: 16,
+              animate,
+              duration: 0.55,
+            });
+          } else {
+            m.fitBounds(bounds, {
+              padding: [72, 72],
+              maxZoom: 16,
+              animate,
+              duration: 0.65,
+            });
+          }
+        }, 850);
       };
 
+      const routeIdentityKey = driverStartsAtOwnCar
+        ? `drv|${driverRoutePhase}|${effDest[0].toFixed(3)},${effDest[1].toFixed(3)}|${(destination || '').trim().slice(0, 32)}`
+        : `pax|${driverRoutePhase}|${effOrigin[0].toFixed(3)},${effOrigin[1].toFixed(3)}|${effDest[0].toFixed(3)},${effDest[1].toFixed(3)}`;
+      if (routeIdentityKey !== lastRouteIdentityKeyRef.current) {
+        lastRouteIdentityKeyRef.current = routeIdentityKey;
+        userInteractedOnRouteRef.current = false;
+      }
+
       const geomTier = cleanRoutePoints.length > 25 ? 2 : hasFullGeometry ? 1 : 0;
-      const routeFitKey = `${driverRoutePhase}|${focusingPassengerPickup ? 'pickup' : 'trip'}|${effOrigin[0].toFixed(3)},${effOrigin[1].toFixed(3)}|${effDest[0].toFixed(3)},${effDest[1].toFixed(3)}|g:${geomTier}|a:${approachRoadPoints.length >= 2 ? 1 : 0}`;
+      const routeFitKey = `${routeIdentityKey}|${focusingPassengerPickup ? 'pickup' : 'trip'}|g:${geomTier}|a:${approachRoadPoints.length >= 2 ? 1 : 0}`;
       if (routeFitKey !== lastFittedRouteKeyRef.current) {
         lastFittedRouteKeyRef.current = routeFitKey;
-        fitGojekRouteCamera(true);
+        if (!userInteractedOnRouteRef.current) {
+          fitGojekRouteCamera(true);
+        }
       }
       return;
     } else if (driverActive && driverCoords && Number.isFinite(driverCoords.lat) && Number.isFinite(driverCoords.lon) && !pinMode) {
@@ -1446,23 +1556,44 @@ export const MapView: React.FC<MapViewProps> = ({
         effOrigin
       );
 
-      const approachKey = `approach|${effOrigin[0].toFixed(4)},${effOrigin[1].toFixed(4)}|a:${approachRoadPoints.length >= 2 ? 1 : 0}`;
+      const approachIdentityKey = `approach|${effOrigin[0].toFixed(4)},${effOrigin[1].toFixed(4)}`;
+      if (approachIdentityKey !== lastRouteIdentityKeyRef.current) {
+        lastRouteIdentityKeyRef.current = approachIdentityKey;
+        userInteractedOnRouteRef.current = false;
+      }
+      const approachKey = `${approachIdentityKey}|a:${approachRoadPoints.length >= 2 ? 1 : 0}`;
       if (lastFittedRouteKeyRef.current !== approachKey) {
         lastFittedRouteKeyRef.current = approachKey;
-        const boundPts: L.LatLngExpression[] =
-          approachRoadPoints.length >= 2 ? [effOrigin, liveCarPoint, ...(approachRoadPoints as L.LatLngExpression[])] : [effOrigin, liveCarPoint];
-        const bounds = L.latLngBounds(boundPts);
-        if (bounds.isValid()) {
-          map.fitBounds(bounds, { padding: [72, 72], maxZoom: 16, animate: true });
+        if (!userInteractedOnRouteRef.current) {
+          const boundPts: L.LatLngExpression[] =
+            approachRoadPoints.length >= 2 ? [effOrigin, liveCarPoint, ...(approachRoadPoints as L.LatLngExpression[])] : [effOrigin, liveCarPoint];
+          const bounds = L.latLngBounds(boundPts);
+          if (bounds.isValid()) {
+            runProgrammaticCamera(() => {
+              map.fitBounds(bounds, { padding: [72, 72], maxZoom: 16, animate: true });
+            }, 850);
+          }
         }
       }
     } else {
       lastFittedRouteKeyRef.current = '';
-      if (Boolean(origin && origin.trim()) && !pinMode && !driverMapMode) {
-        map.setView(effOrigin, 15, { animate: false });
+      lastRouteIdentityKeyRef.current = '';
+      const explicitOriginKey =
+        originLat !== null && originLon !== null ? `${originLat.toFixed(4)},${originLon.toFixed(4)}` : '';
+      if (
+        explicitOriginKey &&
+        explicitOriginKey !== lastCenteredOriginKeyRef.current &&
+        Boolean(origin && origin.trim()) &&
+        !pinMode &&
+        !driverMapMode
+      ) {
+        lastCenteredOriginKeyRef.current = explicitOriginKey;
+        runProgrammaticCamera(() => {
+          map.setView(effOrigin, Math.max(map.getZoom(), 15), { animate: false });
+        }, 350);
       }
     }
-  }, [effOrigin, effDest, routeGeometry, metrics.etaText, metrics.durationMin, metrics.distanceKm, showRoute, pinMode, driverActive, origin, destination, driverCoords, driverName, driverToPickupEta, driverToPickupGeometry, passengerTripInProgress, activeVehicleModel, driverMapMode, driverRoutePhase]);
+  }, [effOrigin, effDest, originLat, originLon, routeGeometry, metrics.etaText, metrics.durationMin, metrics.distanceKm, showRoute, pinMode, driverActive, origin, destination, driverCoords, driverName, driverToPickupEta, driverToPickupGeometry, passengerTripInProgress, activeVehicleModel, driverMapMode, driverRoutePhase]);
 
   // Render Shuttle Bus Overlay (main-road bus polyline, approved main-road stops & live bus GPS pins)
   useEffect(() => {
@@ -1661,40 +1792,57 @@ export const MapView: React.FC<MapViewProps> = ({
     }
 
     if (shuttleOverlay.fitKey && shuttleOverlay.fitKey !== lastShuttleFitKeyRef.current && boundPts.length > 0) {
-      const b = L.latLngBounds(boundPts);
-      if (b.isValid()) {
-        lastShuttleFitKeyRef.current = shuttleOverlay.fitKey;
-        map.invalidateSize({ pan: false });
-        map.fitBounds(b, { padding: [46, 46], maxZoom: 15, animate: true });
+      const shuttleBaseKey = shuttleOverlay.fitKey.split('|g:')[0];
+      const selectionChanged = shuttleBaseKey !== lastShuttleBaseKeyRef.current;
+      if (selectionChanged) {
+        lastShuttleBaseKeyRef.current = shuttleBaseKey;
+        userInteractedOnShuttleRef.current = false;
+      }
+      lastShuttleFitKeyRef.current = shuttleOverlay.fitKey;
+      if (selectionChanged || !userInteractedOnShuttleRef.current) {
+        const b = L.latLngBounds(boundPts);
+        if (b.isValid()) {
+          map.invalidateSize({ pan: false });
+          runProgrammaticCamera(() => {
+            map.fitBounds(b, { padding: [46, 46], maxZoom: 15, animate: true });
+          }, 850);
+        }
       }
     }
   }, [shuttleOverlay, t]);
 
-  // Smoothly resize Leaflet canvas, re-fit shuttle routes, lock background scroll & handle Escape on expand/restore
+  // Smoothly resize Leaflet canvas, lock background scroll & handle Escape ONLY when isExpanded actually toggles
+  // (Never include inline callback props like onToggleExpand in deps, or every parent re-render will reset user zoom!)
   useEffect(() => {
     const map = mapInstanceRef.current;
-    const triggerResize = () => {
+    const expandToggled = prevIsExpandedRef.current !== isExpanded;
+    prevIsExpandedRef.current = isExpanded;
+
+    const triggerResize = (allowFit: boolean) => {
       if (!mapInstanceRef.current) return;
       try {
         mapInstanceRef.current.invalidateSize({ pan: false });
-        if (shuttleOverlay) {
+        const activeShuttle = shuttleOverlayRef.current;
+        if (allowFit && activeShuttle && !hasUserManipulatedCameraRef.current && !userInteractedOnShuttleRef.current) {
           const pts: Array<[number, number]> = [];
-          for (const st of shuttleOverlay.stops || []) {
+          for (const st of activeShuttle.stops || []) {
             if (Number.isFinite(st.lat) && Number.isFinite(st.lon)) pts.push([st.lat, st.lon]);
           }
-          for (const b of shuttleOverlay.buses || []) {
+          for (const b of activeShuttle.buses || []) {
             if (Number.isFinite(b.lat) && Number.isFinite(b.lon)) pts.push([b.lat, b.lon]);
           }
-          for (const p of shuttleOverlay.routeGeometry || []) {
+          for (const p of activeShuttle.routeGeometry || []) {
             if (Number.isFinite(p[0]) && Number.isFinite(p[1])) pts.push([p[0], p[1]]);
           }
-          if (shuttleOverlay.targetPin && Number.isFinite(shuttleOverlay.targetPin.lat) && Number.isFinite(shuttleOverlay.targetPin.lon)) {
-            pts.push([shuttleOverlay.targetPin.lat, shuttleOverlay.targetPin.lon]);
+          if (activeShuttle.targetPin && Number.isFinite(activeShuttle.targetPin.lat) && Number.isFinite(activeShuttle.targetPin.lon)) {
+            pts.push([activeShuttle.targetPin.lat, activeShuttle.targetPin.lon]);
           }
           if (pts.length > 0) {
             const bounds = L.latLngBounds(pts);
             if (bounds.isValid()) {
-              mapInstanceRef.current.fitBounds(bounds, { padding: isExpanded ? [64, 64] : [38, 38], maxZoom: 15, animate: false });
+              runProgrammaticCamera(() => {
+                mapInstanceRef.current?.fitBounds(bounds, { padding: isExpanded ? [64, 64] : [38, 38], maxZoom: 15, animate: false });
+              }, 350);
             }
           }
         }
@@ -1705,10 +1853,10 @@ export const MapView: React.FC<MapViewProps> = ({
 
     let rafId = 0;
     const timers: number[] = [];
-    if (map) {
-      rafId = window.requestAnimationFrame(triggerResize);
-      timers.push(window.setTimeout(triggerResize, 120));
-      timers.push(window.setTimeout(triggerResize, 320));
+    if (map && expandToggled) {
+      rafId = window.requestAnimationFrame(() => triggerResize(true));
+      timers.push(window.setTimeout(() => triggerResize(false), 120));
+      timers.push(window.setTimeout(() => triggerResize(false), 320));
     }
 
     let prevOverflow = '';
@@ -1718,12 +1866,12 @@ export const MapView: React.FC<MapViewProps> = ({
     }
 
     const onKeyDownEsc = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape' && isExpanded && onToggleExpand) {
+      if (ev.key === 'Escape' && isExpanded && onToggleExpandRef.current) {
         ev.preventDefault();
-        onToggleExpand();
+        onToggleExpandRef.current();
       }
     };
-    if (isExpanded && onToggleExpand) {
+    if (isExpanded && onToggleExpandRef.current) {
       window.addEventListener('keydown', onKeyDownEsc);
     }
 
@@ -1735,7 +1883,7 @@ export const MapView: React.FC<MapViewProps> = ({
       }
       window.removeEventListener('keydown', onKeyDownEsc);
     };
-  }, [isExpanded, showExpandPill, onToggleExpand]);
+  }, [isExpanded, showExpandPill]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (!pinMode || !mapInstanceRef.current) return;
@@ -1899,11 +2047,15 @@ export const MapView: React.FC<MapViewProps> = ({
                   const immediateLat = myCoords && Number.isFinite(myCoords.lat) ? myCoords.lat : fallbackPin ? fallbackPin.latitude : null;
                   const immediateLon = myCoords && Number.isFinite(myCoords.lon) ? myCoords.lon : fallbackPin ? fallbackPin.longitude : null;
                   if (immediateLat !== null && immediateLon !== null && mapInstanceRef.current) {
+                    hasUserManipulatedCameraRef.current = false;
+                    lastManualDragMsRef.current = 0;
                     mapInstanceRef.current.closePopup();
-                    mapInstanceRef.current.flyTo([immediateLat, immediateLon], Math.max(mapInstanceRef.current.getZoom(), 16), {
-                      animate: true,
-                      duration: 0.65,
-                    });
+                    runProgrammaticCamera(() => {
+                      mapInstanceRef.current?.flyTo([immediateLat, immediateLon], Math.max(mapInstanceRef.current.getZoom(), 16), {
+                        animate: true,
+                        duration: 0.65,
+                      });
+                    }, 900);
                   }
                 }}
                 aria-label={t('Detect & center on my location')}
@@ -1948,7 +2100,10 @@ export const MapView: React.FC<MapViewProps> = ({
               id="map-zoom-in-btn"
               type="button"
               className="gf-map-zoom-btn pressable"
-              onClick={() => mapInstanceRef.current?.zoomIn(0.75, { animate: true })}
+              onClick={() => {
+                markManualCameraInteraction();
+                mapInstanceRef.current?.zoomIn(0.75, { animate: true });
+              }}
               aria-label={t('Zoom in')}
               title={t('Zoom in')}
             >
@@ -1958,7 +2113,10 @@ export const MapView: React.FC<MapViewProps> = ({
               id="map-zoom-out-btn"
               type="button"
               className="gf-map-zoom-btn pressable"
-              onClick={() => mapInstanceRef.current?.zoomOut(0.75, { animate: true })}
+              onClick={() => {
+                markManualCameraInteraction();
+                mapInstanceRef.current?.zoomOut(0.75, { animate: true });
+              }}
               aria-label={t('Zoom out')}
               title={t('Zoom out')}
             >

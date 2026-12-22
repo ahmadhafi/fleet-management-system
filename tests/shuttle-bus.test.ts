@@ -2391,4 +2391,29 @@ describe('Shuttle Bus Hardening (Paket A/B), Fleet Manager Batch Approval, PO, B
     expect(waypoints[0]).toEqual([hubStop.latitude, hubStop.longitude]);
     expect(waypoints[1]).toEqual([nearbyStop.latitude, nearbyStop.longitude]);
   });
+
+  it('prevents MapView from resetting user zoom on re-renders, GPS updates, or inline onToggleExpand callbacks', async () => {
+    const fs = await import('fs');
+    const path = await import('path');
+    const mapSrc = fs.readFileSync(path.resolve('src/components/MapView.tsx'), 'utf8');
+
+    // 1. Inline callback prop onToggleExpand MUST NOT be in the expand/resize useEffect deps
+    expect(mapSrc).not.toContain('[isExpanded, showExpandPill, onToggleExpand]');
+    expect(mapSrc).toContain('onToggleExpandRef');
+    expect(mapSrc).toContain('prevIsExpandedRef');
+
+    // 2. Manual zoom gestures (zoomstart, wheel, pinch touchstart, +/- buttons) MUST be tracked
+    expect(mapSrc).toContain('markManualCameraInteraction');
+    expect(mapSrc).toContain("map.on('zoomstart'");
+    expect(mapSrc).toContain("addEventListener('wheel'");
+    expect(mapSrc).toContain("addEventListener('touchstart'");
+
+    // 3. Route, shuttle, and non-route origin centering MUST respect user zoom & avoid unconditional zoom-15 resets
+    expect(mapSrc).toContain('userInteractedOnRouteRef');
+    expect(mapSrc).toContain('userInteractedOnShuttleRef');
+    expect(mapSrc).toContain('lastCenteredOriginKeyRef');
+    expect(mapSrc).not.toContain('map.setView(effOrigin, 15, { animate: false })');
+    expect(mapSrc).not.toContain('const targetZoom = curZoom >= 15 ? 14 : curZoom');
+  });
 });
+

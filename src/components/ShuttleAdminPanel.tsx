@@ -961,7 +961,7 @@ export const ShuttleAdminPanel: React.FC<ShuttleAdminPanelProps> = ({ user, onSt
             ]
           : [],
         buses: busPins,
-        fitKey: `admin-live-${focusedLiveBusId || 0}-${busPins.length}`,
+        fitKey: `admin-live-${focusedLiveBusId || 0}|g:${busPins.length > 0 ? 1 : 0}`,
       };
     }
 
